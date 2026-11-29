@@ -45,7 +45,7 @@ public sealed class NotificationSettingsServiceTests : IAsyncLifetime
         Assert.True(settings.TeamsEnabled);
         Assert.False(settings.SlackEnabled);
         Assert.False(settings.GenericWebhookEnabled);
-        Assert.Equal(2, settings.MissingReportThresholdDays);
+        Assert.Equal(3, settings.MissingReportThresholdDays);
         Assert.Equal(180, settings.CooldownMinutes);
         Assert.Equal(300, settings.MonitorIntervalSeconds);
     }
