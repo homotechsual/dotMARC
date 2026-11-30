@@ -1,0 +1,37 @@
+---
+slug: v0-14-1
+date: 2026-11-30T19:00:00Z
+title: "dotMARC v0.14.1: clearer DNS health and compact alerts"
+description: Separate valid DMARC records from target compliance, inspect current DNS records, and use consistent, configurable missing-report intervals.
+authors: [mikey]
+tags: [release]
+---
+
+This patch makes DNS health and alerting easier to interpret, restores the enabled monitoring-switch colour, and improves domain selection and compact table layouts.
+
+{/* truncate */}
+
+## Record validity is not target compliance
+
+A valid DMARC record can still fall short of the policy you intend to enforce. Domain details now show record validity separately from target compliance, including the effective target, its source, the observed policies and the reasons for any mismatch. The Domains inventory also warns when a valid record is below target.
+
+An expandable current-records panel exposes saved observations and optional read-only public DNS lookups for DMARC, SPF, MX, nameservers, TLS reporting, MTA-STS discovery and configured DKIM selectors. Lookup failures remain distinct from absent records; live lookups do not overwrite saved check results.
+
+## More consistent missing-report alerts
+
+The factory missing-report interval is now **three days**, configurable from 1 to 90 days in the alert rule. Newly added domains get the same interval to receive their first report. Alert evaluation, Dashboard attention queues and summary API counts now use the same applicable rules, including their scopes, exclusions and custom intervals.
+
+**Existing saved intervals are preserved**, including two-day rules. To adopt three days on an existing installation, edit the missing-report rule or reset the rules to factory defaults. Resetting replaces other rule customizations too.
+
+Non-sending domains identified by null SPF remain exempt. Low-volume aliases can be excluded through rule scope; tag names alone do not change alert behaviour.
+
+## Selection and responsive layouts
+
+* With no search or filters, **Select all** selects every accessible domain. With filters active, choose **Select visible** or **Select all**. The toolbar identifies selected domains hidden by the current filters.
+* Alerts, Audit logs and Server logs use compact, wrapping layouts at narrower widths instead of forcing wide tables or putting every metadata field on its own full-width line.
+* Responsive table headers now hide at the correct breakpoint, and long messages and DNS values remain readable.
+* Enabled monitoring switches regain their primary colour.
+
+## Upgrading
+
+Back up PostgreSQL before upgrading. Startup applies a migration that updates the factory default while retaining saved rule parameters and previously customized legacy intervals. This patch does not change DNS records or automatically raise configured DMARC targets.
