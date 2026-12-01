@@ -1,0 +1,8 @@
+{
+  "theme.blog.archive.title": {
+    "message": "All Release Notes"
+  },
+  "theme.blog.archive.description": {
+    "message": "Browse every dotMARC release and update."
+  }
+}

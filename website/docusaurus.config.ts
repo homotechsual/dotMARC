@@ -83,6 +83,7 @@ const config: Config = {
           // The content folder is still website/blog; only the public route and titles changed. The old
           // /blog/* URLs are redirected to /releases-updates/* by the client-redirects plugin below.
           routeBasePath: 'releases-updates',
+          archiveBasePath: 'all-releases',
           blogTitle: 'Releases and Updates',
           blogDescription: 'Release notes and announcements from dotMARC.',
           blogSidebarTitle: 'Recent releases',
@@ -105,6 +106,7 @@ const config: Config = {
 
   plugins: [
     './plugins/docsense.cjs',
+    './plugins/release-tags.cjs',
     [
       '@docusaurus/plugin-content-docs',
       {
@@ -122,6 +124,9 @@ const config: Config = {
       '@docusaurus/plugin-client-redirects',
       {
         createRedirects(existingPath: string) {
+          if (existingPath.replace(/\/$/, '') === '/releases-updates/all-releases') {
+            return ['/releases-updates/archive', '/blog/archive', '/blog/all-releases'];
+          }
           if (existingPath === '/releases-updates' || existingPath.startsWith('/releases-updates/')) {
             return [existingPath.replace('/releases-updates', '/blog')];
           }

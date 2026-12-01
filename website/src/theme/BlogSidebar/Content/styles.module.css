@@ -1,0 +1,49 @@
+.tags {
+  --cp-border: var(--dotmarc-rule);
+  --cp-text: var(--ifm-font-color-base);
+  --cp-text-muted: var(--ifm-color-emphasis-700);
+  --cp-accent: var(--ifm-color-primary);
+  --cp-accent-soft: var(--ifm-color-emphasis-100);
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--cp-border);
+}
+
+.title {
+  font-size: 1.1rem;
+  margin-bottom: 1rem;
+}
+
+.groupTitle {
+  font-size: 0.875rem;
+  margin-bottom: 0.5rem;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+  margin-bottom: 1rem;
+}
+
+.tag {
+  display: inline-block;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--cp-border);
+  border-radius: 0.625rem;
+  color: var(--cp-text);
+}
+
+.tag:hover,
+.tag[aria-current='page'] {
+  background: var(--cp-accent-soft);
+  border-color: var(--cp-accent);
+  color: var(--cp-text);
+  text-decoration: none;
+}
+
+.count {
+  color: var(--cp-text-muted);
+}
