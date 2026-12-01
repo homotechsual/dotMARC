@@ -44,6 +44,10 @@ When no later milestone is open, the release workflow creates the next minor one
 
 ## Before tagging
 
+Release posts keep the `release` tag and add exactly one version tag: `major`, `minor` or `patch`, according to the version component being incremented. For example, 0.14.0 is Minor and 0.14.1 is Patch; a pre-1.0 feature release is not labelled Major.
+
+Add relevant change tags from `security`, `stability`, `new-features` and `fixes` based on what actually ships. A patch can include New Features; its version tag still remains Patch. Tags are declared in `website/blog/tags.yml`. The release sidebar automatically shows used categories and their post counts, with links to the matching archive. Unused categories appear once a release uses them.
+
 Reconcile milestone membership with actual shipping scope: every issue whose work is finished and in the release carries `release:ready`, and anything without it moves to the next milestone when the release is published. Prepare the release post and follow the existing release script checks. After publication, check the GitHub Release and the website roadmap.
 
 The Worker displays its last successful refresh time and flags cached data when GitHub is unavailable. See [Feedback and roadmap operations](./feedback-roadmap.mdx) for configuration, deployment and migration.

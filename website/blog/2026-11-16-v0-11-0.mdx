@@ -4,7 +4,7 @@ date: 2026-11-16T12:19:04.002Z
 title: "dotMARC v0.11.0: several rua addresses, and MTA-STS hosting on an existing Azure install"
 description: The DMARC check now reads every rua address and alerts only when there are too many, MTA-STS says when a hosting CNAME has moved, and an existing Azure install can turn on MTA-STS hosting without a full redeploy.
 authors: [mikey]
-tags: [release]
+tags: [release, minor, new-features, fixes]
 ---
 
 This release makes the DMARC record check honest about records that report to more than one address, explains what went wrong when an MTA-STS hosting record stops pointing at dotMARC, and gives an Azure install that is already running a way to turn on MTA-STS hosting without redeploying everything.

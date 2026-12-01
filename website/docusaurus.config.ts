@@ -105,6 +105,7 @@ const config: Config = {
 
   plugins: [
     './plugins/docsense.cjs',
+    './plugins/release-tags.cjs',
     [
       '@docusaurus/plugin-content-docs',
       {
