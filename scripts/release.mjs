@@ -161,8 +161,10 @@ function prepare(version) {
   }
 
   if (!existsSync(blogPath)) {
+    const [, minor, patch] = version.split('.').map(Number);
+    const releaseType = patch > 0 ? 'patch' : minor > 0 ? 'minor' : 'major';
     mkdirSync(blogDirectory, {recursive: true});
-    writeFileSync(blogPath, `---\nslug: ${slug}\ndate: ${new Date().toISOString()}\ntitle: "dotMARC ${slug}: release notes"\nauthors: [mikey]\ntags: [release]\n---\n\n<!-- Replace this with the release notes before running the tag phase. -->\n`);
+    writeFileSync(blogPath, `---\nslug: ${slug}\ndate: ${new Date().toISOString()}\ntitle: "dotMARC ${slug}: release notes"\nauthors: [mikey]\ntags: [release, ${releaseType}]\n---\n\n<!-- Replace this with the release notes before running the tag phase. -->\n`);
     console.log(`[release] Created ${blogPath}`);
   } else {
     console.log(`[release] Blog post already exists: ${blogPath}`);
