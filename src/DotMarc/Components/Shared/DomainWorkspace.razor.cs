@@ -48,6 +48,24 @@ public partial class DomainWorkspace : IAsyncDisposable
     private readonly List<DnsProviderCheckOutcome> _providerCheckResults = [];
     private readonly CancellationTokenSource _providerChecksStop = new();
     private readonly HashSet<int> _selectedDnsDomains = [];
+    private bool _includeHiddenSelection;
+    private int SelectedHiddenCount => _selectedDnsDomains.Except(_rows.Select(row => row.Id)).Count();
+    private int[] SelectedDomainIds => _allRows.Where(row => _selectedDnsDomains.Contains(row.Id)).Select(row => row.Id).Distinct().ToArray();
+    private void ClearDomainSelection() { _selectedDnsDomains.Clear(); _includeHiddenSelection = false; }
+    private void SelectAllDomains()
+    {
+        if (!_canBulkDns || _checkingProviders) return;
+        _includeHiddenSelection = true;
+        _selectedDnsDomains.Clear();
+        _selectedDnsDomains.UnionWith(_allRows.Select(row => row.Id));
+    }
+    private void SelectVisibleDomains()
+    {
+        if (!_canBulkDns || _checkingProviders) return;
+        _includeHiddenSelection = false;
+        _selectedDnsDomains.Clear();
+        _selectedDnsDomains.UnionWith(_rows.Select(row => row.Id));
+    }
     private readonly HashSet<int> _expandedManagement = [];
     private void ToggleManagement(int id)
     {
@@ -65,6 +83,7 @@ public partial class DomainWorkspace : IAsyncDisposable
     private Dictionary<int, int> _senderReviews = [];
     private DateTimeOffset _snapshotUtc;
     private DnsRecordSettings _settings = new();
+    private AlertRuleSet _alertRules = AlertRuleSet.Defaults();
     private int _parseFailures;
     private IReadOnlyList<PsaCompanyList> _psaLists = [];
     private Dictionary<PsaKind, List<SelectOption<string>>> _companyOptions = [];
@@ -170,6 +189,7 @@ public partial class DomainWorkspace : IAsyncDisposable
             var ids = domains.Select(domain => domain.Id).ToList();
             var counts = await db.Reports.Where(report => ids.Contains(report.DomainId)).GroupBy(report => report.DomainId).ToDictionaryAsync(group => group.Key, group => group.Count());
             var settings = await DnsRecordSettingsService.GetAsync(db);
+            var alertRules = await AlertRuleSet.LoadAsync(db, CancellationToken.None);
             var parseFailures = (await Authorization.AuthorizeAsync(user, "DomainsWrite")).Succeeded ? await db.ParseFailures.CountAsync() : 0;
             var canEdit = (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsEdit))).Succeeded;
             var senderReviews = new Dictionary<int, int>();
@@ -194,6 +214,7 @@ public partial class DomainWorkspace : IAsyncDisposable
             if (_disposed || version != _loadVersion) return;
             _scope = scope; _groups = groups; _tags = tags; _domains = domains;
             _senderReviews = senderReviews; _snapshotUtc = snapshotUtc;
+            _alertRules = alertRules;
             _domainsById = domains.ToDictionary(domain => domain.Id); _reportCounts = counts; _settings = settings; _parseFailures = parseFailures;
             _canReorder = (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsReorder))).Succeeded;
             _canBulkDns = !ClientPortalGate.IsPortalUser(user) && (canEdit || (await Authorization.AuthorizeAsync(user, nameof(Permission.MtaStsManage))).Succeeded);
@@ -238,7 +259,7 @@ public partial class DomainWorkspace : IAsyncDisposable
     private List<int> VisibleGroups(Domain domain) => domain.Groups.Where(group => _groups.Any(visible => visible.Id == group.Id)).Select(group => group.Id).ToList();
     private void Rebuild()
     {
-        (_, _allRows) = DashboardSummary.Build(_domains, _parseFailures, _settings);
+        (_, _allRows) = DashboardSummary.Build(_domains, _parseFailures, _settings, _alertRules, _snapshotUtc);
         var matched = _allRows.Where(row =>
         {
             var domain = _domainsById[row.Id];
@@ -253,7 +274,7 @@ public partial class DomainWorkspace : IAsyncDisposable
         _rows = _state.Order(matched, row => CountOf(row)).ToList();
         var ids = _rows.Select(row => row.Id).ToHashSet();
         if (!Inventory || _state.Queue is not null)
-            _actionCentre = DashboardActionCentre.Build(_domains.Where(domain => ids.Contains(domain.Id)).ToList(), _senderReviews, _settings, _snapshotUtc);
+            _actionCentre = DashboardActionCentre.Build(_domains.Where(domain => ids.Contains(domain.Id)).ToList(), _senderReviews, _settings, _snapshotUtc, _alertRules);
         if (Inventory && _state.Queue is not null && _actionCentre is { } centre)
         {
             var queueIds = (_state.Queue == "attention"
@@ -262,7 +283,8 @@ public partial class DomainWorkspace : IAsyncDisposable
             _rows = _rows.Where(row => queueIds.Contains(row.Id)).ToList();
             ids = _rows.Select(row => row.Id).ToHashSet();
         }
-        var removed = _selectedDnsDomains.RemoveWhere(id => !ids.Contains(id));
+        var selectableIds = _includeHiddenSelection ? _allRows.Select(row => row.Id).ToHashSet() : ids;
+        var removed = _selectedDnsDomains.RemoveWhere(id => !selectableIds.Contains(id));
         if (removed > 0) Snackbar.Add($"{removed} selected domains were removed because they are hidden or no longer accessible.", Severity.Info);
         _grouped = DashboardGrouping.Group(_rows, _domains.ToDictionary(domain => domain.Id, domain => (IReadOnlyList<int>)VisibleGroups(domain)),
             _groups.Where(group => _state.GroupId is null || group.Id == _state.GroupId).Select(group => (group.Id, group.Name)).ToList());
@@ -271,18 +293,19 @@ public partial class DomainWorkspace : IAsyncDisposable
     private void SelectDnsDomain(int id, bool selected)
     {
         if (!_canBulkDns || !_rows.Any(row => row.Id == id)) return;
+        if (_selectedDnsDomains.Count == 0) _includeHiddenSelection = false;
         if (selected) _selectedDnsDomains.Add(id);
         else _selectedDnsDomains.Remove(id);
     }
 
     private Task ReviewSelectedDnsAsync() => Dialogs.ShowAsync<DnsPushSelectionDialog>("Review DNS push",
-        new DialogParameters<DnsPushSelectionDialog> { { dialog => dialog.DomainIds, _rows.Where(row => _selectedDnsDomains.Contains(row.Id)).Select(row => row.Id).ToArray() } },
+        new DialogParameters<DnsPushSelectionDialog> { { dialog => dialog.DomainIds, SelectedDomainIds } },
         new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
 
     private async Task RecheckSelectedProvidersAsync()
     {
         if (_checkingProviders) return;
-        var ids = _rows.Where(row => _selectedDnsDomains.Contains(row.Id)).Select(row => row.Id).Distinct().ToArray();
+        var ids = SelectedDomainIds;
         _checkingProviders = true;
         _providersChecked = 0;
         _providerCheckTotal = ids.Length;

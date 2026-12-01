@@ -63,8 +63,22 @@ else
         {
             <div class="domain-list-toolbar domain-dns-toolbar mb-3">
                 <MudText Typo="Typo.body2" role="status">@_selectedDnsDomains.Count selected for DNS review</MudText>
-                <MudButton OnClick="@(() => _selectedDnsDomains.UnionWith(_rows.Select(row => row.Id)))" Disabled="@(_checkingProviders || !RendererInfo.IsInteractive || _rows.Count == 0)">Select matching domains</MudButton>
-                <MudButton OnClick="@(() => _selectedDnsDomains.Clear())" Disabled="@(_checkingProviders || _selectedDnsDomains.Count == 0)">Clear selection</MudButton>
+                @if (_state.ActiveFilters.Count == 0)
+                {
+                    <MudButton OnClick="SelectAllDomains" Disabled="@(_checkingProviders || !RendererInfo.IsInteractive || _allRows.Count == 0)">Select all</MudButton>
+                }
+                else
+                {
+                    <MudMenu Label="Select domains" Disabled="@(_checkingProviders || !RendererInfo.IsInteractive)" EndIcon="@Icons.Material.Filled.ArrowDropDown">
+                        <MudMenuItem OnClick="SelectVisibleDomains" Disabled="@(_rows.Count == 0)">Select visible (@_rows.Count)</MudMenuItem>
+                        <MudMenuItem OnClick="SelectAllDomains" Disabled="@(_allRows.Count == 0)">Select all (@_allRows.Count accessible)</MudMenuItem>
+                    </MudMenu>
+                }
+                @if (SelectedHiddenCount > 0)
+                {
+                    <MudText Typo="Typo.caption" role="status">@SelectedHiddenCount selected domains hidden by filters; actions include them.</MudText>
+                }
+                <MudButton OnClick="ClearDomainSelection" Disabled="@(_checkingProviders || _selectedDnsDomains.Count == 0)">Clear selection</MudButton>
                 @if (_canCheckProviders)
                 {
                     <MudButton OnClick="RecheckSelectedProvidersAsync" StartIcon="@Icons.Material.Filled.Refresh"
@@ -169,12 +183,12 @@ else
             <MudTd DataLabel="Last report"><MudTooltip Text="@(row.LastReportReceivedUtc?.ToString("g") ?? "never")">@(row.LastReportReceivedUtc?.ToString("d") ?? "never")</MudTooltip></MudTd>
             <MudTd DataLabel="Monitored">
                 <AuthorizeView Policy="DomainsEdit" Context="edit">
-                    <Authorized><MudSwitch T="bool" Value="row.IsMonitored" ValueChanged="@(value => SetMonitoredAsync(row.Id, value))" aria-label="@($"Monitor {row.Name}")" /></Authorized>
+                    <Authorized><MudSwitch T="bool" Value="row.IsMonitored" ValueChanged="@(value => SetMonitoredAsync(row.Id, value))" Color="Color.Primary" aria-label="@($"Monitor {row.Name}")" /></Authorized>
                     <NotAuthorized>@(row.IsMonitored ? "Yes" : "No")</NotAuthorized>
                 </AuthorizeView>
             </MudTd>
             <MudTd DataLabel="Target"><DomainStatusIcon Label="@($"DMARC target: {TargetLabel(row.TargetOutcome)}")" Color="@(row.TargetOutcome == Baselines.DmarcTargetOutcome.Meets ? Color.Success : row.TargetOutcome == Baselines.DmarcTargetOutcome.Below ? Color.Warning : Color.Default)" /></MudTd>
-            <MudTd DataLabel="DMARC"><DomainStatusIcon Color="@DmarcStatusPresentation.GetColor(row.DmarcCheckStatus, row.DmarcAuthorizationCheckStatus)" Label="@($"DMARC: {DmarcStatusPresentation.GetLabel(row.DmarcCheckStatus, row.DmarcAuthorizationCheckStatus)}")" /></MudTd>
+            <MudTd DataLabel="DMARC"><DomainStatusIcon Color="@DmarcStatusPresentation.GetColor(row.DmarcCheckStatus, row.DmarcAuthorizationCheckStatus, row.TargetOutcome)" Label="@($"DMARC: {DmarcStatusPresentation.GetLabel(row.DmarcCheckStatus, row.DmarcAuthorizationCheckStatus, row.TargetOutcome)}")" /></MudTd>
             <MudTd DataLabel="MTA-STS"><DomainStatusIcon Color="@MtaStsStatusPresentation.GetColor(row.MtaStsStatus)" Label="@($"MTA-STS: {MtaStsStatusPresentation.GetLabel(row.MtaStsStatus)}")" /></MudTd>
             <MudTd DataLabel="DKIM"><DomainStatusIcon Color="@DkimStatusPresentation.GetColor(row.DkimCheckStatus)" Label="@($"DKIM: {DkimStatusPresentation.GetLabel(row.DkimCheckStatus)}")" /></MudTd>
         </RowTemplate>

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotMarc.Data;
+using DotMarc.DnsPush;
 
 namespace DotMarc.Dns;
 
@@ -103,7 +104,7 @@ public sealed class SpfDnsChecker : ISpfDnsChecker
         var parsed = JsonSerializer.Deserialize<DnsOverHttpsResponse>(body, JsonOptions)!;
         return (parsed.Answer ?? [])
             .Where(a => a.Type == 16)
-            .Select(a => string.Join("", a.Data.Split("\" \"")).Trim('"'))
+            .Select(a => DnsRecordLookupParsing.DecodeTxtValue(a.Data))
             .ToList();
     }
 

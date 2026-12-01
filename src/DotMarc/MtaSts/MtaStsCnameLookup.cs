@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DotMarc.DnsPush;
 
 namespace DotMarc.MtaSts;
 
@@ -36,7 +37,7 @@ public sealed class MtaStsCnameLookup : IMtaStsCnameLookup
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var parsed = JsonSerializer.Deserialize<DnsOverHttpsResponse>(body, JsonOptions)!;
         var answer = parsed.Answer?.FirstOrDefault(a => a.Type == 16);
-        return answer is null ? null : string.Join("", answer.Data.Split("\" \"")).Trim('"');
+        return answer is null ? null : DnsRecordLookupParsing.DecodeTxtValue(answer.Data);
     }
 
     private sealed record DnsOverHttpsResponse([property: JsonPropertyName("Answer")] List<DnsAnswer>? Answer);
