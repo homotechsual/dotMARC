@@ -100,7 +100,7 @@
                     if (id != _domainId) break;
                     _observations.Add(new(request.Label, request.Name, request.Type, records, null));
                 }
-                catch (Exception exception) when (!_stop.IsCancellationRequested && exception is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+                catch (Exception exception) when (!_stop.IsCancellationRequested && exception is HttpRequestException or System.Text.Json.JsonException or FormatException or OperationCanceledException)
                 {
                     Logger.LogWarning(exception, "Observed DNS lookup failed for {RecordName}", request.Name);
                     if (id != _domainId) break;

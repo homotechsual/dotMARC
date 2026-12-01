@@ -16,7 +16,7 @@ public sealed class TxtRecordLookup : ITxtRecordLookup, IObservedDnsRecordLookup
         var answers = await QueryAsync(name, cancellationToken).ConfigureAwait(false);
         return answers
             .Where(answer => answer.Type == 16)
-            .Select(answer => string.Join("", answer.Data.Split("\" \"")).Trim('"'))
+            .Select(answer => DnsRecordLookupParsing.DecodeTxtValue(answer.Data))
             .ToList();
     }
 
@@ -32,7 +32,7 @@ public sealed class TxtRecordLookup : ITxtRecordLookup, IObservedDnsRecordLookup
         var answers = await QueryAsync(name, cancellationToken, type).ConfigureAwait(false);
         return answers.Where(answer => answer.Type == (int)type || answer.Type == (int)ObservedDnsRecordType.Cname)
             .Select(answer => new ObservedDnsRecord(answer.Name ?? name, (ObservedDnsRecordType)answer.Type,
-                answer.Type == 16 ? string.Join("", answer.Data.Split("\" \"")).Trim('"') : answer.Data)).ToList();
+                answer.Type == 16 ? DnsRecordLookupParsing.DecodeTxtValue(answer.Data) : answer.Data)).ToList();
     }
 
     private async Task<List<DnsAnswer>> QueryAsync(string name, CancellationToken cancellationToken, ObservedDnsRecordType type = ObservedDnsRecordType.Txt)

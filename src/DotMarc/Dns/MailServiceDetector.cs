@@ -104,7 +104,7 @@ public sealed class MailServiceDetector : IMailServiceDetector
 
         var txtRecords = (parsed.Answer ?? [])
             .Where(a => a.Type == 16)
-            .Select(a => string.Join("", a.Data.Split("\" \"")).Trim('"'));
+            .Select(a => DotMarc.DnsPush.DnsRecordLookupParsing.DecodeTxtValue(a.Data));
 
         var spfRecord = txtRecords.FirstOrDefault(r => r.StartsWith("v=spf1", StringComparison.OrdinalIgnoreCase));
         if (spfRecord is null)
