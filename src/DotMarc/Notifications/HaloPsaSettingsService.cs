@@ -9,8 +9,9 @@ namespace DotMarc.Notifications;
 /// never travels through the HaloPsaSettings object this returns to a caller.</summary>
 public static class HaloPsaSettingsService
 {
-    public static Task<HaloPsaSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
-        context.HaloPsaSettings.SingleAsync(cancellationToken);
+    public static async Task<HaloPsaSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
+        await context.HaloPsaSettings.FindAsync([1], cancellationToken).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("The seeded HaloPSA settings row is missing.");
 
     public static async Task SaveAsync(DotMarcDbContext context, AuditActor actor, ISecretStore secretStore, HaloPsaSettings updated, string? newClientSecret, CancellationToken cancellationToken = default)
     {

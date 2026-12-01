@@ -8,7 +8,7 @@ namespace DotMarc.Tests.Internal;
 /// connection string - used where a real class under test (like
 /// UserAccessClaimsTransformation) needs to create its own short-lived contexts rather than
 /// being handed one directly.</summary>
-internal sealed class FakeDbContextFactory(string connectionString) : IDbContextFactory<DotMarcDbContext>
+internal sealed class FakeDbContextFactory(string connectionString, params IInterceptor[] interceptors) : IDbContextFactory<DotMarcDbContext>
 {
     // Turns EF's "more than one collection Include without a split query" performance warning into
     // a failure, so an unsplit multi-collection query in code under test can't quietly come back
@@ -16,6 +16,7 @@ internal sealed class FakeDbContextFactory(string connectionString) : IDbContext
     public DotMarcDbContext CreateDbContext() =>
         new(new DbContextOptionsBuilder<DotMarcDbContext>()
             .UseNpgsql(connectionString)
+            .AddInterceptors(interceptors)
             .ConfigureWarnings(warnings => warnings.Throw(RelationalEventId.MultipleCollectionIncludeWarning))
             .Options);
 

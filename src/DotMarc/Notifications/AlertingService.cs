@@ -54,7 +54,6 @@ public sealed class AlertingService : IAlertingService
         }
 
         var rules = await AlertRuleSet.LoadAsync(db, cancellationToken).ConfigureAwait(false);
-        var reasonWindowCutoffUtc = DomainStatistics.GetWindowCutoffUtc();
         var domains = await db.Domains
             .AsNoTracking()
             .Where(d => d.IsMonitored || d.SendingProhibited || d.ReceivingProhibited
@@ -62,14 +61,6 @@ public sealed class AlertingService : IAlertingService
                     (alert.AlertType == AlertTypes.MissedReport || alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)))
             .Include(d => d.Groups)
             .Include(d => d.Tags)
-            .Include(d => d.Reports.Where(r => r.ReceivedUtc >= reasonWindowCutoffUtc))
-            .ThenInclude(r => r.Records)
-            .ThenInclude(rec => rec.OverrideReasons)
-            .Include(d => d.Reports.Where(r => r.ReceivedUtc >= reasonWindowCutoffUtc))
-            .ThenInclude(r => r.Records)
-            .ThenInclude(rec => rec.AuthDetails)
-            // Sibling collections under each record: split so they aren't joined into one
-            // row-multiplying result that repeats every report's RawXml.
             .AsSplitQuery()
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -81,6 +72,7 @@ public sealed class AlertingService : IAlertingService
         }
         domains.RemoveAll(domain => !domain.IsMonitored && !domain.SendingProhibited && !domain.ReceivingProhibited);
 
+        await LoadAlertReportsAsync(db, rules, domains, cancellationToken).ConfigureAwait(false);
         var openAlerts = await LoadOpenAlertsAsync(db, CycleKinds, cancellationToken).ConfigureAwait(false);
         var senderAlerts = await LoadSenderAlertContextAsync(db, rules, domains, cancellationToken).ConfigureAwait(false);
         var applicable = new ApplicableRules();
@@ -185,6 +177,53 @@ public sealed class AlertingService : IAlertingService
     private static DomainFacts FactsFor(Domain domain) =>
         new(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet());
 
+    private static bool NeedsSenderReports(AlertRuleSet rules, Domain domain, DomainFacts facts) =>
+        !domain.SendingProhibited && (rules.For(AlertTypes.NewUnreviewedSender, facts).Count > 0
+            || rules.For(AlertTypes.UnauthorisedSenderDelivered, facts).Count > 0);
+
+    private static async Task LoadAlertReportsAsync(
+        DotMarcDbContext db, AlertRuleSet rules, List<Domain> domains, CancellationToken cancellationToken)
+    {
+        var requirements = domains.Select(domain =>
+        {
+            var facts = FactsFor(domain);
+            var reasons = rules.For(AlertTypes.SuspiciousRejectActivity, facts).Count > 0;
+            var senders = NeedsSenderReports(rules, domain, facts);
+            return new
+            {
+                Domain = domain,
+                Records = reasons || senders || MetricKinds.Any(kind => rules.For(kind, facts).Count > 0),
+                AuthDetails = reasons || senders,
+                OverrideReasons = reasons
+            };
+        }).Where(requirement => requirement.Records)
+            .GroupBy(requirement => (requirement.AuthDetails, requirement.OverrideReasons));
+
+        var cutoff = DomainStatistics.GetWindowCutoffUtc();
+        // Batch domains with the same data needs; never issue a report query per domain.
+        foreach (var group in requirements)
+        {
+            var ids = group.Select(requirement => requirement.Domain.Id).ToArray();
+            IQueryable<Report> query = db.Reports.AsNoTracking()
+                .Where(report => ids.Contains(report.DomainId) && report.ReceivedUtc >= cutoff)
+                .Include(report => report.Records);
+            if (group.Key.AuthDetails)
+            {
+                query = query.Include(report => report.Records).ThenInclude(record => record.AuthDetails);
+            }
+            if (group.Key.OverrideReasons)
+            {
+                query = query.Include(report => report.Records).ThenInclude(record => record.OverrideReasons);
+            }
+            var reports = (await query.AsSplitQuery().ToListAsync(cancellationToken).ConfigureAwait(false))
+                .ToLookup(report => report.DomainId);
+            foreach (var requirement in group)
+            {
+                requirement.Domain.Reports = reports[requirement.Domain.Id].ToList();
+            }
+        }
+    }
+
     /// <summary>The rule ids that applied to each domain and kind in this cycle, for finding the alerts whose rule no longer does.</summary>
     private sealed class ApplicableRules
     {
@@ -250,13 +289,14 @@ public sealed class AlertingService : IAlertingService
 
     private async Task<SenderAlertContext> LoadSenderAlertContextAsync(DotMarcDbContext db, AlertRuleSet rules, List<Domain> domains, CancellationToken cancellationToken)
     {
-        if (!rules.Any(AlertTypes.NewUnreviewedSender) && !rules.Any(AlertTypes.UnauthorisedSenderDelivered))
+        var senderDomains = domains.Where(domain => NeedsSenderReports(rules, domain, FactsFor(domain))).ToList();
+        if (senderDomains.Count == 0)
         {
             return new SenderAlertContext([], [], []);
         }
 
         var decisions = await db.SenderDecisions.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
-        var ips = domains.SelectMany(domain => domain.Reports).SelectMany(report => report.Records).Select(record => record.SourceIp).Distinct().ToList();
+        var ips = senderDomains.SelectMany(domain => domain.Reports).SelectMany(report => report.Records).Select(record => record.SourceIp).Distinct().ToList();
         var cached = ips.Count == 0 ? [] : await IpInfoService.GetCachedAsync(db, ips, cancellationToken).ConfigureAwait(false);
         var ranges = await IpInfoService.GetCachedRangesAsync(db, cancellationToken).ConfigureAwait(false);
         return new SenderAlertContext(decisions, cached, ranges);
@@ -283,17 +323,17 @@ public sealed class AlertingService : IAlertingService
             if (!newIpsByDays.TryGetValue(newDays, out var newIps))
             {
                 var newSinceUtc = nowUtc.AddDays(-newDays);
-                newIps = new HashSet<string>(StringComparer.Ordinal);
-                // A source that looks new inside the window may have reported before it. Only these few candidates cost a query.
-                foreach (var ip in SenderAlertEvaluator.NewSourceCandidates(domain.Reports.ToList(), newSinceUtc))
+                newIps = new HashSet<string>(SenderAlertEvaluator.NewSourceCandidates(domain.Reports.ToList(), newSinceUtc), StringComparer.Ordinal);
+                if (newIps.Count > 0)
                 {
-                    var hadEarlierReport = await db.ReportRecords
-                        .AnyAsync(record => record.Report.DomainId == domain.Id && record.SourceIp == ip && record.Report.ReceivedUtc < newSinceUtc, cancellationToken)
+                    var candidates = newIps.ToArray();
+                    var historicalIps = await db.ReportRecords
+                        .Where(record => record.Report.DomainId == domain.Id && candidates.Contains(record.SourceIp) && record.Report.ReceivedUtc < newSinceUtc)
+                        .Select(record => record.SourceIp)
+                        .Distinct()
+                        .ToListAsync(cancellationToken)
                         .ConfigureAwait(false);
-                    if (!hadEarlierReport)
-                    {
-                        newIps.Add(ip);
-                    }
+                    newIps.ExceptWith(historicalIps);
                 }
 
                 newIpsByDays[newDays] = newIps;

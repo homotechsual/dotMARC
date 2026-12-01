@@ -9,8 +9,9 @@ namespace DotMarc.Psa.SuperOps;
 /// row; <see cref="SuperOpsSettings.ApiTokenConfigured"/> says whether one is saved.</summary>
 public static class SuperOpsSettingsService
 {
-    public static Task<SuperOpsSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
-        context.SuperOpsSettings.SingleAsync(cancellationToken);
+    public static async Task<SuperOpsSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
+        await context.SuperOpsSettings.FindAsync([1], cancellationToken).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("The seeded SuperOps settings row is missing.");
 
     public static async Task SaveAsync(DotMarcDbContext context, AuditActor actor, ISecretStore secretStore, SuperOpsSettings updated, string? newApiToken, CancellationToken cancellationToken = default)
     {

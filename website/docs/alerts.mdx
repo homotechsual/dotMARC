@@ -64,6 +64,8 @@ The webhook URL is a secret: it lets anyone post to the channel. It is shown as 
 
 What is alerted on, for which domains, how serious it is, where it goes and when is decided by alert rules, which have their own page: [Alert rules](./alert-rules.mdx). It covers what a rule sets, the order rules run in and Stop processing, the default rules, tickets, quiet hours and escalation, and the **New sender to review** rule's Under review setting.
 
+The monitor loads report records only for domains with applicable enabled report-based rules, and authentication and rejection details only where those rules need them. This reduces database work without changing alert windows, check frequency or automatic resolution.
+
 ## Sender alerts
 
 Two alerts watch the services that send as a domain, using the decisions your team records on the domain's Sources tab (see [Decide which senders are authorised](./getting-started.mdx#decide-which-senders-are-authorised)).
