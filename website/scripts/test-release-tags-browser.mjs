@@ -40,6 +40,35 @@ try {
     }
   }
 
+  await widget.getByRole('link', {name: `Patch (${counts.patch})`, exact: true}).click();
+  await page.waitForURL('**/releases-updates/tags/patch/');
+  await page.locator('a.pagination-nav__link--next').click();
+  await page.waitForURL('**/releases-updates/tags/patch/page/2/');
+  assert.equal(await widget.getByRole('link', {name: `Patch (${counts.patch})`, exact: true}).getAttribute('aria-current'), 'page');
+  assert.equal(await widget.locator('a[aria-current="page"]').count(), 1);
+  await page.reload();
+  await widget.waitFor();
+  assert.equal(await widget.getByRole('link', {name: `Patch (${counts.patch})`, exact: true}).getAttribute('aria-current'), 'page');
+  await widget.getByRole('link', {name: `Security (${counts.security})`, exact: true}).click();
+  await page.waitForURL('**/releases-updates/tags/security/');
+  assert.equal(await widget.getByRole('link', {name: `Patch (${counts.patch})`, exact: true}).getAttribute('aria-current'), null);
+  assert.equal(await widget.getByRole('link', {name: `Security (${counts.security})`, exact: true}).getAttribute('aria-current'), 'page');
+
+  await page.goto(`${base}/releases-updates/v0-14-1/`);
+  await widget.waitFor();
+  const archiveLink = widget.getByRole('link', {name: 'All Release Notes', exact: true});
+  assert(await widget.getByRole('link', {name: 'All tags', exact: true}).evaluate((tagsLink, archive) =>
+    Boolean(tagsLink.compareDocumentPosition(archive) & Node.DOCUMENT_POSITION_FOLLOWING),
+  await archiveLink.elementHandle()));
+  await archiveLink.click();
+  await page.waitForURL('**/releases-updates/all-releases/');
+  await page.getByRole('heading', {name: 'All Release Notes', exact: true}).waitFor();
+  assert.equal(await page.locator('main a[href^="/releases-updates/v"]').count(), 29);
+  for (const oldPath of ['/releases-updates/archive/', '/blog/archive/']) {
+    await page.goto(`${base}${oldPath}`);
+    await page.waitForURL('**/releases-updates/all-releases/');
+    await page.getByRole('heading', {name: 'All Release Notes', exact: true}).waitFor();
+  }
   await page.goto(`${base}/releases-updates/v0-14-1/`);
   await widget.waitFor();
   for (const theme of ['light', 'dark']) {
@@ -54,7 +83,7 @@ try {
   await page.locator('main h1').waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   assert.deepEqual(errors, []);
-  console.log('Release tag counts, filtering, sidebar placement, post pages, themes and mobile navigation passed.');
+  console.log('Release tag counts, filtering, pagination, archive links and redirects, sidebar placement, post pages, themes and mobile navigation passed.');
 } finally {
   await browser.close();
 }
