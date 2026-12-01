@@ -40,7 +40,7 @@
 .tag[aria-current='page'] {
   background: var(--cp-accent-soft);
   border-color: var(--cp-accent);
-  color: var(--cp-accent);
+  color: var(--cp-text);
   text-decoration: none;
 }
 

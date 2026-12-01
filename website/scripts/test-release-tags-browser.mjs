@@ -74,6 +74,34 @@ try {
   for (const theme of ['light', 'dark']) {
     await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
     assert.notEqual(await widget.evaluate(element => getComputedStyle(element).borderTopColor), 'rgba(0, 0, 0, 0)');
+    const tag = widget.getByRole('link', {name: `Security (${counts.security})`, exact: true});
+    for (const state of ['hovered', 'selected']) {
+      if (state === 'hovered') {
+        await tag.hover();
+      } else {
+        await tag.click();
+        await page.waitForURL('**/releases-updates/tags/security/');
+        await page.mouse.move(1000, 0);
+      }
+      await tag.evaluate(element => Promise.all(element.getAnimations({subtree: true}).map(animation => animation.finished)));
+      const ratios = await tag.evaluate(element => {
+        const luminance = colour => {
+          const channels = colour.match(/[\d.]+/g).slice(0, 3).map(Number).map(value => {
+            const channel = value / 255;
+            return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+          });
+          return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+        };
+        const background = luminance(getComputedStyle(element).backgroundColor);
+        return [element, element.querySelector('span')].map(text => {
+          const foreground = luminance(getComputedStyle(text).color);
+          return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        });
+      });
+      assert(ratios.every(ratio => ratio >= 4.5), `${theme} ${state} tag label/count contrast must be at least 4.5:1; got ${ratios}`);
+    }
+    await page.goto(`${base}/releases-updates/v0-14-1/`);
+    await widget.waitFor();
   }
   await page.setViewportSize({width: 390, height: 844});
   await page.getByRole('button', {name: 'Toggle navigation bar'}).click();
