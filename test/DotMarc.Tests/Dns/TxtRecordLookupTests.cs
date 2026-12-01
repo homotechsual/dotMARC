@@ -66,6 +66,31 @@ public sealed class TxtRecordLookupTests
     }
 
     [Fact]
+    public async Task TxtValuesPreserveEscapedQuotesAndBackslashesAcrossLookupPaths()
+    {
+        var (lookup, handler) = Create();
+        handler.ResponseBody = """
+            {"Status":0,"Answer":[{"type":16,"data":"\"note=\\\"quoted\\\"; \" \"path=C:\\\\mail; decimal=\\034text\\034\""}]}
+            """;
+        const string expected = "note=\"quoted\"; path=C:\\mail; decimal=\"text\"";
+
+        Assert.Equal(expected, Assert.Single(await lookup.GetTxtValuesAsync("example", CancellationToken.None)));
+        Assert.Equal(expected, Assert.Single(await lookup.GetRecordsAsync("example", ObservedDnsRecordType.Txt, CancellationToken.None)).Value);
+        Assert.Equal(expected, (await lookup.LookupWithCnameAsync("example", CancellationToken.None)).DirectValue);
+    }
+
+    [Theory]
+    [InlineData("\"unterminated")]
+    [InlineData("\"trailing\\")]
+    [InlineData("\"\\12\"")]
+    [InlineData("\"\\999\"")]
+    [InlineData("\"one\"unquoted")]
+    public void MalformedQuotedTxtIsNotSilentlyChanged(string data)
+    {
+        Assert.Throws<FormatException>(() => DotMarc.DnsPush.DnsRecordLookupParsing.DecodeTxtValue(data));
+    }
+
+    [Fact]
     public async Task GetTxtValues_IsEmpty_ForNxDomain()
     {
         var (lookup, handler) = Create();

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotMarc.Data;
+using DotMarc.DnsPush;
 
 namespace DotMarc.Dns;
 
@@ -48,7 +49,7 @@ public sealed class TlsrptDnsChecker : ITlsrptDnsChecker
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var parsed = JsonSerializer.Deserialize<DnsOverHttpsResponse>(body, JsonOptions)!;
         var answer = parsed.Answer?.FirstOrDefault(item => item.Type == 16);
-        return answer is null ? null : string.Join("", answer.Data.Split("\" \"")).Trim('"');
+        return answer is null ? null : DnsRecordLookupParsing.DecodeTxtValue(answer.Data);
     }
 
     private static List<string> ParseRuaAddresses(string record) => record

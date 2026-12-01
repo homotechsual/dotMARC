@@ -51,7 +51,7 @@ public partial class DomainWorkspace : IAsyncDisposable
     private readonly CancellationTokenSource _providerChecksStop = new();
     private readonly HashSet<int> _selectedDnsDomains = [];
     private bool _includeHiddenSelection;
-    private int SelectedHiddenCount => _selectedDnsDomains.Count(id => !_rows.Any(row => row.Id == id));
+    private int SelectedHiddenCount => _selectedDnsDomains.Except(_rows.Select(row => row.Id)).Count();
     private int[] SelectedDomainIds => _allRows.Where(row => _selectedDnsDomains.Contains(row.Id)).Select(row => row.Id).Distinct().ToArray();
     private void ClearDomainSelection() { _selectedDnsDomains.Clear(); _includeHiddenSelection = false; }
     private void SelectAllDomains()
