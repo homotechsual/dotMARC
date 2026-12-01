@@ -15,6 +15,7 @@ const groups = [
 export default function BlogSidebarContent(props: Props): React.ReactElement {
   const tags = usePluginData('release-tags') as ReleaseTag[];
   const {pathname} = useLocation();
+  const archivePath = pathname.replace(/\/page\/\d+\/?$/, '').replace(/\/$/, '');
   return (
     <>
       <OriginalContent {...props} />
@@ -27,7 +28,7 @@ export default function BlogSidebarContent(props: Props): React.ReactElement {
               {group.labels.map(label => tags.find(tag => tag.label === label)).filter(tag => tag !== undefined).map(tag => (
                 <li key={tag.permalink}>
                   <Link to={tag.permalink} className={styles.tag}
-                    aria-current={pathname.replace(/\/$/, '') === tag.permalink.replace(/\/$/, '') ? 'page' : undefined}>
+                    aria-current={archivePath === tag.permalink.replace(/\/$/, '') ? 'page' : undefined}>
                     {tag.label} <span className={styles.count}>({tag.count})</span>
                   </Link>
                 </li>
@@ -36,6 +37,9 @@ export default function BlogSidebarContent(props: Props): React.ReactElement {
           </div>
         ))}
         <Link to="/releases-updates/tags/">All tags</Link>
+        <div className="margin-top--md">
+          <Link to="/releases-updates/all-releases/">All Release Notes</Link>
+        </div>
       </section>
     </>
   );
