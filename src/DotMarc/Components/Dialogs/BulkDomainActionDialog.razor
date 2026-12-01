@@ -67,6 +67,16 @@
                 {
                     <MudText Class="my-2">Runs SPF, MX, DMARC, reporting authorization, TLSRPT and configured DKIM checks. A completed check may still report a DNS problem. Does not publish DNS, provision MTA-STS hosting or run alert delivery.</MudText>
                 }
+                @if (_action == BulkDomainAction.ApplyMailPreset)
+                {
+                    <MudSelect T="DomainMailPreset?" Label="Mail preset" @bind-Value="_mailPreset" Variant="Variant.Outlined">
+                        @foreach (var preset in Enum.GetValues<DomainMailPreset>())
+                        {
+                            <MudSelectItem T="DomainMailPreset?" Value="@((DomainMailPreset?)preset)">@DomainMailPresets.Label(preset)</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudText Class="my-2">No sending prohibits outbound mail and turns regular-report expectations off. No receiving requires sole null MX (0 .). No email applies both. Other expectations, reporting destinations, groups and tags stay unchanged. DNS is not published; existing sending keys and inbound mail may conflict with the new intent.</MudText>
+                }
                 @if (_action == BulkDomainAction.RecheckProviders)
                 {
                     <MudText Class="my-2">Refreshes provider detection without publishing DNS.</MudText>
@@ -116,6 +126,7 @@
     private BulkDomainAction? _action;
     private IReadOnlyCollection<int> _assignmentIds = [];
     private DmarcTarget? _target;
+    private DomainMailPreset? _mailPreset;
     private bool _targetChosen;
     private List<SelectOption<int>> _groups = [], _tags = [];
     private Dictionary<int, string> _names = [];
@@ -124,7 +135,8 @@
     private bool NeedsAssignments => _action is BulkDomainAction.AddGroups or BulkDomainAction.RemoveGroups or BulkDomainAction.AddTags or BulkDomainAction.RemoveTags;
     private bool CanRun => _loaded && _error is null && DomainIds.Count > 0 && _action is not null && _allowed.Contains(_action.Value)
         && (!NeedsAssignments || _assignmentIds.Count > 0) && (_action != BulkDomainAction.Remove || _confirmation == "REMOVE")
-        && (_action != BulkDomainAction.SetTarget || _targetChosen);
+        && (_action != BulkDomainAction.SetTarget || _targetChosen)
+        && (_action != BulkDomainAction.ApplyMailPreset || _mailPreset is not null);
 
     protected override async Task OnInitializedAsync()
     {
@@ -133,7 +145,7 @@
             var user = (await Authentication.GetAuthenticationStateAsync()).User;
             if (!ClientPortalGate.IsPortalUser(user) && (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsView))).Succeeded)
                 foreach (var action in Enum.GetValues<BulkDomainAction>())
-                    if ((await Authorization.AuthorizeAsync(user, BulkDomainActionService.RequiredPermission(action).ToString())).Succeeded)
+                    if (action != BulkDomainAction.SetMailExpectations && (await Authorization.AuthorizeAsync(user, BulkDomainActionService.RequiredPermission(action).ToString())).Succeeded)
                         _allowed.Add(action);
             if (_allowed.Count == 0)
             {
@@ -179,7 +191,7 @@
     {
         if (!CanRun || _running || _started) return;
         _running = _started = true;
-        var request = new BulkDomainActionRequest(_action!.Value, _assignmentIds.ToArray(), _target);
+        var request = new BulkDomainActionRequest(_action!.Value, _assignmentIds.ToArray(), _target, _mailPreset);
         try
         {
             foreach (var id in DomainIds.Distinct().ToArray())
@@ -218,6 +230,7 @@
         BulkDomainAction.RecheckProviders => "Recheck DNS providers",
         BulkDomainAction.CheckDns => "Run DNS/health checks",
         BulkDomainAction.SetTarget => "Set DMARC target",
+        BulkDomainAction.ApplyMailPreset => "Apply mail expectations preset",
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 }

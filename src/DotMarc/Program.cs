@@ -263,6 +263,7 @@ builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.DmarcAuthorizationChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.TlsrptChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.SpfChangeBuilder>();
+builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.MxChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.DkimChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.DmarcChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.TlsrptChangeBuilder>();
@@ -503,6 +504,9 @@ if (demoOptions.Enabled)
     Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.RemoveAll<ITlsrptTxtLookup>(builder.Services);
     Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.RemoveAll<DotMarc.MtaSts.IMtaStsCnameLookup>(builder.Services);
     builder.Services.AddSingleton<DotMarc.Demo.DemoDnsRecords>();
+    Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.RemoveAll<DotMarc.Dns.IObservedDnsRecordLookup>(builder.Services);
+    builder.Services.AddHttpClient<DotMarc.Dns.IObservedDnsRecordLookup, DotMarc.Demo.DemoObservedDnsRecordLookup>(client =>
+        client.BaseAddress = new Uri("https://cloudflare-dns.com/"));
     foreach (var key in new[] { "cloudflare", "azure-dns", "google-cloud-dns" })
         builder.Services.AddSingleton<IDnsPushProvider>(services => new DotMarc.Demo.DemoDnsPushProvider(key, services.GetRequiredService<DotMarc.Demo.DemoDnsRecords>()));
     builder.Services.AddSingleton<IDnsProviderDetector, DotMarc.Demo.DemoDnsProviderDetector>();
@@ -725,7 +729,7 @@ app.MapGet("/dns-push/{provider}/start", async (
     IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector,
     IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory) =>
 {
-    // An edited SPF record is a few hundred characters; a payload far longer than that isn't one.
+    // Bound editor payloads before putting them in encrypted push state.
     var changeBuilder = changeBuilders.Find(target);
     if (changeBuilder is null || payload?.Length > 4000
         || target == "domain-setup" && (payload?.Length != 64 || !payload.All(char.IsAsciiHexDigit)))

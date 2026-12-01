@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 
 # DNS Provider Push
 
-If a domain's DNS is hosted on Cloudflare, Azure DNS, or Google Cloud DNS, dotMARC can push its MTA-STS, DMARC, TLS reporting, SPF and DKIM records straight there instead of you copying them in by hand. Each push is authenticated fresh through that provider's own consent screen, with nothing about that authentication stored.
+If a domain's DNS is hosted on Cloudflare, Azure DNS, or Google Cloud DNS, dotMARC can push its MTA-STS, DMARC, TLS reporting, SPF, MX and DKIM records straight there instead of you copying them in by hand. Each push is authenticated fresh through that provider's own consent screen, with nothing about that authentication stored.
 
 All three providers are independently optional and configured the same way regardless of how you're running dotMARC ([Docker](./deploy-with-docker.mdx) or [Azure](./deploy-to-azure.mdx)): sign in with an account holding the `DnsPushManage` permission and go to **Manage → DNS push settings**, enter the OAuth client ID/secret for whichever provider(s) you registered below, and save. Leave any of them unconfigured and dotMARC simply reports it can't find a configured push option when you try to use it - the push action itself still appears, it just won't succeed for an unconfigured provider.
 
@@ -81,6 +81,14 @@ The domain's apex usually holds other TXT records too, such as site verification
 The ending for new records is set under **Manage → DNS push settings → DNS records** (`~all` by default).
 
 </details>
+
+## Editing MX
+
+**Edit MX** on a domain's MX check loads its live mail servers. Add or remove servers and set each priority (0-65535; lower numbers are tried first). The builder previews the complete replacement MX set and lets you copy it for manual setup, including when no push provider is configured.
+
+**This domain receives no mail** builds the explicit null MX `0 .`. It must be the only MX record and requires confirmation: it prevents inbound delivery and can also cause outbound messages using this domain to be rejected. Do not use it for a domain that needs replies or delivery failures. This edits DNS, not the domain's monitoring expectations.
+
+**Review changes** shows additions and removals before opening the provider authorization. Only MX records change; other record types are untouched. dotMARC checks both public DNS and the provider's records against what the editor loaded, and refuses changed records. Azure uses conditional writes and Google uses a record-set change transaction. Cloudflare submits a single batch after checking its current records, but cannot prevent another edit between that check and submission. DNS caches can briefly show mixed old/new results after any push.
 
 ## DMARC policy and your target
 

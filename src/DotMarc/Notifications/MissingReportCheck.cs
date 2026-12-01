@@ -7,7 +7,7 @@ public static class MissingReportCheck
     public static bool IsOverdue(Domain domain, int days, DateTimeOffset now)
     {
         if (days is < 1 or > 90) throw new ArgumentOutOfRangeException(nameof(days));
-        if (!domain.IsMonitored || domain.SpfCheckStatus == SpfCheckStatus.NullSpf) return false;
+        if (!domain.IsMonitored) return false;
         return (domain.LastReportReceivedUtc ?? domain.FirstSeenUtc) < now.AddDays(-days);
     }
 

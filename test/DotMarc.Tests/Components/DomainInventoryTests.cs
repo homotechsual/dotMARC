@@ -216,6 +216,37 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task BulkMailPresetsPreserveIndependentSettingsAndRecheckScope()
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var domain = new Domain { Name = "preset.example", IsMonitored = true, RequireDmarcReporting = false,
+            SpfCheckStatus = SpfCheckStatus.NullSpf, MxCheckStatus = MxCheckStatus.Ok };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        var editor = BulkUser([Permission.DomainsView, Permission.DomainsEdit]);
+        var actor = AuditActor.ForSystem("Preset test");
+        var request = new BulkDomainActionRequest(BulkDomainAction.ApplyMailPreset, [], MailPreset: DomainMailPreset.NoReceiving);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, BulkUser([Permission.DomainsView]), actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.True(domain.ReceivingProhibited);
+        Assert.False(domain.SendingProhibited);
+        Assert.True(domain.IsMonitored);
+        Assert.False(domain.RequireDmarcReporting);
+        Assert.Equal(MxCheckStatus.Ok, domain.MxCheckStatus);
+        request = request with { MailPreset = DomainMailPreset.NoSending };
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.True(domain.SendingProhibited);
+        Assert.True(domain.ReceivingProhibited);
+        Assert.False(domain.IsMonitored);
+        Assert.False(domain.RequireDmarcReporting);
+        Assert.True(await db.AuditEntries.AnyAsync(entry => entry.ActorName == "Preset test"));
+    }
+
+    [Fact]
     public async Task BulkTargetsCanBeInheritedAndRemovalDeletesFullDmarcAndTlsHistoryWithAudit()
     {
         using var client = await SignInAsync("admin");
@@ -253,7 +284,7 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
         var domain = new Domain
         {
-            Name = "bulk-dns.example", DkimSelectors = ["selector1"],
+            Name = "bulk-dns.example", SendingProhibited = true, RequireDmarcReporting = false, DkimSelectors = ["selector1"],
             DkimRecords = [new DomainDkimRecord { Selector = "selector1", RecordType = DkimRecordType.Txt, Value = "v=DKIM1; p=" }],
             MtaStsEnabled = true, MtaStsStatus = MtaStsStatus.PendingDns
         };

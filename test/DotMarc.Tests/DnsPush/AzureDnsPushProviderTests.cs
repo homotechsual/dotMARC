@@ -259,4 +259,31 @@ public sealed class AzureDnsPushProviderTests
     {
         Assert.Equal(expected, AzureDnsPushProvider.RelativeName(recordName, zoneName));
     }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.OK, DnsPushOutcome.Pushed)]
+    [InlineData(true, HttpStatusCode.OK, DnsPushOutcome.ProviderError)]
+    [InlineData(false, HttpStatusCode.PreconditionFailed, DnsPushOutcome.ProviderError)]
+    public async Task MxReplacementChecksLiveSetAndUsesConditionalWrite(bool changed, HttpStatusCode writeStatus, DnsPushOutcome expected)
+    {
+        var existing = $$$"""{"id":"{{{ZoneId}}}/MX/@","name":"@","type":"Microsoft.Network/dnsZones/MX","etag":"old-etag","properties":{"TTL":7200,"MXRecords":[{"preference":10,"exchange":"mail.contoso.com."}]}}""";
+        var (client, handler) = Client((HttpStatusCode.OK, Subscriptions), (HttpStatusCode.OK, Zone),
+            (HttpStatusCode.OK, """{"value":[{"actions":["*"],"notActions":[]}]}"""), (HttpStatusCode.OK, existing),
+            (writeStatus, writeStatus == HttpStatusCode.OK ? existing : """{"error":{"code":"PreconditionFailed","message":"changed"}}"""));
+        var change = new DnsRecordChange(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", "10 mail.contoso.com.", "contoso.com",
+            ValuesToRemove: [changed ? "20 another.example." : "10 mail.contoso.com."], DesiredValues: ["0 ."]);
+        var result = await PushAsync(client, [change]);
+        Assert.Equal(expected, result.Outcome);
+        if (changed) Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Put);
+        else
+        {
+            var write = Assert.Single(handler.Requests, request => request.Method == HttpMethod.Put);
+            Assert.Equal("\"old-etag\"", Assert.Single(write.Headers.GetValues("If-Match")));
+            var body = System.Text.Json.JsonDocument.Parse(handler.RequestBodies[handler.Requests.IndexOf(write)]).RootElement.GetProperty("properties");
+            Assert.Equal(7200, body.GetProperty("TTL").GetInt32());
+            var record = Assert.Single(body.GetProperty("MXRecords").EnumerateArray());
+            Assert.Equal(0, record.GetProperty("preference").GetInt32());
+            Assert.Equal(".", record.GetProperty("exchange").GetString());
+        }
+    }
 }

@@ -56,11 +56,11 @@ public sealed class MissingReportCheckTests
     }
 
     [Fact]
-    public void NullSpfAndUnmonitoredDomainsRemainExempt()
+    public void NullSpfDoesNotSuppressExplicitReportExpectations()
     {
         var domain = Domain(null);
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
-        Assert.False(MissingReportCheck.IsOverdue(domain, AlertRuleSet.Defaults(), Now));
+        Assert.True(MissingReportCheck.IsOverdue(domain, AlertRuleSet.Defaults(), Now));
         domain.SpfCheckStatus = SpfCheckStatus.Ok;
         domain.IsMonitored = false;
         Assert.False(MissingReportCheck.IsOverdue(domain, AlertRuleSet.Defaults(), Now));

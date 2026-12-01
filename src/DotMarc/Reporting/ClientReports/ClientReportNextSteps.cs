@@ -49,7 +49,7 @@ public static class ClientReportNextSteps
             }
         }
 
-        foreach (var domain in domains.Where(domain => !rows.TryGetValue(domain.Name, out var row) || row.Messages == 0))
+        foreach (var domain in domains.Where(domain => domain.IsMonitored && (!rows.TryGetValue(domain.Name, out var row) || row.Messages == 0)))
         {
             steps.Add($"No DMARC reports arrived for {domain.Name}. Check its DMARC record's reporting address.");
         }
@@ -78,20 +78,25 @@ public static class ClientReportNextSteps
             case SpfCheckStatus.Misconfigured: yield return $"Fix the SPF record for {name}. It has errors."; break;
             case SpfCheckStatus.TooManyLookups: yield return $"The SPF record for {name} needs more than 10 DNS lookups. Trim or flatten its includes."; break;
         }
+        if (domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok)
+            yield return $"Review sending intent for {name}: SPF still authorizes senders. Use null SPF at this name if it must not send.";
 
         switch (domain.MxCheckStatus)
         {
-            case MxCheckStatus.MissingRecord: yield return $"{name} has no MX record, so it can't receive mail. Publish one, or a null MX if it shouldn't."; break;
+            case MxCheckStatus.MissingRecord: yield return $"{name} has no MX record. Receivers may fall back to A/AAAA records; publish an MX, or sole null MX (0 .) if it must not receive."; break;
             case MxCheckStatus.UnresolvableTarget: yield return $"The mail server named in {name}'s MX record doesn't resolve. Fix the MX record."; break;
+            case MxCheckStatus.Misconfigured: yield return $"Fix the MX record for {name}; null MX must be the sole record with priority 0 and target '.'."; break;
         }
+        if (domain.ReceivingProhibited && domain.MxCheckStatus == MxCheckStatus.Ok)
+            yield return $"Review receiving intent for {name}: MX still accepts mail. Use sole null MX (0 .) if it must not receive.";
 
         switch (domain.DkimCheckStatus)
         {
-            case DkimCheckStatus.Missing when domain.SpfCheckStatus == SpfCheckStatus.NullSpf: yield return $"Recheck configured DKIM selectors for {name}; null SPF expects absent or revoked keys, not replacement sending keys."; break;
+            case DkimCheckStatus.Missing when domain.SendingProhibited: yield return $"Recheck configured DKIM selectors for {name}; no-sending intent expects absent or revoked keys, not replacement sending keys."; break;
             case DkimCheckStatus.Missing: yield return $"A DKIM key for {name} is missing from DNS. Publish it again with the service that sends as {name}."; break;
-            case DkimCheckStatus.Misconfigured when domain.SpfCheckStatus == SpfCheckStatus.NullSpf: yield return $"Check the malformed DKIM records for {name}; remove unused keys or revoke them with an empty p= tag."; break;
+            case DkimCheckStatus.Misconfigured when domain.SendingProhibited: yield return $"Check the malformed DKIM records for {name}; remove unused keys or revoke them with an empty p= tag."; break;
             case DkimCheckStatus.Misconfigured: yield return $"A DKIM key for {name} is published incorrectly. Check it with the service that sends as {name}."; break;
-            case DkimCheckStatus.UnexpectedSendingKey: yield return $"Remove or revoke unused DKIM keys for {name}, which declares no senders in SPF. Investigate any service still signing as it."; break;
+            case DkimCheckStatus.UnexpectedSendingKey: yield return $"Review sending intent and unused DKIM keys for {name}, which is explicitly configured not to send. Investigate any service still signing as it."; break;
         }
 
         switch (domain.TlsrptCheckStatus)

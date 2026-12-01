@@ -61,6 +61,13 @@ public sealed record DnsPushReview(
 
                     break;
 
+                case DnsRecordChangeKind.ReplaceMxRecords:
+                    var desired = change.DesiredValues ?? [];
+                    var previous = change.ValuesToRemove ?? [];
+                    additions.AddRange(desired.Except(previous).Select(value => new DnsReviewRecord("MX", change.Name, value)));
+                    removals.AddRange(previous.Except(desired).Select(value => new DnsReviewRecord("MX", change.Name, value)));
+                    break;
+
                 case DnsRecordChangeKind.ReplaceTxtValues:
                     var toRemove = change.ValuesToRemove ?? [];
                     if (toRemove.Contains(change.DesiredValue, StringComparer.Ordinal) && toRemove.Count == 1)

@@ -57,7 +57,9 @@ public sealed class AlertingService : IAlertingService
         var reasonWindowCutoffUtc = DomainStatistics.GetWindowCutoffUtc();
         var domains = await db.Domains
             .AsNoTracking()
-            .Where(d => d.IsMonitored)
+            .Where(d => d.IsMonitored || d.SendingProhibited || d.ReceivingProhibited
+                || db.AlertEvents.Any(alert => alert.DomainName == d.Name && !alert.IsResolved &&
+                    (alert.AlertType == AlertTypes.MissedReport || alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)))
             .Include(d => d.Groups)
             .Include(d => d.Tags)
             .Include(d => d.Reports.Where(r => r.ReceivedUtc >= reasonWindowCutoffUtc))
@@ -72,6 +74,13 @@ public sealed class AlertingService : IAlertingService
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        foreach (var domain in domains.Where(domain => !domain.IsMonitored && !domain.SendingProhibited && !domain.ReceivingProhibited))
+        {
+            await ResolveDomainAlertAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+            await ResolveAlertAsync(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, cancellationToken).ConfigureAwait(false);
+        }
+        domains.RemoveAll(domain => !domain.IsMonitored && !domain.SendingProhibited && !domain.ReceivingProhibited);
+
         var openAlerts = await LoadOpenAlertsAsync(db, CycleKinds, cancellationToken).ConfigureAwait(false);
         var senderAlerts = await LoadSenderAlertContextAsync(db, rules, domains, cancellationToken).ConfigureAwait(false);
         var applicable = new ApplicableRules();
@@ -82,16 +91,11 @@ public sealed class AlertingService : IAlertingService
             applicable.Record(domain.Name, AlertTypes.TlsrptFailure, rules.For(AlertTypes.TlsrptFailure, facts));
             applicable.Record(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, rules.For(AlertTypes.UnexpectedActivityOnNullRoutedDomain, facts));
             var missedRules = applicable.Record(domain.Name, AlertTypes.MissedReport, rules.For(AlertTypes.MissedReport, facts));
-            if (domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
+            if (domain.SendingProhibited)
             {
-                // Null-routed (SPF v=spf1 -all): no reports is the expected, healthy state, not a
-                // problem - resolve any pre-existing alert from before the domain became
-                // null-routed and skip the missing-report check entirely for it.
-                await ResolveDomainAlertAsync(domain.Name, cancellationToken).ConfigureAwait(false);
-
                 // UnexpectedActivityOnNullRoutedDomain resolves only once the domain has gone
                 // quiet again (no report within the missing-report threshold window). This branch
-                // runs unconditionally for every null-routed domain each cycle, so resolving it
+                // runs unconditionally for every no-sending domain each cycle, so resolving it
                 // unconditionally here would auto-close the alert on the very next poll after it
                 // fires, defeating its purpose of surfacing unexpected activity for an admin to
                 // see. Same threshold semantics as MissedReport, just inverted: fires when a
@@ -105,7 +109,11 @@ public sealed class AlertingService : IAlertingService
                     await ResolveAlertAsync(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, cancellationToken).ConfigureAwait(false);
                 }
             }
-            else if (missedRules.Count == 0)
+            else
+            {
+                await ResolveAlertAsync(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, cancellationToken).ConfigureAwait(false);
+            }
+            if (!domain.IsMonitored || missedRules.Count == 0)
             {
                 // No rule applies to this domain, so nothing may stay open for it.
                 if (openAlerts.HasAny(domain.Name, AlertTypes.MissedReport))
@@ -261,7 +269,7 @@ public sealed class AlertingService : IAlertingService
         DotMarcDbContext db, NotificationSettings settings, AlertRuleSet rules, Domain domain, DomainFacts facts, SenderAlertContext context,
         OpenAlertIndex openAlerts, ApplicableRules applicable, CancellationToken cancellationToken)
     {
-        var applies = domain.SpfCheckStatus != SpfCheckStatus.NullSpf;
+        var applies = !domain.SendingProhibited;
         var newRules = applicable.Record(domain.Name, AlertTypes.NewUnreviewedSender, applies ? rules.For(AlertTypes.NewUnreviewedSender, facts) : []);
         var deliveredRules = applicable.Record(domain.Name, AlertTypes.UnauthorisedSenderDelivered, applies ? rules.For(AlertTypes.UnauthorisedSenderDelivered, facts) : []);
 
@@ -615,12 +623,14 @@ public sealed class AlertingService : IAlertingService
                 ? " This looks like a forwarder or mailing list, not spoofing."
                 : " No benign override reason was given - this looks like a genuine spoofing attempt.";
 
-        var message = $"'{domainName}' is marked null-routed (SPF v=spf1 -all - no authorized senders) but a DMARC aggregate report just arrived showing mail activity. This may be legitimate traffic that needs accounting for, or a spoofing attempt.{reasonContext}";
+        if (!await db.Domains.AnyAsync(domain => domain.Name == domainName && domain.SendingProhibited, cancellationToken).ConfigureAwait(false))
+            return;
+        var message = $"'{domainName}' is explicitly configured not to send, but a DMARC aggregate report just arrived showing mail activity. This may be legitimate traffic that needs accounting for, or a spoofing attempt.{reasonContext}";
         var rules = await AlertRuleSet.LoadAsync(db, cancellationToken).ConfigureAwait(false);
         var facts = await LoadDomainFactsAsync(db, domainName, cancellationToken).ConfigureAwait(false);
         foreach (var rule in rules.For(AlertTypes.UnexpectedActivityOnNullRoutedDomain, facts))
         {
-            await EnsureAlertAsync(db, settings, rule, domainName, "Unexpected mail activity on a null-routed domain", message, cancellationToken).ConfigureAwait(false);
+            await EnsureAlertAsync(db, settings, rule, domainName, "Unexpected mail activity on a no-sending domain", message, cancellationToken).ConfigureAwait(false);
         }
     }
 

@@ -658,6 +658,11 @@
           ],
           "id": 42,
           "lastReportReceivedUtc": "2026-10-01T09:30:00+00:00",
+          "mailExpectations": {
+            "receivingProhibited": false,
+            "requireDmarcReporting": true,
+            "sendingProhibited": false
+          },
           "monitored": true,
           "name": "contoso.example",
           "passRate": 0.987,
@@ -697,6 +702,9 @@
             "nullable": true,
             "type": "string"
           },
+          "mailExpectations": {
+            "$ref": "#/components/schemas/ApiMailExpectations"
+          },
           "monitored": {
             "type": "boolean"
           },
@@ -723,7 +731,8 @@
           "tags",
           "lastReportReceivedUtc",
           "passRate",
-          "dmarcTarget"
+          "dmarcTarget",
+          "mailExpectations"
         ],
         "type": "object"
       },
@@ -766,6 +775,9 @@
             "nullable": true,
             "type": "string"
           },
+          "mailExpectations": {
+            "$ref": "#/components/schemas/ApiMailExpectations"
+          },
           "monitored": {
             "type": "boolean"
           },
@@ -795,7 +807,8 @@
           "dmarcTarget",
           "health",
           "dmarcPolicy",
-          "dnsProvider"
+          "dnsProvider",
+          "mailExpectations"
         ],
         "type": "object"
       },
@@ -1067,6 +1080,25 @@
           "kind",
           "name",
           "resolution"
+        ],
+        "type": "object"
+      },
+      "ApiMailExpectations": {
+        "properties": {
+          "receivingProhibited": {
+            "type": "boolean"
+          },
+          "requireDmarcReporting": {
+            "type": "boolean"
+          },
+          "sendingProhibited": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sendingProhibited",
+          "receivingProhibited",
+          "requireDmarcReporting"
         ],
         "type": "object"
       },
@@ -3230,7 +3262,8 @@
                   "Ok",
                   "NullMx",
                   "MissingRecord",
-                  "UnresolvableTarget"
+                  "UnresolvableTarget",
+                  "Misconfigured"
                 ],
                 "type": "string"
               },

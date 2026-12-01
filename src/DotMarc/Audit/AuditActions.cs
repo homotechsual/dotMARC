@@ -6,6 +6,7 @@ public static class AuditActions
     public const string DomainAdded = "domain.added";
     public const string DomainRemoved = "domain.removed";
     public const string DomainMonitoringChanged = "domain.monitoring_changed";
+    public const string DomainMailExpectationsChanged = "domain.mail_expectations_changed";
     public const string DomainHaloClientChanged = "domain.halo_client_changed";
     public const string DomainPsaCompanyChanged = "domain.psa_company_changed";
     public const string DomainMtaStsChanged = "domain.mta_sts_changed";

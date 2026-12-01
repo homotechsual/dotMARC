@@ -37,7 +37,7 @@ public sealed record DashboardSummary(int DomainCount, double OverallPassRate, i
                 var color = status switch { "Missing" => Color.Error, "Warning" => Color.Warning, _ => Color.Success };
                 var targetOutcome = settings is null ? DmarcTargetOutcome.NoTarget : DmarcTargetCheck.Outcome(d, DmarcTargetResolver.Resolve(d, settings));
 
-                return new DashboardDomainRow(d.Id, d.Name, status, color, passRate, d.LastReportReceivedUtc, d.IsMonitored, d.DmarcCheckStatus, d.DmarcAuthorizationCheckStatus, d.MtaStsStatus, d.SpfCheckStatus, d.DkimCheckStatus, targetOutcome);
+                return new DashboardDomainRow(d.Id, d.Name, status, color, passRate, d.LastReportReceivedUtc, d.IsMonitored, d.DmarcCheckStatus, d.DmarcAuthorizationCheckStatus, d.MtaStsStatus, d.SpfCheckStatus, d.DkimCheckStatus, targetOutcome) { SendingProhibited = d.SendingProhibited };
             })
             .ToList();
 
@@ -57,4 +57,7 @@ public sealed record DashboardSummary(int DomainCount, double OverallPassRate, i
 }
 
 /// <summary>One domain's row in the Dashboard's table.</summary>
-public sealed record DashboardDomainRow(int Id, string Name, string Status, Color StatusColor, double? PassRate, DateTimeOffset? LastReportReceivedUtc, bool IsMonitored, DmarcCheckStatus DmarcCheckStatus, DmarcAuthorizationCheckStatus DmarcAuthorizationCheckStatus, MtaStsStatus MtaStsStatus, SpfCheckStatus SpfCheckStatus, DkimCheckStatus DkimCheckStatus, DmarcTargetOutcome TargetOutcome = DmarcTargetOutcome.NoTarget);
+public sealed record DashboardDomainRow(int Id, string Name, string Status, Color StatusColor, double? PassRate, DateTimeOffset? LastReportReceivedUtc, bool IsMonitored, DmarcCheckStatus DmarcCheckStatus, DmarcAuthorizationCheckStatus DmarcAuthorizationCheckStatus, MtaStsStatus MtaStsStatus, SpfCheckStatus SpfCheckStatus, DkimCheckStatus DkimCheckStatus, DmarcTargetOutcome TargetOutcome = DmarcTargetOutcome.NoTarget)
+{
+    public bool SendingProhibited { get; init; }
+}

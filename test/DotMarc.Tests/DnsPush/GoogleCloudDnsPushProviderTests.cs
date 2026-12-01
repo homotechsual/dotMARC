@@ -49,6 +49,36 @@ public sealed class GoogleCloudDnsPushProviderTests : IAsyncLifetime
 
     private sealed record ForeignSession : IDnsPushSession;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MxReplacementChecksLiveSetAndUsesOneTransaction(bool changed)
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[] {
+            """{"access_token":"token"}""", """{"projects":[{"projectId":"p1"}]}""",
+            """{"managedZones":[{"name":"z1","dnsName":"contoso.com."}]}""",
+            """{"rrsets":[{"name":"contoso.com.","type":"MX","ttl":7200,"rrdatas":["10 mail.contoso.com."]}]}""", "{}"
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.PushAsync(session.Session!,
+            [new(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", null, "contoso.com",
+                ValuesToRemove: changed ? [] : ["10 mail.contoso.com."], DesiredValues: ["0 ."])], default);
+        Assert.Equal(changed ? DnsPushOutcome.ProviderError : DnsPushOutcome.Pushed, result.Outcome);
+        if (changed) Assert.Equal(4, handler.Requests.Count);
+        else
+        {
+            Assert.EndsWith("/changes", handler.Requests.Last().RequestUri!.AbsolutePath);
+            var body = System.Text.Json.JsonDocument.Parse(handler.RequestBodies.Last()).RootElement;
+            var added = Assert.Single(body.GetProperty("additions").EnumerateArray());
+            Assert.Equal("MX", added.GetProperty("type").GetString());
+            Assert.Equal(7200, added.GetProperty("ttl").GetInt32());
+            Assert.Equal("0 .", Assert.Single(added.GetProperty("rrdatas").EnumerateArray()).GetString());
+            Assert.Equal("10 mail.contoso.com.", Assert.Single(Assert.Single(body.GetProperty("deletions").EnumerateArray()).GetProperty("rrdatas").EnumerateArray()).GetString());
+        }
+    }
+
     private static DnsRecordChange DkimCname(string zoneName) =>
         new(DnsRecordChangeKind.Create, "CNAME", $"selector1._domainkey.{zoneName}", $"selector1-{zoneName.Replace('.', '-')}._domainkey.example.onmicrosoft.com", null, zoneName);
 

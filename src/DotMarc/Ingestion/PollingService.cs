@@ -467,7 +467,7 @@ public sealed class PollingService : BackgroundService
     /// batch, a manual recheck saves immediately for just the one domain).</summary>
     internal static async Task RunSingleDmarcCheckAsync(Domain domain, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        var result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, domain.SpfCheckStatus != SpfCheckStatus.NullSpf).ConfigureAwait(false);
+        var result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, domain.RequireDmarcReporting).ConfigureAwait(false);
         domain.DmarcCheckStatus = result.Status;
         domain.DmarcCheckedUtc = DateTimeOffset.UtcNow;
         domain.DmarcCheckDetail = result.Detail;
@@ -490,32 +490,36 @@ public sealed class PollingService : BackgroundService
     }
 
     /// <summary>DMARC-authorization counterpart to RunSingleDmarcCheckAsync - see its remarks.
-    /// Independent of the own-record DMARC status; null-SPF domains do not require reporting authorization.</summary>
+    /// Independent of sending intent; configured report destinations still require authorization.</summary>
     internal static async Task RunSingleDmarcAuthorizationCheckAsync(Domain domain, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        if (domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
+        var addresses = domain.DmarcRecords.SelectMany(DotMarc.Dns.DmarcRua.Parse)
+            .Where(entry => entry.HasMailtoScheme && entry.Address.Contains('@')).Select(entry => entry.Address)
+            .Concat(domain.RequireDmarcReporting ? [mailboxAddress] : Array.Empty<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (addresses.Count == 0)
         {
             domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotApplicable;
             domain.DmarcAuthorizationCheckedUtc = DateTimeOffset.UtcNow;
-            domain.DmarcAuthorizationCheckDetail = "Reporting to dotMARC is optional for a domain with null SPF.";
+            domain.DmarcAuthorizationCheckDetail = "Reporting is optional and the last observed DMARC record has no reporting mailboxes.";
             return;
         }
-        var result = await dmarcChecker.CheckAuthorizationAsync(domain.Name, mailboxAddress, cancellationToken).ConfigureAwait(false);
-        domain.DmarcAuthorizationCheckStatus = result.Status;
+        var results = new List<DmarcAuthorizationCheckResult>();
+        foreach (var address in addresses)
+            results.Add(await dmarcChecker.CheckAuthorizationAsync(domain.Name, address, cancellationToken).ConfigureAwait(false));
+        domain.DmarcAuthorizationCheckStatus = results.Any(result => result.Status == DmarcAuthorizationCheckStatus.Missing)
+            ? DmarcAuthorizationCheckStatus.Missing
+            : results.Any(result => result.Status == DmarcAuthorizationCheckStatus.Ok)
+                ? DmarcAuthorizationCheckStatus.Ok : DmarcAuthorizationCheckStatus.NotApplicable;
         domain.DmarcAuthorizationCheckedUtc = DateTimeOffset.UtcNow;
-        domain.DmarcAuthorizationCheckDetail = result.Detail;
+        var details = results.Where(result => result.Detail is not null).Select(result => result.Detail);
+        domain.DmarcAuthorizationCheckDetail = string.Join(" ", details) is { Length: > 0 } detail ? detail : null;
     }
 
     /// <summary>SPF counterpart to RunSingleDmarcCheckAsync - see its remarks.</summary>
     internal static async Task RunSingleSpfCheckAsync(Domain domain, ISpfDnsChecker spfChecker, CancellationToken cancellationToken)
     {
         var result = await spfChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
-        if ((domain.SpfCheckStatus == SpfCheckStatus.NullSpf) != (result.Status == SpfCheckStatus.NullSpf))
-        {
-            domain.DkimCheckedUtc = null;
-            domain.DmarcCheckedUtc = null;
-            domain.DmarcAuthorizationCheckedUtc = null;
-        }
         domain.SpfCheckStatus = result.Status;
         domain.SpfCheckedUtc = DateTimeOffset.UtcNow;
         domain.SpfCheckDetail = result.Detail;
@@ -547,7 +551,7 @@ public sealed class PollingService : BackgroundService
         }
 
         var expectedRecords = domain.DkimRecords.Select(record => new DkimExpectedRecord(record.Selector, record.RecordType, record.Value)).ToList();
-        var result = await dkimChecker.CheckAsync(domain.Name, domain.DkimSelectors, cancellationToken, expectedRecords, domain.SpfCheckStatus == SpfCheckStatus.NullSpf).ConfigureAwait(false);
+        var result = await dkimChecker.CheckAsync(domain.Name, domain.DkimSelectors, cancellationToken, expectedRecords, domain.SendingProhibited).ConfigureAwait(false);
         domain.DkimCheckStatus = result.Status;
         domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
         domain.DkimCheckDetail = result.Detail;
@@ -884,6 +888,7 @@ public sealed class PollingService : BackgroundService
                 try
                 {
                     await RunSingleSpfCheckAsync(domain, spfChecker, cancellationToken).ConfigureAwait(false);
+                    await ReturnPathSpfMonitor.RefreshAsync(context, domain, spfChecker, _logger, cancellationToken).ConfigureAwait(false);
                     anyUpdated = true;
                 }
                 catch (Exception ex)
@@ -1496,7 +1501,7 @@ public sealed class PollingService : BackgroundService
                 {
                     await _alertingService.ResolveDomainAlertAsync(domain.Name, cancellationToken).ConfigureAwait(false);
 
-                    if (domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
+                    if (domain.SendingProhibited)
                     {
                         await _alertingService.FlagUnexpectedActivityForNullRoutedDomainAsync(domain.Name, reasonBreakdown, cancellationToken).ConfigureAwait(false);
                     }

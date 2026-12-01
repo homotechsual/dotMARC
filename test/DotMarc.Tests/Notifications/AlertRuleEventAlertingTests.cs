@@ -134,6 +134,11 @@ public sealed class AlertRuleEventAlertingTests : IAsyncLifetime
     [Fact]
     public async Task ANullRoutedActivityRule_UsesItsOwnSeverity()
     {
+        await using (var context = CreateContext())
+        {
+            context.Domains.Add(new Domain { Name = "null.test", SendingProhibited = true, IsMonitored = false });
+            await context.SaveChangesAsync();
+        }
         await AddRuleAsync(AlertTypes.UnexpectedActivityOnNullRoutedDomain, severity: "Info");
 
         await CreateService().FlagUnexpectedActivityForNullRoutedDomainAsync("null.test", new ReasonBreakdown(0, 0, 0, 0));

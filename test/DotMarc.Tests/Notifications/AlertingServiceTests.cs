@@ -75,7 +75,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         context.Domains.Add(new Domain
         {
             Name = name,
-            IsMonitored = true,
+            IsMonitored = false,
+            SendingProhibited = true,
             FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
             LastReportReceivedUtc = null,
             SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -205,8 +206,10 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         Assert.Empty(verifyContext.AlertEvents);
     }
 
-    [Fact]
-    public async Task CheckPinnedDomainsAsync_ResolvesStaleMissedReportAlert_ForADomainThatBecameNullRouted()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CheckPinnedDomainsAsync_ResolvesStaleMissedReportAlert_WhenRegularReportsAreTurnedOff(bool sendingProhibited)
     {
         await SeedSettingsAsync();
         await using (var context = CreateContext())
@@ -214,7 +217,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
             context.Domains.Add(new Domain
             {
                 Name = "contoso.io",
-                IsMonitored = true,
+                IsMonitored = false,
+                SendingProhibited = sendingProhibited,
                 FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
                 LastReportReceivedUtc = null,
                 SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -239,6 +243,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         var alert = await verify.AlertEvents.SingleAsync();
         Assert.True(alert.IsResolved);
         Assert.NotNull(alert.ResolvedUtc);
+        if (!sendingProhibited)
+            Assert.Empty(await verify.DomainAlertStates.ToListAsync());
     }
 
     [Fact]
@@ -250,7 +256,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
             context.Domains.Add(new Domain
             {
                 Name = "contoso.io",
-                IsMonitored = true,
+                IsMonitored = false,
+                SendingProhibited = true,
                 FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
                 LastReportReceivedUtc = DateTimeOffset.UtcNow.AddDays(-5),
                 SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -286,7 +293,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
             context.Domains.Add(new Domain
             {
                 Name = "contoso.io",
-                IsMonitored = true,
+                IsMonitored = false,
+                SendingProhibited = true,
                 FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
                 LastReportReceivedUtc = DateTimeOffset.UtcNow.AddHours(-1),
                 SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -317,6 +325,7 @@ public sealed class AlertingServiceTests : IAsyncLifetime
     public async Task FlagUnexpectedActivityForNullRoutedDomainAsync_CreatesAnAlert()
     {
         await SeedSettingsAsync();
+        await SeedNullRoutedDomainAsync("contoso.io");
         var fakeNotifier = new FakeAlertWebhookClient();
         var service = new AlertingService(new FakeDbContextFactory(_connectionString), fakeNotifier, CreateNoOpPsaTicketService(), NullLogger<AlertingService>.Instance);
 
@@ -326,7 +335,7 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         var alert = await verify.AlertEvents.SingleAsync();
         Assert.Equal("UnexpectedActivityOnNullRoutedDomain", alert.AlertType);
         Assert.Equal("contoso.io", alert.DomainName);
-        Assert.Contains("null-routed", alert.Message);
+        Assert.Contains("explicitly configured not to send", alert.Message);
         Assert.Equal(1, fakeNotifier.CallCount);
     }
 

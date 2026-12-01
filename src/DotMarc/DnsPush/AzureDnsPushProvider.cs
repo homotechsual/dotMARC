@@ -5,6 +5,7 @@ using Azure.ResourceManager;
 using Azure.ResourceManager.Dns;
 using Azure.ResourceManager.Dns.Models;
 using DotMarc.Data;
+using DotMarc.Dns;
 using DotMarc.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Identity.Client;
@@ -303,6 +304,10 @@ public sealed class AzureDnsPushProvider : IDnsPushProvider
         {
             return await ReplaceTxtValuesAsync(zone, relativeName, change, cancellationToken).ConfigureAwait(false);
         }
+        if (change.Kind == DnsRecordChangeKind.ReplaceMxRecords)
+        {
+            return await ReplaceMxRecordsAsync(zone, relativeName, change, cancellationToken).ConfigureAwait(false);
+        }
 
         try
         {
@@ -485,6 +490,41 @@ public sealed class AzureDnsPushProvider : IDnsPushProvider
         {
             // A single write to the whole set: if it failed, nothing changed.
             return new DnsPushResult(DnsPushOutcome.ProviderError, $"Azure rejected the record push: {exception.Message}");
+        }
+    }
+
+    private static async Task<DnsPushResult> ReplaceMxRecordsAsync(DnsZoneResource zone, string relativeName, DnsRecordChange change, CancellationToken cancellationToken)
+    {
+        if (change.DesiredValues is null || MxRecord.Validate(change.DesiredValues) is not null)
+            return new(DnsPushOutcome.ProviderError, "Invalid MX replacement. Nothing was changed.");
+        try
+        {
+            var records = zone.GetDnsMXRecords();
+            DnsMXRecordData data;
+            var existed = true;
+            try { data = (await records.GetAsync(relativeName, cancellationToken).ConfigureAwait(false)).Value.Data; }
+            catch (RequestFailedException exception) when (exception.Status == 404)
+            {
+                existed = false;
+                data = new() { TtlInSeconds = 3600 };
+            }
+            var live = data.DnsMXRecords.Select(record => $"{record.Preference} {record.Exchange}");
+            if (MxRecord.Fingerprint(live) != MxRecord.Fingerprint(change.ValuesToRemove ?? []))
+                return new(DnsPushOutcome.ProviderError, "MX records changed at Azure DNS. Nothing was changed; reopen the editor.");
+            data.DnsMXRecords.Clear();
+            foreach (var record in change.DesiredValues.Select(MxRecord.Parse))
+                data.DnsMXRecords.Add(new DnsMXRecordInfo { Preference = record.Preference, Exchange = record.Exchange });
+            await records.CreateOrUpdateAsync(WaitUntil.Completed, relativeName, data,
+                ifMatch: existed ? data.ETag : null, ifNoneMatch: existed ? null : "*", cancellationToken: cancellationToken).ConfigureAwait(false);
+            return new(DnsPushOutcome.Pushed, null);
+        }
+        catch (RequestFailedException exception) when (exception.Status == 412)
+        {
+            return new(DnsPushOutcome.ProviderError, "MX records changed during the Azure DNS push. Nothing was changed; reopen the editor.");
+        }
+        catch (Exception exception) when (exception is RequestFailedException or OperationCanceledException or FormatException)
+        {
+            return new(DnsPushOutcome.ProviderError, $"Azure MX push failed: {exception.Message}. Check current DNS before retrying.");
         }
     }
 

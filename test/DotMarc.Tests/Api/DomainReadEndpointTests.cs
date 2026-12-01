@@ -32,6 +32,8 @@ public sealed class DomainReadEndpointTests : IAsyncLifetime
         using var client = _host.ClientFor(secret);
         var detail = await client.GetFromJsonAsync<ApiDomainDetail>($"/api/v1/domains/{id}");
         Assert.Equal(status.ToString(), detail!.Health.Dkim.Status);
+        Assert.False(detail.MailExpectations.SendingProhibited);
+        Assert.True(detail.MailExpectations.RequireDmarcReporting);
         var page = await client.GetFromJsonAsync<ApiPage<ApiDomain>>($"/api/v1/domains?dkim={status}");
         Assert.Equal(id, Assert.Single(page!.Items).Id);
     }

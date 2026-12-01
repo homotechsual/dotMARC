@@ -25,7 +25,12 @@ public sealed class MxDnsChecker : IMxDnsChecker
         {
             return new MxCheckResult(MxCheckStatus.MissingRecord, $"No MX record found at {domainName}");
         }
-        if (mxAnswers.Count == 1 && mxAnswers[0].Exchange == ".")
+        if (mxAnswers.Any(answer => answer.Exchange == ".") &&
+            (mxAnswers.Count != 1 || mxAnswers[0].Preference != 0))
+        {
+            return new MxCheckResult(MxCheckStatus.Misconfigured, "Null MX must be the sole MX record with priority 0 (0 .).");
+        }
+        if (mxAnswers.Count == 1 && mxAnswers[0] == (0, "."))
         {
             return new MxCheckResult(MxCheckStatus.NullMx, "Explicit null MX (RFC 7505) - this domain intentionally does not accept mail.");
         }
@@ -33,14 +38,6 @@ public sealed class MxDnsChecker : IMxDnsChecker
         var unresolvable = new List<string>();
         foreach (var (_, exchange) in mxAnswers)
         {
-            if (exchange == ".")
-            {
-                // A null MX entry mixed in with real targets is RFC 7505-invalid to begin with
-                // (null MX must be the ONLY MX record) - skip it here rather than resolving an
-                // empty hostname; the mxAnswers.Count == 1 && exchange == "." branch above already
-                // handles the valid, standalone null-MX case.
-                continue;
-            }
             var host = exchange.TrimEnd('.');
             if (!await ResolvesAsync(host, cancellationToken).ConfigureAwait(false))
             {

@@ -9,6 +9,9 @@ public sealed class Domain
     public int Id { get; set; }
     public required string Name { get; set; }
     public bool IsMonitored { get; set; }
+    public bool SendingProhibited { get; set; }
+    public bool ReceivingProhibited { get; set; }
+    public bool RequireDmarcReporting { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTimeOffset FirstSeenUtc { get; set; }
     public DateTimeOffset? LastReportReceivedUtc { get; set; }

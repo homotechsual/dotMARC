@@ -73,18 +73,21 @@ public sealed class DashboardActionCentreTests
     }
 
     [Fact]
-    public void NullRoutedDomainDoesNotRequireReportsUsableDkimMtaStsOrDotMarcRua()
+    public void ExplicitNoEmailWithOptionalReportingDoesNotRequireSendingKeysOrInboundTransport()
     {
         var domain = Healthy();
+        DomainMailPresets.Apply(domain, DomainMailPreset.NoEmail);
+        domain.RequireDmarcReporting = false;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.LastReportReceivedUtc = null;
         domain.DkimSelectors = ["old"];
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
         domain.MtaStsEnabled = true;
         domain.MtaStsStatus = MtaStsStatus.Failed;
-        domain.DmarcCheckStatus = DmarcCheckStatus.Misconfigured;
+        domain.DmarcCheckStatus = DmarcCheckStatus.Ok;
         domain.DmarcRecords = ["v=DMARC1; p=reject;"];
-        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Missing;
+        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotApplicable;
         var result = DashboardActionCentre.Build([domain], NoReviews, new(), Now);
         Assert.Empty(result.Attention);
         Assert.Equal(0, result.MissingReports);
@@ -97,6 +100,7 @@ public sealed class DashboardActionCentreTests
     public void NullDomainDkimProblemsAndUnverifiedAbsenceAreNotHidden(DkimCheckStatus status, bool checking)
     {
         var domain = Healthy();
+        domain.SendingProhibited = true;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimSelectors = ["old"];
         domain.DkimCheckStatus = status;
@@ -200,10 +204,22 @@ public sealed class DashboardActionCentreTests
     {
         var domain = Healthy();
         domain.IsMonitored = false;
+        domain.RequireDmarcReporting = false;
         domain.DmarcCheckStatus = DmarcCheckStatus.Misconfigured;
         domain.DmarcRecords = ["v=DMARC1; p=reject; rua=mailto:another@reports.example"];
         domain.LastReportReceivedUtc = null;
         var result = DashboardActionCentre.Build([domain], NoReviews, new(), Now);
         Assert.Empty(result.Attention);
+    }
+
+    [Fact]
+    public void ExplicitIntentConflictsAreNotPresentedAsHealthyDns()
+    {
+        var domain = Healthy();
+        DomainMailPresets.Apply(domain, DomainMailPreset.NoEmail);
+        domain.MxCheckStatus = MxCheckStatus.Ok;
+        var problems = Assert.Single(DashboardActionCentre.Build([domain], NoReviews, new(), Now).Attention).Problems;
+        Assert.Contains(problems, problem => problem.Description.Contains("No-sending intent"));
+        Assert.Contains(problems, problem => problem.Description.Contains("No-receiving intent"));
     }
 }

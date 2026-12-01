@@ -18,8 +18,10 @@
         <details open="@HasProblems">
         <summary class="dashboard-operation-summary">
             <MudIcon Icon="@(HasProblems ? Icons.Material.Filled.Warning : Icons.Material.Filled.CheckCircleOutline)" Color="@(HasProblems ? Color.Warning : Color.Success)" />
-            <span>Integration and ingestion status</span>
-            <span class="mud-typography-caption">@(HasProblems ? "Needs review" : "No current problems in available status")</span>
+            <span class="dashboard-operation-summary-text">
+                <span>Integration and ingestion status</span>
+                <span class="mud-typography-caption">@(HasProblems ? "Needs review" : "No current problems in available status")</span>
+            </span>
         </summary>
         <div class="domain-list-toolbar">
             <MudText Typo="Typo.caption" Class="mud-text-secondary">All domains · independent of domain filters</MudText>

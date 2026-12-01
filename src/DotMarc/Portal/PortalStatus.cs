@@ -24,7 +24,7 @@ public static class PortalStatus
             return new PortalDomainStatus(PortalHealth.NeedsAttention, problems);
         }
 
-        if (!hasReports)
+        if (!hasReports && domain.IsMonitored)
         {
             return new PortalDomainStatus(PortalHealth.NoReportsYet, [NoReportsYetReason]);
         }
@@ -45,10 +45,14 @@ public static class PortalStatus
             yield return $"DMARC reporting: {DmarcAuthorizationStatusPresentation.GetLabel(domain.DmarcAuthorizationCheckStatus)}";
         if (domain.SpfCheckStatus is not (SpfCheckStatus.NotChecked or SpfCheckStatus.Ok or SpfCheckStatus.NullSpf))
             yield return $"SPF: {SpfStatusPresentation.GetLabel(domain.SpfCheckStatus)}";
-        if (domain.MxCheckStatus is MxCheckStatus.MissingRecord or MxCheckStatus.UnresolvableTarget)
+        if (domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok)
+            yield return "SPF: authorizes senders despite no-sending intent.";
+        if (domain.MxCheckStatus is MxCheckStatus.MissingRecord or MxCheckStatus.UnresolvableTarget or MxCheckStatus.Misconfigured)
             yield return $"MX: {MxStatusPresentation.GetLabel(domain.MxCheckStatus)}";
+        if (domain.ReceivingProhibited && domain.MxCheckStatus == MxCheckStatus.Ok)
+            yield return "MX: accepts mail despite no-receiving intent; use sole null MX (0 .).";
         if (domain.DkimCheckStatus is DkimCheckStatus.Misconfigured or DkimCheckStatus.UnexpectedSendingKey
-            || domain.DkimCheckStatus == DkimCheckStatus.Missing && domain.SpfCheckStatus != SpfCheckStatus.NullSpf)
+            || domain.DkimCheckStatus == DkimCheckStatus.Missing && !domain.SendingProhibited)
             yield return $"DKIM: {DkimStatusPresentation.GetLabel(domain.DkimCheckStatus)}";
         if (domain.TlsrptCheckStatus is TlsrptCheckStatus.MissingOwnRecord or TlsrptCheckStatus.Misconfigured)
             yield return $"TLS reporting: {TlsrptStatusPresentation.GetLabel(domain.TlsrptCheckStatus)}";

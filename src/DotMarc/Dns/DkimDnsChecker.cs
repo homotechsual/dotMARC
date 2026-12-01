@@ -70,7 +70,7 @@ public sealed class DkimDnsChecker : IDkimDnsChecker
 
         if (unexpectedKeys.Count > 0)
             return new DkimCheckResult(DkimCheckStatus.UnexpectedSendingKey,
-                $"Null SPF declares no senders, but selector(s) {string.Join(", ", unexpectedKeys)} still publish a DKIM public key. Remove or revoke unused keys; do not publish replacement sending keys.");
+                $"This domain is explicitly configured not to send, but selector(s) {string.Join(", ", unexpectedKeys)} still publish a DKIM public key. Review sending intent before removing or revoking unused keys.");
 
         if (missing.Count > 0 || keyNotPublished.Count > 0)
         {

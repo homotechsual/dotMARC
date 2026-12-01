@@ -14,6 +14,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     }
 
     public DbSet<Domain> Domains => Set<Domain>();
+    public DbSet<ReturnPathSpfCheck> ReturnPathSpfChecks => Set<ReturnPathSpfCheck>();
     public DbSet<Report> Reports => Set<Report>();
     public DbSet<ReportRecord> ReportRecords => Set<ReportRecord>();
     public DbSet<ReportRecordAuthDetail> ReportRecordAuthDetails => Set<ReportRecordAuthDetail>();
@@ -71,6 +72,12 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<ReturnPathSpfCheck>(entity =>
+        {
+            entity.HasIndex(check => new { check.DomainId, check.Name }).IsUnique();
+            entity.Property(check => check.Status).HasConversion<string>();
+            entity.HasOne(check => check.Domain).WithMany().HasForeignKey(check => check.DomainId).OnDelete(DeleteBehavior.Cascade);
+        });
         modelBuilder.Entity<Domain>(entity =>
         {
             entity.HasIndex(d => d.Name).IsUnique();

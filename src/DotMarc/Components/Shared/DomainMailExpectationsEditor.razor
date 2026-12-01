@@ -1,0 +1,104 @@
+@using DotMarc.Data
+@using DotMarc.Components.Dialogs
+@using Microsoft.AspNetCore.Components.Authorization
+@inject AuthenticationStateProvider Authentication
+@inject BulkDomainActionService Actions
+@inject AuditActorAccessor Actor
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+
+<MudPaper Outlined="true" Class="pa-3 my-3">
+    <MudText Typo="Typo.subtitle1">Mail expectations</MudText>
+    <MudText Typo="Typo.body2">Sending: @(Domain.SendingProhibited ? "prohibited" : "not prohibited"). Receiving: @(Domain.ReceivingProhibited ? "prohibited" : "not prohibited"). Regular reports: @(Domain.IsMonitored ? "expected" : "not expected"). Reporting destination: @(Domain.RequireDmarcReporting ? "required" : "optional").</MudText>
+    @if (Domain.SendingProhibited && Domain.SpfCheckStatus is not (SpfCheckStatus.NullSpf or SpfCheckStatus.NotChecked))
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">No-sending intent requires null SPF at this name. Review the SPF builder separately; this does not disable external senders or revoke DKIM keys.</MudAlert>
+    }
+    @if (Domain.ReceivingProhibited && Domain.MxCheckStatus != MxCheckStatus.NullMx)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">No-receiving intent requires sole null MX (0 .). A missing MX can fall back to A/AAAA delivery. Review Edit MX before publishing; replies, bounces and some outbound delivery may be affected.</MudAlert>
+    }
+    @if (CanEdit)
+    {
+        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="BeginEdit" Disabled="@(_saving || !RendererInfo.IsInteractive)">Edit mail expectations</MudButton>
+    }
+    @if (CanEdit && _editing)
+    {
+        <MudText Typo="Typo.body2">Intent is independent of DNS. Null SPF applies only at that name; a different Return-Path and aligned DKIM can still support sending.</MudText>
+        <div class="d-flex flex-wrap my-2" style="gap:8px">
+            @foreach (var preset in Enum.GetValues<DomainMailPreset>())
+            {
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="_saving" OnClick="@(() => ApplyPreset(preset))">@DomainMailPresets.Label(preset)</MudButton>
+            }
+        </div>
+        <MudCheckBox T="bool" @bind-Value="_noSending" Label="This domain must not send mail" Disabled="_saving" />
+        <MudCheckBox T="bool" @bind-Value="_noReceiving" Label="This domain must not receive mail (requires null MX)" Disabled="_saving" />
+        <MudCheckBox T="bool" @bind-Value="_requireReporting" Label="Require a DMARC reporting destination to dotMARC" Disabled="_saving" />
+        <MudCheckBox T="bool" @bind-Value="_regularReports" Label="Expect regular DMARC reports" Disabled="_saving" />
+        <MudText Typo="Typo.caption" Class="d-block">Presets change only the controls above until saved. No sending turns regular reports off; No receiving leaves sending unchanged. Reporting destinations remain recommended even when no mail is intended. DNS changes require a separate reviewed push.</MudText>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Disabled="@(_saving || !RendererInfo.IsInteractive)" OnClick="SaveAsync">Save mail expectations</MudButton>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public Domain Domain { get; set; } = default!;
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public EventCallback Saved { get; set; }
+    private bool _noSending, _noReceiving, _requireReporting, _regularReports, _saving, _editing;
+    private int _loadedId;
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedId == Domain.Id) return;
+        _loadedId = Domain.Id;
+        _editing = false;
+        LoadDraft();
+    }
+
+    private void BeginEdit()
+    {
+        LoadDraft();
+        _editing = !_editing;
+    }
+
+    private void LoadDraft()
+    {
+        _noSending = Domain.SendingProhibited;
+        _noReceiving = Domain.ReceivingProhibited;
+        _requireReporting = Domain.RequireDmarcReporting;
+        _regularReports = Domain.IsMonitored;
+    }
+
+    private void ApplyPreset(DomainMailPreset preset)
+    {
+        var draft = new Domain { Name = Domain.Name, SendingProhibited = _noSending,
+            ReceivingProhibited = _noReceiving, RequireDmarcReporting = _requireReporting, IsMonitored = _regularReports };
+        DomainMailPresets.Apply(draft, preset);
+        _noSending = draft.SendingProhibited;
+        _noReceiving = draft.ReceivingProhibited;
+        _regularReports = draft.IsMonitored;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_saving || !CanEdit) return;
+        var confirmed = await Dialogs.ShowMessageBoxAsync("Save mail expectations?",
+            $"For {Domain.Name}: no sending = {_noSending}, no receiving = {_noReceiving}, reporting destination required = {_requireReporting}, regular reports expected = {_regularReports}. Existing DNS and traffic may conflict. DNS will not be changed.",
+            yesText: "Save expectations", cancelText: "Cancel");
+        if (confirmed != true) return;
+        _saving = true;
+        try
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            var result = await Actions.ExecuteAsync(Domain.Id, new(BulkDomainAction.SetMailExpectations, [],
+                MailExpectations: new(_noSending, _noReceiving, _requireReporting, _regularReports)), user, await Actor.GetAsync());
+            Snackbar.Add(result.Message, result.Outcome == DomainActionOutcome.Succeeded ? Severity.Success : Severity.Error);
+            if (result.Outcome == DomainActionOutcome.Succeeded)
+            {
+                _editing = false;
+                await Saved.InvokeAsync();
+            }
+        }
+        finally { _saving = false; }
+    }
+}

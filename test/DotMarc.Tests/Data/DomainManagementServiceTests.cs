@@ -39,6 +39,45 @@ public sealed class DomainManagementServiceTests : IAsyncLifetime
         return new DotMarcDbContext(options);
     }
 
+    [Theory]
+    [InlineData(DomainMailPreset.NoSending, true, false, false)]
+    [InlineData(DomainMailPreset.NoReceiving, false, true, true)]
+    [InlineData(DomainMailPreset.NoEmail, true, true, false)]
+    public void MailPresetsApplyOnlyTheirIntendedExpectations(DomainMailPreset preset, bool noSending, bool noReceiving, bool regularReports)
+    {
+        var domain = new Domain { Name = "example.com", IsMonitored = true, RequireDmarcReporting = true,
+            SpfCheckStatus = SpfCheckStatus.Ok, MxCheckStatus = MxCheckStatus.Ok };
+        DomainMailPresets.Apply(domain, preset);
+        Assert.Equal(noSending, domain.SendingProhibited);
+        Assert.Equal(noReceiving, domain.ReceivingProhibited);
+        Assert.Equal(regularReports, domain.IsMonitored);
+        Assert.True(domain.RequireDmarcReporting);
+        Assert.Equal(SpfCheckStatus.Ok, domain.SpfCheckStatus);
+        Assert.Equal(MxCheckStatus.Ok, domain.MxCheckStatus);
+    }
+
+    [Fact]
+    public async Task MailExpectationsPersistIndependentlyAndInvalidateAffectedChecksWithAnAudit()
+    {
+        await using var db = CreateContext();
+        var domain = new Domain { Name = "example.com", SendingProhibited = true, RequireDmarcReporting = false, SpfCheckStatus = SpfCheckStatus.NullSpf,
+            DkimCheckStatus = DkimCheckStatus.Ok, DkimCheckedUtc = DateTimeOffset.UtcNow,
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = DateTimeOffset.UtcNow };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        await DomainManagementService.SetMailExpectationsAsync(db, TestActors.Admin, domain.Id, false, true, true, true);
+        await using var verify = CreateContext();
+        var saved = await verify.Domains.SingleAsync();
+        Assert.False(saved.SendingProhibited);
+        Assert.True(saved.ReceivingProhibited);
+        Assert.True(saved.RequireDmarcReporting);
+        Assert.True(saved.IsMonitored);
+        Assert.Null(saved.DkimCheckedUtc);
+        Assert.Null(saved.DmarcCheckedUtc);
+        Assert.Equal(SpfCheckStatus.NullSpf, saved.SpfCheckStatus);
+        Assert.Contains(await verify.AuditEntries.ToListAsync(), entry => entry.Action == AuditActions.DomainMailExpectationsChanged);
+    }
+
     [Fact]
     public async Task AddDomainAsync_CreatesAPinnedDomain_WithNormalizedName()
     {

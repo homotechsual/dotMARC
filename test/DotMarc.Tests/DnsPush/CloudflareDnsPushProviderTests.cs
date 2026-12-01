@@ -49,6 +49,81 @@ public sealed class CloudflareDnsPushProviderTests : IAsyncLifetime
 
     private sealed record ForeignSession : IDnsPushSession;
 
+    [Theory]
+    [InlineData(false, true, DnsPushOutcome.Pushed)]
+    [InlineData(true, true, DnsPushOutcome.ProviderError)]
+    [InlineData(false, false, DnsPushOutcome.ProviderError)]
+    public async Task MxReplacementChecksAllPagesAndBatchesTheSet(bool changed, bool success, DnsPushOutcome expected)
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""", """{"result":[{"id":"zone1"}]}""",
+            """{"success":true,"result":[{"id":"mx1","priority":10,"content":"mail.contoso.com","ttl":7200}],"result_info":{"page":1,"total_pages":2}}""",
+            """{"success":true,"result":[{"id":"mx2","priority":20,"content":"backup.contoso.com","ttl":7200}],"result_info":{"page":2,"total_pages":2}}""",
+            success ? """{"success":true}""" : """{"success":false}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var change = new DnsRecordChange(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", null, "contoso.com",
+            ValuesToRemove: changed ? [] : ["10 mail.contoso.com.", "20 backup.contoso.com."], DesiredValues: ["0 ."]);
+        var result = await provider.PushAsync(session.Session!, [change], default);
+        Assert.Equal(expected, result.Outcome);
+        if (changed) Assert.Equal(4, handler.Requests.Count);
+        else
+        {
+            var batch = handler.Requests.Last();
+            Assert.EndsWith("/dns_records/batch", batch.RequestUri!.AbsolutePath);
+            var body = System.Text.Json.JsonDocument.Parse(handler.RequestBodies.Last()).RootElement;
+            Assert.Equal(2, body.GetProperty("deletes").GetArrayLength());
+            var record = Assert.Single(body.GetProperty("posts").EnumerateArray());
+            Assert.Equal("MX", record.GetProperty("type").GetString());
+            Assert.Equal(0, record.GetProperty("priority").GetInt32());
+            Assert.Equal(".", record.GetProperty("content").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"success":true,"result":[]}""")]
+    [InlineData("""{"success":true,"result":[],"result_info":{"page":1}}""")]
+    [InlineData("""{"success":true,"result":[null],"result_info":{"page":1,"total_pages":1}}""")]
+    [InlineData("""{"success":true,"result":[{"id":"mx1","content":null,"priority":0,"ttl":300}],"result_info":{"page":1,"total_pages":1}}""")]
+    [InlineData("""{"success":true,"result":[{"id":"mx1","content":".","ttl":300}],"result_info":{"page":1,"total_pages":1}}""")]
+    public async Task IncompleteMxLookupNeverWrites(string lookupResponse)
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[] { """{"access_token":"token"}""", """{"result":[{"id":"zone1"}]}""", lookupResponse })
+            handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.PushAsync(session.Session!,
+            [new(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", null, "contoso.com", ValuesToRemove: [], DesiredValues: ["0 ."])], default);
+        Assert.Equal(DnsPushOutcome.ProviderError, result.Outcome);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task EmptyMxLookupAllowsCreatingFirstRecord(int totalPages)
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""", """{"result":[{"id":"zone1"}]}""",
+            System.Text.Json.JsonSerializer.Serialize(new { success = true, result = Array.Empty<object>(), result_info = new { page = 1, total_pages = totalPages } }),
+            """{"success":true}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.PushAsync(session.Session!,
+            [new(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", null, "contoso.com", ValuesToRemove: [], DesiredValues: ["0 ."])], default);
+        Assert.Equal(DnsPushOutcome.Pushed, result.Outcome);
+        var batch = System.Text.Json.JsonDocument.Parse(handler.RequestBodies.Last()).RootElement;
+        Assert.Empty(batch.GetProperty("deletes").EnumerateArray());
+        Assert.Single(batch.GetProperty("posts").EnumerateArray());
+    }
+
     private static DnsRecordChange DmarcCreate(string zoneName) =>
         new(DnsRecordChangeKind.Create, "TXT", $"_dmarc.{zoneName}", "v=DMARC1; p=none", null, zoneName);
 

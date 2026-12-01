@@ -42,7 +42,7 @@ public sealed record ApiDmarcTarget(string Policy, string SubdomainPolicy, strin
 
 public sealed record ApiDomain(
     int Id, string Name, bool Monitored, IReadOnlyList<ApiNamedRef> Groups, IReadOnlyList<ApiNamedRef> Tags,
-    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget)
+    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget, ApiMailExpectations MailExpectations)
 {
     /// <summary>Needs Groups and Tags loaded; the pass rate comes from DomainReadEndpoints.PassRatesAsync.</summary>
     public static ApiDomain From(Domain domain, ApiScope scope, double? passRate, ApiDmarcTarget? dmarcTarget) => new(
@@ -53,8 +53,10 @@ public sealed record ApiDomain(
         domain.Tags.OrderBy(tag => tag.Name).Select(tag => new ApiNamedRef(tag.Id, tag.Name)).ToList(),
         domain.LastReportReceivedUtc,
         passRate,
-        dmarcTarget);
+        dmarcTarget, new(domain.SendingProhibited, domain.ReceivingProhibited, domain.RequireDmarcReporting));
 }
+
+public sealed record ApiMailExpectations(bool SendingProhibited, bool ReceivingProhibited, bool RequireDmarcReporting);
 
 public sealed record ApiCheck(string Status, DateTimeOffset? CheckedUtc, string? Detail);
 
@@ -66,7 +68,7 @@ public sealed record ApiDnsProvider(string Provider, string? Zone);
 
 public sealed record ApiDomainDetail(
     int Id, string Name, bool Monitored, IReadOnlyList<ApiNamedRef> Groups, IReadOnlyList<ApiNamedRef> Tags,
-    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget, ApiDomainHealth Health, ApiDmarcPolicy DmarcPolicy, ApiDnsProvider DnsProvider)
+    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget, ApiDomainHealth Health, ApiDmarcPolicy DmarcPolicy, ApiDnsProvider DnsProvider, ApiMailExpectations MailExpectations)
 {
     public static ApiDomainDetail From(Domain domain, ApiScope scope, double? passRate, ApiDmarcTarget? dmarcTarget)
     {
@@ -82,7 +84,7 @@ public sealed record ApiDomainDetail(
                 new ApiCheck(domain.MtaStsStatus.ToString(), domain.MtaStsCheckedUtc, domain.MtaStsCheckDetail),
                 new ApiCheck(domain.DmarcAuthorizationCheckStatus.ToString(), domain.DmarcAuthorizationCheckedUtc, domain.DmarcAuthorizationCheckDetail)),
             new ApiDmarcPolicy(domain.DmarcPolicy?.ToString(), domain.DmarcSubdomainPolicy?.ToString(), domain.DmarcPercent),
-            new ApiDnsProvider(domain.DnsProvider.ToString(), domain.DnsZone));
+            new ApiDnsProvider(domain.DnsProvider.ToString(), domain.DnsZone), summary.MailExpectations);
     }
 }
 

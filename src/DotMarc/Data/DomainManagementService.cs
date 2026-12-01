@@ -14,6 +14,43 @@ public static class DomainManagementService
 {
     public enum AddDomainResult { Added, InvalidName, AlreadyMonitored }
 
+    public static async Task SetMailExpectationsAsync(DotMarcDbContext context, AuditActor actor, int domainId,
+        bool sendingProhibited, bool receivingProhibited, bool requireDmarcReporting, bool expectRegularReports,
+        CancellationToken cancellationToken = default)
+    {
+        var domain = await context.Domains.SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var changes = new AuditChanges()
+            .Field("No sending", domain.SendingProhibited, sendingProhibited)
+            .Field("No receiving", domain.ReceivingProhibited, receivingProhibited)
+            .Field("Require DMARC reporting destination", domain.RequireDmarcReporting, requireDmarcReporting)
+            .Field("Expect regular reports", domain.IsMonitored, expectRegularReports);
+        if (!changes.Any) return;
+        var sendingChanged = domain.SendingProhibited != sendingProhibited;
+        var reportingChanged = domain.RequireDmarcReporting != requireDmarcReporting;
+        domain.SendingProhibited = sendingProhibited;
+        domain.ReceivingProhibited = receivingProhibited;
+        domain.RequireDmarcReporting = requireDmarcReporting;
+        domain.IsMonitored = expectRegularReports;
+        if (sendingChanged)
+        {
+            domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
+            domain.DkimCheckDetail = null;
+            domain.DkimCheckedUtc = null;
+        }
+        if (reportingChanged)
+        {
+            domain.DmarcCheckStatus = DmarcCheckStatus.NotChecked;
+            domain.DmarcCheckDetail = null;
+            domain.DmarcCheckedUtc = null;
+            domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotChecked;
+            domain.DmarcAuthorizationCheckDetail = null;
+            domain.DmarcAuthorizationCheckedUtc = null;
+        }
+        AuditLog.Record(context, actor, AuditActions.DomainMailExpectationsChanged, AuditTarget.For(domain),
+            $"Changed mail expectations for {domain.Name}. DNS was not changed.", changes);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Creates a monitored Domain row with no reports yet, so it immediately shows as
     /// "Missing" on the Dashboard (Dashboard.razor's existing IsMonitored &amp;&amp;
     /// LastReportReceivedUtc-is-null check) until its first real report arrives.</summary>

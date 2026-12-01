@@ -12,10 +12,11 @@ using Microsoft.Extensions.Options;
 
 namespace DotMarc.Data;
 
-public enum BulkDomainAction { Remove, AddGroups, RemoveGroups, AddTags, RemoveTags, RecheckProviders, CheckDns, SetTarget }
+public enum BulkDomainAction { Remove, AddGroups, RemoveGroups, AddTags, RemoveTags, RecheckProviders, CheckDns, SetTarget, ApplyMailPreset, SetMailExpectations }
 public enum DomainActionOutcome { Succeeded, Skipped, Failed }
 public sealed record DomainActionResult(int DomainId, DomainActionOutcome Outcome, string Message);
-public sealed record BulkDomainActionRequest(BulkDomainAction Action, IReadOnlyCollection<int> AssignmentIds, DmarcTarget? Target = null);
+public sealed record BulkDomainActionRequest(BulkDomainAction Action, IReadOnlyCollection<int> AssignmentIds, DmarcTarget? Target = null,
+    DomainMailPreset? MailPreset = null, DomainMailExpectations? MailExpectations = null);
 
 public sealed class BulkDomainActionService(
     IDbContextFactory<DotMarcDbContext> factory,
@@ -55,6 +56,25 @@ public sealed class BulkDomainActionService(
             var assignments = request.AssignmentIds.Distinct().ToArray();
             switch (request.Action)
             {
+                case BulkDomainAction.ApplyMailPreset:
+                    if (request.MailPreset is not { } preset || !Enum.IsDefined(preset))
+                        return new(domainId, DomainActionOutcome.Skipped, "Choose a valid mail preset.");
+                    var proposed = new Domain
+                    {
+                        Name = domain.Name, SendingProhibited = domain.SendingProhibited,
+                        ReceivingProhibited = domain.ReceivingProhibited, RequireDmarcReporting = domain.RequireDmarcReporting,
+                        IsMonitored = domain.IsMonitored
+                    };
+                    DomainMailPresets.Apply(proposed, preset);
+                    await DomainManagementService.SetMailExpectationsAsync(db, actor, domainId, proposed.SendingProhibited,
+                        proposed.ReceivingProhibited, proposed.RequireDmarcReporting, proposed.IsMonitored, cancellationToken);
+                    return new(domainId, DomainActionOutcome.Succeeded, "Preset saved. Run health checks to verify DNS; nothing was published.");
+                case BulkDomainAction.SetMailExpectations:
+                    if (request.MailExpectations is not { } expectations)
+                        return new(domainId, DomainActionOutcome.Skipped, "Mail expectations are required.");
+                    await DomainManagementService.SetMailExpectationsAsync(db, actor, domainId, expectations.SendingProhibited,
+                        expectations.ReceivingProhibited, expectations.RequireDmarcReporting, expectations.ExpectRegularReports, cancellationToken);
+                    return new(domainId, DomainActionOutcome.Succeeded, "Mail expectations saved. DNS was not changed.");
                 case BulkDomainAction.Remove:
                     await DomainManagementService.RemoveDomainAsync(db, actor, domainId, cancellationToken);
                     break;
@@ -96,7 +116,6 @@ public sealed class BulkDomainActionService(
                     using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     {
                         timeout.CancelAfter(TimeSpan.FromMinutes(2));
-                        // SPF must run first: null-sender handling changes the DMARC and DKIM checks.
                         await PollingService.RunSingleSpfCheckAsync(domain, spf, timeout.Token);
                         await PollingService.RunSingleMxCheckAsync(domain, mx, timeout.Token);
                         await PollingService.RunSingleDmarcCheckAsync(domain, dmarc, graph.Value.MailboxAddress, timeout.Token);

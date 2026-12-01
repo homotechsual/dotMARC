@@ -69,7 +69,8 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
         context.Domains.Add(new Domain
         {
             Name = name,
-            IsMonitored = true,
+            IsMonitored = false,
+            SendingProhibited = true,
             FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
             LastReportReceivedUtc = null,
             SpfCheckStatus = SpfCheckStatus.NullSpf

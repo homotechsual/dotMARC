@@ -39,6 +39,17 @@ public sealed class MxDnsCheckerTests
         Assert.NotNull(result.Detail);
     }
 
+    [Theory]
+    [InlineData("""{"Status":0,"Answer":[{"type":15,"data":"10 ."}]}""")]
+    [InlineData("""{"Status":0,"Answer":[{"type":15,"data":"0 ."},{"type":15,"data":"10 mail.example.com."}]}""")]
+    public async Task RejectsInvalidNullMxWithoutResolvingOtherTargets(string response)
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = response;
+        Assert.Equal(MxCheckStatus.Misconfigured, (await checker.CheckAsync("example.com", default)).Status);
+        Assert.Single(handler.Requests);
+    }
+
     [Fact]
     public async Task CheckAsync_ReturnsOk_WhenTheMxTargetResolves()
     {

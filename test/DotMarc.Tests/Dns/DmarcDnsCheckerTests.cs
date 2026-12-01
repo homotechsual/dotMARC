@@ -245,6 +245,17 @@ public class DmarcDnsCheckerTests
         Assert.Equal(DmarcCheckStatus.Misconfigured, result.Status);
     }
 
+    [Theory]
+    [InlineData("v=DMARC1; p=reject; rua=a@example.com", DmarcCheckStatus.Misconfigured)]
+    [InlineData("v=DMARC1; p=reject; rua=mailto:a@example.com,mailto:b@example.com,mailto:c@example.com", DmarcCheckStatus.TooManyReportAddresses)]
+    public async Task OptionalReportingStillValidatesPublishedDestinations(string record, DmarcCheckStatus expected)
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = System.Text.Json.JsonSerializer.Serialize(new { Status = 0, Answer = new[] { new { type = 16, data = record } } });
+        var result = await checker.CheckAsync("example.com", "dotmarc@reports.example", CancellationToken.None, expectsReports: false);
+        Assert.Equal(expected, result.Status);
+    }
+
     [Fact]
     public async Task CheckAsync_SkipsCnameRecord_AndReadsTheTxtRecordFurtherInTheAnswerArray()
     {

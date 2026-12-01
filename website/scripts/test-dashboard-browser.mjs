@@ -18,6 +18,32 @@ try {
     await page.locator('.dashboard-metric').first().waitFor();
   };
   await enter('/dashboard');
+  const checkOperationSummary = async () => {
+    const summary = page.locator('.dashboard-operation-summary');
+    for (const open of [false, true]) {
+      await summary.evaluate((element, open) => { element.parentElement.open = open; }, open);
+      const positions = await summary.evaluate(element => {
+        const text = element.querySelector('.dashboard-operation-summary-text');
+        const baselines = [...text.children].map(child => {
+          const marker = document.createElement('span');
+          marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+          child.append(marker);
+          const baseline = marker.getBoundingClientRect().bottom;
+          marker.remove();
+          return baseline;
+        });
+        const icon = element.querySelector('svg').getBoundingClientRect();
+        const textBox = text.getBoundingClientRect();
+        return {baselines, wrapped: text.children[1].getBoundingClientRect().top >= text.children[0].getBoundingClientRect().bottom,
+          iconCentre: icon.top + icon.height / 2, textCentre: textBox.top + textBox.height / 2,
+          fits: element.scrollWidth <= element.clientWidth + 1};
+      });
+      if (!positions.wrapped) assert(Math.abs(positions.baselines[0] - positions.baselines[1]) <= 1, 'Summary title and caption must share a text baseline');
+      assert(Math.abs(positions.iconCentre - positions.textCentre) <= 1, 'Status icon must remain centred beside the summary text');
+      assert(positions.fits, 'Summary must wrap without overflowing');
+    }
+  };
+  await checkOperationSummary();
   const checkSectionActions = async () => {
     const headers = await page.locator('.dashboard-section-header').evaluateAll(nodes => nodes.map(node => {
       const heading = node.querySelector('h6').getBoundingClientRect();
@@ -126,6 +152,7 @@ try {
   for (const width of [1366, 1024, 768, 390, 320]) {
     await page.setViewportSize({width, height: 844});
     await checkSectionActions();
+    await checkOperationSummary();
   }
   await page.setViewportSize({width: 390, height: 844});
   await enter('/dashboard');

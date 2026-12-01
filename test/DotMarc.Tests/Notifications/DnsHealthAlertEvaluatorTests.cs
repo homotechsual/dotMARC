@@ -107,14 +107,16 @@ public sealed class DnsHealthAlertEvaluatorTests
     }
 
     [Fact]
-    public void NullSpf_HealthyNoSenderRecordsDoNotRequireReportingOrSendingKeys()
+    public void ExplicitNoSenderWithOptionalReportingAcceptsConfirmedAbsentKeys()
     {
         var domain = HealthyDomain();
+        domain.SendingProhibited = true;
+        domain.RequireDmarcReporting = false;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
-        domain.DmarcCheckStatus = DmarcCheckStatus.Misconfigured;
+        domain.DmarcCheckStatus = DmarcCheckStatus.Ok;
         domain.DmarcRecords = ["v=DMARC1; p=reject"];
-        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Missing;
+        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotApplicable;
         var states = new List<DomainAlertState>();
         var actions = Run(domain, states, new NotificationSettings { DmarcAlertMode = DnsHealthAlertMode.WheneverItFails, DkimAlertMode = DnsHealthAlertMode.WheneverItFails }, Now);
         domain.DmarcCheckedUtc = domain.DkimCheckedUtc = Now.AddMinutes(16);
@@ -140,9 +142,37 @@ public sealed class DnsHealthAlertEvaluatorTests
     }
 
     [Fact]
+    public void NullSpfCanHaveUsableDkimButStillRequiresValidReportingWhenConfigured()
+    {
+        var domain = HealthyDomain();
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.DkimSelectors = ["selector1"];
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        var dkim = DnsHealthChecks.For(DnsHealthItems.Dkim);
+        Assert.Equal(DnsCheckHealth.Passing, dkim.Health(domain));
+        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Missing;
+        Assert.Equal(DnsCheckHealth.Failing, DnsHealthChecks.For(DnsHealthItems.DmarcAuthorization).Health(domain));
+    }
+
+    [Fact]
+    public void ExplicitIntentConflictsFailSpfAndMxHealthIndependently()
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibited = true;
+        domain.ReceivingProhibited = true;
+        Assert.Equal(DnsCheckHealth.Failing, DnsHealthChecks.For(DnsHealthItems.Spf).Health(domain));
+        Assert.Equal(DnsCheckHealth.Failing, DnsHealthChecks.For(DnsHealthItems.Mx).Health(domain));
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
+        Assert.Equal(DnsCheckHealth.Passing, DnsHealthChecks.For(DnsHealthItems.Spf).Health(domain));
+        Assert.Equal(DnsCheckHealth.Passing, DnsHealthChecks.For(DnsHealthItems.Mx).Health(domain));
+    }
+
+    [Fact]
     public void NullSpf_GenuinePolicyDowngradeAndUnexpectedSendingKeysStillAlertAfterConfirmation()
     {
         var domain = HealthyDomain();
+        domain.SendingProhibited = true;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
         var states = new List<DomainAlertState>();
@@ -165,6 +195,7 @@ public sealed class DnsHealthAlertEvaluatorTests
     public void NullDomainsStillAlertOnTestingOrNonExistentSubdomainDowngrades(bool testing)
     {
         var domain = HealthyDomain();
+        domain.SendingProhibited = true;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
         var states = new List<DomainAlertState>();

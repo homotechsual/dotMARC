@@ -1,0 +1,105 @@
+@using DotMarc.Dns
+@using DotMarc.DnsPush
+@inject IJSRuntime JSRuntime
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>Edit MX for @DomainName</TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">Mail servers that receive email for this domain. Lower priorities are tried first. Changes replace the domain's MX records only.</MudText>
+        @foreach (var row in _rows)
+        {
+            <div class="mx-editor-row" @key="row">
+                <MudNumericField T="int?" Label="Priority" @bind-Value="row.Preference" Min="0" Max="65535" Immediate="true" Margin="Margin.Dense" />
+                <MudTextField T="string" Label="Mail server" @bind-Value="row.Exchange" Immediate="true" Margin="Margin.Dense" />
+                <MudIconButton Icon="@Icons.Material.Filled.Close" title="Remove mail server" OnClick="@(() => _rows.Remove(row))" />
+            </div>
+        }
+        <div class="d-flex flex-wrap mt-2 mb-3" style="gap:.5rem">
+            <MudButton Variant="Variant.Outlined" OnClick="AddServer">Add mail server</MudButton>
+            <MudButton Variant="Variant.Text" OnClick="ReceivesNoMail">This domain receives no mail</MudButton>
+        </div>
+        @if (ValidationError is { } error)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">@error</MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.subtitle2">Proposed MX records</MudText>
+            <MudPaper Outlined="true" Class="pa-2 my-2">
+                @foreach (var record in MxRecord.Normalize(Proposed))
+                {
+                    <pre class="dns-record-value">@DomainName MX @record</pre>
+                }
+            </MudPaper>
+            <MudButton StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyAsync">Copy records</MudButton>
+        }
+        @if (IsNullMx)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">Null MX (0 .) tells other mail servers not to deliver any email here. It can also cause outbound messages using this domain to be rejected. Do not use it for a domain that needs replies or delivery failures.</MudAlert>
+            <MudCheckBox T="bool" @bind-Value="_confirmNullMx" Label="I understand this domain will not receive email" />
+        }
+        @if (!CanPush)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mt-3">No DNS push option is configured for this domain's DNS provider. You can build and copy records for manual setup.</MudAlert>
+        }
+        @if (Unchanged)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2 mud-text-secondary">These are the current MX records; there is nothing to push.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!CanPush || ValidationError is not null || Unchanged || IsNullMx && !_confirmNullMx)" OnClick="Review">Review changes</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string DomainName { get; set; } = "";
+    [Parameter] public List<string> LiveValues { get; set; } = [];
+    [Parameter] public bool CanPush { get; set; }
+    private readonly List<MailServer> _rows = [];
+    private bool _confirmNullMx;
+    private List<string> Proposed => _rows.Select(row => $"{row.Preference?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-1"} {row.Exchange}").ToList();
+    private string? ValidationError => MxRecord.Validate(Proposed);
+    private bool IsNullMx => _rows.Any(row => row.Exchange.Trim() == ".");
+    private bool Unchanged => ValidationError is null && MxRecord.Fingerprint(Proposed) == MxRecord.Fingerprint(LiveValues);
+
+    protected override void OnInitialized()
+    {
+        _rows.AddRange(LiveValues.Select(MxRecord.Parse).Select(record => new MailServer { Preference = record.Preference, Exchange = record.Exchange }));
+        if (_rows.Count == 0) AddServer();
+    }
+
+    private void AddServer() => _rows.Add(new() { Preference = 10 });
+    private void ReceivesNoMail()
+    {
+        _rows.Clear();
+        _rows.Add(new() { Preference = 0, Exchange = "." });
+        _confirmNullMx = false;
+    }
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText",
+                DnsPushReview.ToClipboardText(MxRecord.Normalize(Proposed).Select(value => new DnsReviewRecord("MX", DomainName, value))));
+            Snackbar.Add("MX records copied.", Severity.Success);
+        }
+        catch (JSException)
+        {
+            Snackbar.Add("Could not copy MX records. Select and copy the proposed records manually.", Severity.Error);
+        }
+    }
+    private void Review()
+    {
+        if (!CanPush || ValidationError is not null || Unchanged || IsNullMx && !_confirmNullMx) return;
+        MudDialog.Close(DialogResult.Ok(new MxPushPayload(MxRecord.Normalize(Proposed), MxRecord.Fingerprint(LiveValues)).Serialize()));
+    }
+    private sealed class MailServer
+    {
+        public int? Preference { get; set; }
+        public string Exchange { get; set; } = "";
+    }
+}

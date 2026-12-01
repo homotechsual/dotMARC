@@ -6,7 +6,7 @@ namespace DotMarc.DnsPush;
 /// same name, so there is no in-place "merge" for this case, only delete-then-create).</summary>
 /// ReplaceTxtValues removes ValuesToRemove from the TXT values at Name and adds DesiredValue, leaving every other
 /// value there alone: the SPF push at a domain's apex, where site verification records live too.
-public enum DnsRecordChangeKind { Create, Merge, Replace, ReplaceTxtValues }
+public enum DnsRecordChangeKind { Create, Merge, Replace, ReplaceTxtValues, ReplaceMxRecords }
 
 /// <summary>One DNS record change to push, independent of which provider ends up handling it.
 /// ExistingValue is set for Kind == Merge (the pushed value replaces, not appends to, whatever's
@@ -22,4 +22,5 @@ public sealed record DnsRecordChange(
     string? ExistingValue,
     string ZoneName,
     string? ExistingRecordType = null,
-    IReadOnlyList<string>? ValuesToRemove = null);
+    IReadOnlyList<string>? ValuesToRemove = null,
+    IReadOnlyList<string>? DesiredValues = null);

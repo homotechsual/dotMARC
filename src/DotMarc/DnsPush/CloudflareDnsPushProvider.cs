@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using Microsoft.EntityFrameworkCore;
@@ -117,6 +118,7 @@ public sealed class CloudflareDnsPushProvider : IDnsPushProvider
             DnsRecordChangeKind.Merge => await UpdateExistingRecordAsync(zoneId, accessToken, change, cancellationToken).ConfigureAwait(false),
             DnsRecordChangeKind.Replace => await ReplaceRecordAsync(zoneId, accessToken, change, cancellationToken).ConfigureAwait(false),
             DnsRecordChangeKind.ReplaceTxtValues => await ReplaceTxtValuesAsync(zoneId, accessToken, change, cancellationToken).ConfigureAwait(false),
+            DnsRecordChangeKind.ReplaceMxRecords => await ReplaceMxRecordsAsync(zoneId, accessToken, change, cancellationToken).ConfigureAwait(false),
             _ => await CreateRecordAsync(zoneId, accessToken, change, cancellationToken).ConfigureAwait(false)
         };
     }
@@ -351,6 +353,86 @@ public sealed class CloudflareDnsPushProvider : IDnsPushProvider
 
         return new DnsPushResult(DnsPushOutcome.Pushed, null);
     }
+
+    private async Task<DnsPushResult> ReplaceMxRecordsAsync(string zoneId, string accessToken, DnsRecordChange change, CancellationToken cancellationToken)
+    {
+        if (change.DesiredValues is null || DotMarc.Dns.MxRecord.Validate(change.DesiredValues) is not null)
+            return new(DnsPushOutcome.ProviderError, "Invalid MX replacement. Nothing was changed.");
+        var writing = false;
+        try
+        {
+            var existing = new List<MxApiRecord>();
+            int? expectedTotalPages = null;
+            var page = 1;
+            int totalPages;
+            do
+            {
+                using var find = new HttpRequestMessage(HttpMethod.Get,
+                    $"{ApiBase}/zones/{zoneId}/dns_records?type=MX&name={Uri.EscapeDataString(change.Name)}&per_page=100&page={page}");
+                find.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                using var response = await _http.SendAsync(find, cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    return new(DnsPushOutcome.ProviderError, $"Cloudflare rejected the MX lookup ({(int)response.StatusCode}). Nothing was changed.");
+                var result = await response.Content.ReadFromJsonAsync<MxListResponse>(cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (result is not { Success: true, Result: not null, Info: not null } || result.Info.Page != page
+                    || result.Info.TotalPages < 0 || result.Info.TotalPages > 100
+                    || result.Info.TotalPages == 0 && (page != 1 || result.Result.Count != 0)
+                    || expectedTotalPages is not null && expectedTotalPages != result.Info.TotalPages
+                    || result.Result.Any(record => record is null || string.IsNullOrWhiteSpace(record.Id)
+                        || string.IsNullOrWhiteSpace(record.Content) || record.Priority is < 0 or > 65535 || record.Ttl < 1))
+                    return new(DnsPushOutcome.ProviderError, "Cloudflare returned incomplete MX records. Nothing was changed.");
+                existing.AddRange(result.Result);
+                totalPages = result.Info.TotalPages;
+                expectedTotalPages = totalPages;
+                page++;
+            } while (page <= totalPages);
+
+            if (existing.Select(record => record.Id).Distinct(StringComparer.Ordinal).Count() != existing.Count)
+                return new(DnsPushOutcome.ProviderError, "Cloudflare returned repeated MX records across pages. Nothing was changed; reopen the editor.");
+
+            var live = existing.Select(record => $"{record.Priority} {record.Content}");
+            if (DotMarc.Dns.MxRecord.Fingerprint(live) != DotMarc.Dns.MxRecord.Fingerprint(change.ValuesToRemove ?? []))
+                return new(DnsPushOutcome.ProviderError, "MX records changed at Cloudflare. Nothing was changed; reopen the editor.");
+            var desired = DotMarc.Dns.MxRecord.Normalize(change.DesiredValues);
+            var removed = existing.Where(record => !desired.Contains(DotMarc.Dns.MxRecord.Parse($"{record.Priority} {record.Content}").Format())).ToList();
+            var added = desired.Except(DotMarc.Dns.MxRecord.Normalize(live)).Select(DotMarc.Dns.MxRecord.Parse).ToList();
+            using var batch = new HttpRequestMessage(HttpMethod.Post, $"{ApiBase}/zones/{zoneId}/dns_records/batch")
+            {
+                Content = JsonContent.Create(new
+                {
+                    deletes = removed.Select(record => new { id = record.Id }),
+                    posts = added.Select(record => new { type = "MX", name = change.Name, content = record.Exchange, priority = record.Preference,
+                        ttl = existing.FirstOrDefault()?.Ttl ?? 1 })
+                })
+            };
+            batch.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            writing = true;
+            using var pushed = await _http.SendAsync(batch, cancellationToken).ConfigureAwait(false);
+            var outcome = await pushed.Content.ReadFromJsonAsync<MxBatchResponse>(cancellationToken: cancellationToken).ConfigureAwait(false);
+            return pushed.IsSuccessStatusCode && outcome?.Success == true
+                ? new(DnsPushOutcome.Pushed, null)
+                : new(DnsPushOutcome.ProviderError, $"Cloudflare rejected the MX batch ({(int)pushed.StatusCode}). Check current DNS before retrying.");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException or FormatException)
+        {
+            return new(DnsPushOutcome.ProviderError, $"Cloudflare MX {(writing ? "push" : "lookup")} failed: {exception.Message}. "
+                + (writing ? "The push outcome is unknown; check current DNS before retrying." : "Nothing was changed."));
+        }
+    }
+
+    private sealed record MxApiRecord(
+        [property: JsonPropertyName("id"), JsonRequired] string Id,
+        [property: JsonPropertyName("content"), JsonRequired] string Content,
+        [property: JsonPropertyName("priority"), JsonRequired] int Priority,
+        [property: JsonPropertyName("ttl"), JsonRequired] int Ttl);
+    private sealed record MxPageInfo(
+        [property: JsonPropertyName("page"), JsonRequired] int Page,
+        [property: JsonPropertyName("total_pages"), JsonRequired] int TotalPages);
+    private sealed record MxListResponse(
+        [property: JsonPropertyName("success")] bool Success,
+        [property: JsonPropertyName("result")] List<MxApiRecord>? Result,
+        [property: JsonPropertyName("result_info")] MxPageInfo? Info);
+    private sealed record MxBatchResponse([property: JsonPropertyName("success")] bool Success);
 
     /// <summary>The outcome for a leftover old value: DMARC names start with _dmarc., everything else is SPF.</summary>
     private static DnsPushOutcome DuplicateRecordOutcome(string name) => DmarcRecordName.IsDmarcName(name)

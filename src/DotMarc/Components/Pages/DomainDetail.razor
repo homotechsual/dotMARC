@@ -33,6 +33,7 @@
 @inject IDkimDnsChecker DkimDnsChecker
 @inject IMailServiceDetector MailServiceDetector
 @inject ITxtRecordLookup TxtRecordLookup
+@inject IObservedDnsRecordLookup ObservedDnsRecordLookup
 @inject IEnumerable<IDnsChangeBuilder> ChangeBuilders
 @inject IOptions<GraphOptions> GraphOptions
 @inject IDialogService DialogService
@@ -79,6 +80,8 @@ else
     }
     <MudTabs ActivePanelIndex="_activeTabIndex" ActivePanelIndexChanged="OnActiveTabIndexChangedAsync">
         <MudTabPanel Text="Overview">
+            <DomainMailExpectationsEditor Domain="_domain" CanEdit="_canEditGroups" Saved="@(() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true))" />
+            <DomainReturnPaths Domain="_domain" CanEdit="_canEditGroups" />
             <MudGrid Class="my-2">
                 <MudItem xs="4"><MudText>Pass rate (30d): <b>@(_passRate is { } r ? r.ToString("P1") : "—")</b></MudText></MudItem>
                 <MudItem xs="4"><MudText>Volume (30d): <b>@_totalVolume</b></MudText></MudItem>
@@ -164,7 +167,7 @@ else
                     </div>
                 }
             </MudPaper>
-            <MudPaper Class="pa-4 mt-4" Elevation="1">
+            <MudPaper Class="pa-4 mt-4 domain-health" Elevation="1">
                 <div class="d-flex align-center mb-2">
                     <MudText Typo="Typo.subtitle1">Domain health</MudText>
                     <DocsLink Href="https://dotmarc.app/docs/scope" Text="What dotMARC monitors for a domain" Class="ml-2" />
@@ -184,6 +187,8 @@ else
                     </div>
                 }
 
+                <section class="domain-health-group" aria-labelledby="health-dmarc">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-dmarc">DMARC policy and reporting</MudText>
                 <DomainHealthCheckRow Title="DMARC record"
                                       StatusColor="@DmarcStatusPresentation.GetColor(_domain.DmarcCheckStatus)"
                                       StatusLabel="@(_domain.DmarcCheckStatus == DmarcCheckStatus.Ok ? "Valid record" : DmarcStatusPresentation.GetLabel(_domain.DmarcCheckStatus))"
@@ -222,7 +227,7 @@ else
                 <DomainHealthCheckRow Title="DMARC target compliance"
                                       StatusColor="@(_targetOutcome == DmarcTargetOutcome.Below ? Color.Warning : _targetOutcome == DmarcTargetOutcome.Meets ? Color.Success : Color.Default)"
                                       StatusLabel="@TargetOutcomeLabel" CheckedUtc="_domain.DmarcCheckedUtc">
-                    <ActionContent>
+                    <DetailContent>
                         @if (_effectiveTarget is { } target)
                         {
                             <MudText Typo="Typo.body2">Target: @DmarcTargetText.Policy(target), @DmarcTargetText.Source(target). Observed p=@(_domain.DmarcPolicy?.ToString().ToLowerInvariant() ?? "unknown"), sp=@(_domain.DmarcSubdomainPolicy?.ToString().ToLowerInvariant() ?? "unknown").</MudText>
@@ -231,9 +236,8 @@ else
                                 <MudText Typo="Typo.body2" Class="d-block">@reason</MudText>
                             }
                         }
-                    </ActionContent>
+                    </DetailContent>
                 </DomainHealthCheckRow>
-                <DomainObservedRecords Domain="_domain" ReportingMailbox="@GraphOptions.Value.MailboxAddress" />
 
                 @if (_recordProblems.Count > 0 || _suggestedRecord is not null)
                 {
@@ -297,7 +301,10 @@ else
                         </AuthorizeView>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                </section>
 
+                <section class="domain-health-group" aria-labelledby="health-transport">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-transport">Transport security</MudText>
                 @if (!string.IsNullOrWhiteSpace(GraphOptions.Value.TlsrptMailboxAddress))
                 {
                     <DomainHealthCheckRow Title="TLS reporting record"
@@ -336,7 +343,10 @@ else
                         <MudLink OnClick="@(() => NavigateToTabAsync("mta-sts"))" Style="cursor:pointer">View details</MudLink>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                </section>
 
+                <section class="domain-health-group" aria-labelledby="health-mail">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-mail">Mail routing and authentication</MudText>
                 <DomainHealthCheckRow Title="SPF"
                                       StatusColor="@SpfStatusPresentation.GetColor(_domain.SpfCheckStatus)"
                                       StatusLabel="@SpfStatusPresentation.GetLabel(_domain.SpfCheckStatus)"
@@ -375,6 +385,7 @@ else
                                 {
                                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="RecheckMxAsync" title="Recheck now" />
                                 }
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Edit" OnClick="EditMxAsync">Edit MX</MudButton>
                             </Authorized>
                         </AuthorizeView>
                     </ActionContent>
@@ -385,6 +396,12 @@ else
                                       StatusLabel="@DkimStatusPresentation.GetLabel(_domain.DkimCheckStatus)"
                                       CheckedUtc="_domain.DkimCheckedUtc"
                                       Detail="@_domain.DkimCheckDetail">
+                    <DetailContent>
+                        @if (_domain.SendingProhibited)
+                        {
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">No sending is configured: check known selectors for absent or revoked keys. No selectors configured does not prove all keys are absent.</MudText>
+                        }
+                    </DetailContent>
                     <ActionContent>
                         <AuthorizeView Policy="DomainsEdit" Context="dkimAuthState">
                             <Authorized>
@@ -396,20 +413,19 @@ else
                                 {
                                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="RecheckDkimAsync" title="Recheck now" />
                                 }
-                                @if (_domain.SpfCheckStatus != SpfCheckStatus.NullSpf && _domain.DkimRecords.Count > 0 && _domain.DkimCheckStatus is DkimCheckStatus.Missing or DkimCheckStatus.Misconfigured)
+                                @if (!_domain.SendingProhibited && _domain.DkimRecords.Count > 0 && _domain.DkimCheckStatus is DkimCheckStatus.Missing or DkimCheckStatus.Misconfigured)
                                 {
                                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync" OnClick="PushDkimRecordsAsync">Push DKIM records</MudButton>
-                                }
-                                @if (_domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
-                                {
-                                    <MudText Typo="Typo.caption" Class="d-block mud-text-secondary">Null SPF: check known selectors for absent or revoked keys. No selectors configured does not prove all keys are absent.</MudText>
                                 }
                                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="OpenDkimSelectorsDialogAsync">Configure selectors</MudButton>
                             </Authorized>
                         </AuthorizeView>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                </section>
 
+                <section class="domain-health-group" aria-labelledby="health-dns">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-dns">DNS provider and evidence</MudText>
                 <DomainHealthCheckRow Title="DNS provider"
                                       StatusColor="@DnsProviderStatusPresentation.GetColor(_domain.DnsProvider)"
                                       StatusLabel="@DnsProviderStatusPresentation.GetLabel(_domain.DnsProvider)"
@@ -436,6 +452,8 @@ else
                         </AuthorizeView>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                <DomainObservedRecords Domain="_domain" ReportingMailbox="@GraphOptions.Value.MailboxAddress" />
+                </section>
             </MudPaper>
         </MudTabPanel>
 
@@ -1826,6 +1844,41 @@ else
         await OpenDnsPushPopupAsync(pushProvider.ProviderKey, _domain.Id, "spf", (string)result.Data!);
     }
 
+    private async Task EditMxAsync()
+    {
+        List<string> live;
+        try
+        {
+            live = await MxRecord.LookupAsync(ObservedDnsRecordLookup, DomainName, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException or FormatException)
+        {
+            Logger.LogWarning(exception, "Could not load MX records for {DomainName}", DomainName);
+            Snackbar.Add($"Could not load current MX records: {exception.Message}", Severity.Error);
+            return;
+        }
+        var provider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+        var parameters = new DialogParameters<MxEditorDialog>
+        {
+            { x => x.DomainName, DomainName },
+            { x => x.LiveValues, live },
+            { x => x.CanPush, provider is not null }
+        };
+        var dialog = await DialogService.ShowAsync<MxEditorDialog>("Edit MX", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        if (await dialog.Result is not { Canceled: false, Data: string payload } || provider is null) return;
+        var plan = await ChangeBuilders.Single(builder => builder.Target == "mx").BuildAsync(
+            new(_domain, provider.ProviderKey, _domain.DnsZone ?? DomainName, payload), CancellationToken.None);
+        if (plan.Refusal is not null)
+        {
+            Snackbar.Add(plan.Refusal == "mx-changed" ? "MX records changed. Reopen the editor before pushing."
+                : "Could not prepare MX changes. Reload current DNS and try again.", Severity.Warning);
+            return;
+        }
+        if (await DialogService.ConfirmDnsPushAsync(plan))
+            await OpenDnsPushPopupAsync(provider.ProviderKey, _domain.Id, "mx", payload);
+    }
+
     private async Task PushDkimRecordsAsync()
     {
         var dkimProviderKey = _domain!.DnsProvider.ToProviderKey();
@@ -1906,6 +1959,9 @@ else
                 break;
             case "spf-changed":
                 Snackbar.Add("SPF changed since you opened the editor. Reopen it to start from the current record.", Severity.Warning);
+                break;
+            case "mx-changed":
+                Snackbar.Add("MX records changed since you opened the editor. Reopen it to start from the current records.", Severity.Warning);
                 break;
             case "spf-too-many-lookups":
                 Snackbar.Add("This record would need more than 10 DNS lookups, so it wasn't pushed.", Severity.Warning);

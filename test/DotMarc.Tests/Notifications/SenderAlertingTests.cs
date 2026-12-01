@@ -262,9 +262,14 @@ public sealed class SenderAlertingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ANullRoutedDomain_GetsNeitherAlert()
+    public async Task AnExplicitNoSendingDomain_GetsNeitherSenderAlert()
     {
         var domainId = await SeedDomainAsync(spf: SpfCheckStatus.NullSpf);
+        await using (var context = CreateContext())
+        {
+            (await context.Domains.FindAsync(domainId))!.SendingProhibited = true;
+            await context.SaveChangesAsync();
+        }
         await AddReportAsync(domainId, 1, Mail(MailchimpIp, 50, "bounce.mcsv.net", passing: false), Mail(SendGridIp, 60, "bounce.sendgrid.net"));
         await MarkMailchimpUnauthorisedAsync(domainId);
 

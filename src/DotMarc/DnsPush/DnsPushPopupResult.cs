@@ -74,6 +74,7 @@ public static class DnsPushPopupResult
         "setup-failed" => ("DNS setup did not complete", "Some DNS changes may already be published. A failed replacement can leave a record missing or duplicated. Check every reviewed record in your DNS provider before retrying."),
         "replace-failed" => ("Push failed partway", "The old record was deleted, but creating its replacement failed, so there's no record at that name. Add it by hand in your DNS provider."),
         "spf-changed" => ("SPF changed", "The SPF record changed since you opened the editor, so nothing was pushed. Reopen the editor to start from the current record."),
+        "mx-changed" => ("MX changed", "The MX records changed since you opened the editor, so nothing was pushed. Reopen the editor to start from the current records."),
         "spf-too-many-lookups" => ("Nothing pushed", "That SPF record would need more than 10 DNS lookups, so it wasn't pushed."),
         "spf-duplicate" => ("Push failed partway", "The new SPF record was added, but the old one couldn't be removed, so the domain has two SPF records. Remove the old one in your DNS provider."),
         "dmarc-duplicate" => ("Push failed partway", "The new DMARC record was added, but the old one could not be removed, so the name now has two DMARC records. Receivers ignore DMARC when there are two. Delete the old record at your DNS provider."),

@@ -184,7 +184,7 @@ else
             }
             <MudTd DataLabel="Domain">
                 <a href="@($"/domains/{Uri.EscapeDataString(row.Name)}")" data-domain-link>@row.Name</a>
-                @if (row.SpfCheckStatus == SpfCheckStatus.NullSpf) { <MudChip T="string" Size="Size.Small" Color="Color.Info">Null-routed</MudChip> }
+                @if (row.SendingProhibited) { <MudChip T="string" Size="Size.Small" Color="Color.Info">No sending</MudChip> }
             </MudTd>
             <MudTd DataLabel="Report status"><DomainStatusIcon Label="@($"Report status: {row.Status}")" Color="row.StatusColor" /></MudTd>
             <MudTd DataLabel="Pass rate (30d)" Class="domain-percentage">@(row.PassRate?.ToString("P1") ?? "—")</MudTd>

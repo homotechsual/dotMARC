@@ -128,6 +128,38 @@ public sealed class SpfCheckCycleTests : IAsyncLifetime
     private static readonly SpfServiceRange[] SampleRanges = [new("Mailchimp", "servers.mcsv.net", "198.51.100.0/24")];
 
     [Fact]
+    public async Task ChecksObservedMailFromSubdomainsAndPersistsFailuresWithoutChangingParentSpfOrIntent()
+    {
+        await using var db = CreateContext();
+        var domain = new Domain { Name = "example.com", Reports =
+        [
+            new Report { RawXml = "", ReportingOrg = "receiver", ReportId = "return-path",
+                ReceivedUtc = DateTimeOffset.UtcNow, DateRangeEndUtc = DateTimeOffset.UtcNow,
+                Records = [new ReportRecord { SourceIp = "192.0.2.1", HeaderFrom = "example.com", MessageCount = 10,
+                    AuthDetails = [new ReportRecordAuthDetail { Mechanism = DmarcAuthMechanism.Spf, Domain = "bounce.example.com",
+                        Scope = "MFrom", Result = DmarcMechanismResult.Pass }] }] }
+        ] };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        var checker = new FakeSpfDnsChecker { Result = new(SpfCheckStatus.TooManyLookups, "11 DNS lookups") };
+        await CreateService(db).RunSpfCheckCycleAsync(db, checker, default);
+        Assert.Contains("bounce.example.com", checker.CheckedDomains);
+        var check = await db.ReturnPathSpfChecks.SingleAsync();
+        Assert.Equal(SpfCheckStatus.TooManyLookups, check.Status);
+        var checkedUtc = check.CheckedUtc;
+        checker.ShouldThrow = true;
+        await ReturnPathSpfMonitor.RefreshAsync(db, domain, checker, NullLogger.Instance, default, force: true);
+        await db.SaveChangesAsync();
+        Assert.NotNull(check.Error);
+        Assert.Equal(checkedUtc, check.CheckedUtc);
+        Assert.Equal(SpfCheckStatus.TooManyLookups, check.Status);
+        Assert.False(domain.SendingProhibited);
+        db.Domains.Remove(domain);
+        await db.SaveChangesAsync();
+        Assert.Empty(await db.ReturnPathSpfChecks.ToListAsync());
+    }
+
+    [Fact]
     public async Task RunSingleSpfCheckAsync_StoresTheRangesTheCheckFound()
     {
         var domain = new Domain { Name = "contoso.io" };

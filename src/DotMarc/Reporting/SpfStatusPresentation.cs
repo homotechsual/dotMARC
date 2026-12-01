@@ -19,7 +19,7 @@ public static class SpfStatusPresentation
     public static string GetLabel(SpfCheckStatus status) => status switch
     {
         SpfCheckStatus.Ok => "OK",
-        SpfCheckStatus.NullSpf => "Null SPF (no senders)",
+        SpfCheckStatus.NullSpf => "Null SPF (at this name)",
         SpfCheckStatus.MissingRecord => "No SPF record",
         SpfCheckStatus.MultipleRecords => "Multiple SPF records",
         SpfCheckStatus.Misconfigured => "Misconfigured",

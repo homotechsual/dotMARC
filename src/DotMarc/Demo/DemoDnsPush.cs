@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DotMarc.Baselines;
 using DotMarc.Data;
+using DotMarc.Dns;
 using DotMarc.DnsPush;
 using DotMarc.Graph;
 using DotMarc.MtaSts;
@@ -37,6 +38,18 @@ public sealed class DemoDnsPushProvider(string providerKey, DemoDnsRecords recor
             return new(DnsPushOutcome.ProviderError, "The demo provider rejected this record. No real DNS was changed.");
         foreach (var change in changes) records.Set(change);
         return new(DnsPushOutcome.Pushed, null);
+    }
+}
+
+public sealed class DemoObservedDnsRecordLookup(HttpClient http, DemoDnsRecords records) : IObservedDnsRecordLookup
+{
+    public Task<IReadOnlyList<ObservedDnsRecord>> GetRecordsAsync(string name, ObservedDnsRecordType type, CancellationToken cancellationToken)
+    {
+        if (type != ObservedDnsRecordType.Mx)
+            return new TxtRecordLookup(http).GetRecordsAsync(name, type, cancellationToken);
+        IReadOnlyList<ObservedDnsRecord> values = records.Get("MX", name)?.Split(" | ", StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => new ObservedDnsRecord(name, type, value)).ToList() ?? [];
+        return Task.FromResult(values);
     }
 }
 

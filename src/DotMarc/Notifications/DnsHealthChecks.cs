@@ -29,9 +29,7 @@ public static class DnsHealthChecks
     public static IReadOnlyList<DnsHealthCheck> All { get; } =
     [
         new(DnsHealthItems.Dmarc, AlertTypes.DmarcRecordBroken, "DMARC record",
-            domain => domain.SpfCheckStatus == SpfCheckStatus.NullSpf && domain.DmarcCheckStatus == DmarcCheckStatus.Misconfigured
-                && domain.DmarcRecords.Count > 0 && DmarcRecordAnalysis.Analyse(domain.DmarcRecords) is { Records.Count: > 0, IsValid: true }
-                ? DnsCheckHealth.Passing : domain.DmarcCheckStatus switch
+            domain => domain.DmarcCheckStatus switch
             {
                 // Another rua address beside dotMARC's own (within the limit) is information, not a fault.
                 DmarcCheckStatus.Ok or DmarcCheckStatus.OtherReportAddresses => DnsCheckHealth.Passing,
@@ -41,7 +39,7 @@ public static class DnsHealthChecks
             domain => domain.DmarcCheckedUtc, domain => domain.DmarcCheckStatus.ToString(), domain => domain.DmarcCheckDetail,
             settings => settings.DmarcAlertMode),
         new(DnsHealthItems.DmarcAuthorization, AlertTypes.DmarcAuthorizationBroken, "DMARC authorization record",
-            domain => domain.SpfCheckStatus == SpfCheckStatus.NullSpf ? DnsCheckHealth.Ignored : domain.DmarcAuthorizationCheckStatus switch
+            domain => domain.DmarcAuthorizationCheckStatus switch
             {
                 DmarcAuthorizationCheckStatus.Ok => DnsCheckHealth.Passing,
                 DmarcAuthorizationCheckStatus.Missing => DnsCheckHealth.Failing,
@@ -59,30 +57,36 @@ public static class DnsHealthChecks
             domain => domain.TlsrptCheckedUtc, domain => domain.TlsrptCheckStatus.ToString(), domain => domain.TlsrptCheckDetail,
             settings => settings.TlsrptAlertMode),
         new(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken, "SPF record",
-            domain => domain.SpfCheckStatus switch
+            domain => domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok
+                ? DnsCheckHealth.Failing : domain.SpfCheckStatus switch
             {
                 // A null SPF record (-all only) is the healthy state for a domain that sends no mail.
                 SpfCheckStatus.Ok or SpfCheckStatus.NullSpf => DnsCheckHealth.Passing,
                 SpfCheckStatus.NotChecked => DnsCheckHealth.Ignored,
                 _ => DnsCheckHealth.Failing
             },
-            domain => domain.SpfCheckedUtc, domain => domain.SpfCheckStatus.ToString(), domain => domain.SpfCheckDetail,
+            domain => domain.SpfCheckedUtc, domain => domain.SpfCheckStatus.ToString(),
+            domain => domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok
+                ? "No-sending intent conflicts with SPF authorizations. Review intent and publish null SPF if appropriate." : domain.SpfCheckDetail,
             settings => settings.SpfAlertMode),
         new(DnsHealthItems.Mx, AlertTypes.MxRecordBroken, "MX",
-            domain => domain.MxCheckStatus switch
+            domain => domain.ReceivingProhibited && domain.MxCheckStatus == MxCheckStatus.Ok
+                ? DnsCheckHealth.Failing : domain.MxCheckStatus switch
             {
                 MxCheckStatus.Ok or MxCheckStatus.NullMx => DnsCheckHealth.Passing,
                 MxCheckStatus.NotChecked => DnsCheckHealth.Ignored,
                 _ => DnsCheckHealth.Failing
             },
-            domain => domain.MxCheckedUtc, domain => domain.MxCheckStatus.ToString(), domain => domain.MxCheckDetail,
+            domain => domain.MxCheckedUtc, domain => domain.MxCheckStatus.ToString(),
+            domain => domain.ReceivingProhibited && domain.MxCheckStatus == MxCheckStatus.Ok
+                ? "No-receiving intent conflicts with receiving MX records. Review intent and use sole null MX (0 .) if appropriate." : domain.MxCheckDetail,
             settings => settings.MxAlertMode),
         new(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken, "DKIM",
-            domain => domain.SpfCheckStatus == SpfCheckStatus.NullSpf && domain.DkimCheckStatus == DkimCheckStatus.Missing
+            domain => domain.SendingProhibited && domain.DkimCheckStatus == DkimCheckStatus.Missing
                 ? DnsCheckHealth.Ignored : domain.DkimCheckStatus switch
             {
                 DkimCheckStatus.Ok => DnsCheckHealth.Passing,
-                DkimCheckStatus.NoSendingKeys => domain.SpfCheckStatus == SpfCheckStatus.NullSpf ? DnsCheckHealth.Passing : DnsCheckHealth.Ignored,
+                DkimCheckStatus.NoSendingKeys => domain.SendingProhibited ? DnsCheckHealth.Passing : DnsCheckHealth.Ignored,
                 DkimCheckStatus.NotConfigured => DnsCheckHealth.Ignored,
                 _ => DnsCheckHealth.Failing
             },

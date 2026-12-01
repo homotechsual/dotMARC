@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using Microsoft.EntityFrameworkCore;
@@ -143,6 +144,7 @@ public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
             DnsRecordChangeKind.Merge => await UpdateExistingRecordAsync(projectId, managedZoneName, accessToken, change, cancellationToken).ConfigureAwait(false),
             DnsRecordChangeKind.Replace => await ReplaceRecordAsync(projectId, managedZoneName, accessToken, change, cancellationToken).ConfigureAwait(false),
             DnsRecordChangeKind.ReplaceTxtValues => await ReplaceTxtValuesAsync(projectId, managedZoneName, accessToken, change, cancellationToken).ConfigureAwait(false),
+            DnsRecordChangeKind.ReplaceMxRecords => await ReplaceMxRecordsAsync(projectId, managedZoneName, accessToken, change, cancellationToken).ConfigureAwait(false),
             _ => await CreateRecordAsync(projectId, managedZoneName, accessToken, change, cancellationToken).ConfigureAwait(false)
         };
     }
@@ -334,6 +336,28 @@ public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
         var additions = new List<ResourceRecordSet> { new(fqdn, "TXT", existing.Rrset?.Ttl ?? 3600, rrdatas) };
         var deletions = existing.Rrset is null ? new List<ResourceRecordSet>() : [existing.Rrset];
         return await ApplyChangeAsync(projectId, managedZoneName, accessToken, additions, deletions, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<DnsPushResult> ReplaceMxRecordsAsync(string projectId, string managedZoneName, string accessToken, DnsRecordChange change, CancellationToken cancellationToken)
+    {
+        if (change.DesiredValues is null || DotMarc.Dns.MxRecord.Validate(change.DesiredValues) is not null)
+            return new(DnsPushOutcome.ProviderError, "Invalid MX replacement. Nothing was changed.");
+        try
+        {
+            var fqdn = change.Name.TrimEnd('.') + ".";
+            var existing = await GetExistingRrsetAsync(projectId, managedZoneName, fqdn, "MX", accessToken, cancellationToken).ConfigureAwait(false);
+            if (existing.ErrorStatusCode.HasValue)
+                return new(DnsPushOutcome.ProviderError, $"Google rejected the MX lookup ({existing.ErrorStatusCode}). Nothing was changed.");
+            if (DotMarc.Dns.MxRecord.Fingerprint(existing.Rrset?.Rrdatas ?? []) != DotMarc.Dns.MxRecord.Fingerprint(change.ValuesToRemove ?? []))
+                return new(DnsPushOutcome.ProviderError, "MX records changed at Google Cloud DNS. Nothing was changed; reopen the editor.");
+            var additions = new List<ResourceRecordSet> { new(fqdn, "MX", existing.Rrset?.Ttl ?? 3600, DotMarc.Dns.MxRecord.Normalize(change.DesiredValues)) };
+            return await ApplyChangeAsync(projectId, managedZoneName, accessToken, additions,
+                existing.Rrset is null ? [] : [existing.Rrset], cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException or FormatException)
+        {
+            return new(DnsPushOutcome.ProviderError, $"Google MX push failed: {exception.Message}. Check current DNS before retrying.");
+        }
     }
 
     private async Task<(ResourceRecordSet? Rrset, int? ErrorStatusCode)> GetExistingRrsetAsync(string projectId, string managedZoneName, string fqdn, string recordType, string accessToken, CancellationToken cancellationToken)

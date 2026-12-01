@@ -357,6 +357,15 @@ namespace DotMarc.Migrations
                     b.Property<bool>("OverrideAdditionalRuaAddress")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("ReceivingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("RequireDmarcReporting")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("SendingProhibited")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer");
 
@@ -834,6 +843,42 @@ namespace DotMarc.Migrations
                     b.HasIndex("ReportRecordId");
 
                     b.ToTable("ReportRecordPolicyOverrideReasons");
+                });
+
+            modelBuilder.Entity("DotMarc.Data.ReturnPathSpfCheck", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTimeOffset?>("CheckedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .HasColumnType("text");
+
+                    b.Property<int>("DomainId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Error")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DomainId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("ReturnPathSpfChecks");
                 });
 
             modelBuilder.Entity("DotMarc.Data.Role", b =>
@@ -2680,6 +2725,17 @@ namespace DotMarc.Migrations
                         .IsRequired();
 
                     b.Navigation("ReportRecord");
+                });
+
+            modelBuilder.Entity("DotMarc.Data.ReturnPathSpfCheck", b =>
+                {
+                    b.HasOne("DotMarc.Data.Domain", "Domain")
+                        .WithMany()
+                        .HasForeignKey("DomainId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Domain");
                 });
 
             modelBuilder.Entity("DotMarc.Data.SenderDecision", b =>

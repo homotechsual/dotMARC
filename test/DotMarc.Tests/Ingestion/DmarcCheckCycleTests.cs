@@ -40,15 +40,29 @@ public sealed class DmarcCheckCycleTests : IAsyncLifetime
         new(new FakeGraphMailboxClient(), context, NullLogger<PollingService>.Instance);
 
     [Fact]
-    public async Task NullSpfChecksPolicyWithoutRequiringReportingAuthorization()
+    public async Task OptionalReportingChecksPolicyWithoutRequiringUnusedReportingAuthorization()
     {
-        var domain = new Domain { Name = "parked.example", SpfCheckStatus = SpfCheckStatus.NullSpf };
+        var domain = new Domain { Name = "parked.example", RequireDmarcReporting = false, SpfCheckStatus = SpfCheckStatus.NullSpf };
         var checker = new FakeDmarcDnsChecker();
         await PollingService.RunSingleDmarcCheckAsync(domain, checker, "reports@example.com", CancellationToken.None);
         Assert.False(checker.ExpectsReports);
         await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, checker, "reports@example.com", CancellationToken.None);
         Assert.Empty(checker.AuthorizationCheckedDomains);
         Assert.Equal(DmarcAuthorizationCheckStatus.NotApplicable, domain.DmarcAuthorizationCheckStatus);
+    }
+
+    [Fact]
+    public async Task NullSpfKeepsReportingAndOptionalReportingStillChecksConfiguredExternalDestinations()
+    {
+        var domain = new Domain { Name = "sender.example", SpfCheckStatus = SpfCheckStatus.NullSpf };
+        var checker = new FakeDmarcDnsChecker { AuthorizationResult = new(DmarcAuthorizationCheckStatus.Missing, "Missing external authorization") };
+        await PollingService.RunSingleDmarcCheckAsync(domain, checker, "reports@example.com", default);
+        Assert.True(checker.ExpectsReports);
+        domain.RequireDmarcReporting = false;
+        domain.DmarcRecords = ["v=DMARC1; p=reject; rua=mailto:external@collector.example"];
+        await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, checker, "reports@example.com", default);
+        Assert.Single(checker.AuthorizationCheckedDomains);
+        Assert.Equal(DmarcAuthorizationCheckStatus.Missing, domain.DmarcAuthorizationCheckStatus);
     }
 
     [Fact]

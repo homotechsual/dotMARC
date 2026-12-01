@@ -97,7 +97,7 @@ public sealed record DashboardActionCentre(
     }
 
     public static string DomainUrl(Domain domain, string tab = "overview") => $"/domains/{Uri.EscapeDataString(domain.Name)}/{tab}";
-    private static bool ExpectsReports(Domain domain) => domain.IsMonitored && domain.SpfCheckStatus != SpfCheckStatus.NullSpf;
+    private static bool RequiresReportingDestination(Domain domain) => domain.RequireDmarcReporting;
     private static long Volume(IEnumerable<Report> reports, DispositionResult disposition) =>
         reports.SelectMany(report => report.Records).Where(record => record.Disposition == disposition).Sum(record => (long)record.MessageCount);
     private static double? CalculatePassRate(IEnumerable<Report> reports)
@@ -120,7 +120,7 @@ public sealed record DashboardActionCentre(
         {
             // The stored status also flags an intentionally different/missing rua. Without a reporting
             // requirement, use the actual record syntax instead of treating dotMARC's absence as a fault.
-            if (ExpectsReports(domain))
+            if (RequiresReportingDestination(domain))
                 Add("DMARC record or reporting destination is misconfigured");
             else if (domain.DmarcRecords.Count == 0)
                 Add("DMARC record needs verification", true);
@@ -131,22 +131,27 @@ public sealed record DashboardActionCentre(
                     Add("DMARC record is malformed");
             }
         }
-        else if (ExpectsReports(domain) && domain.DmarcCheckStatus == DmarcCheckStatus.TooManyReportAddresses)
+        else if (domain.DmarcCheckStatus == DmarcCheckStatus.TooManyReportAddresses)
             Add("Too many DMARC reporting addresses");
-        if (ExpectsReports(domain))
+        if (domain.DmarcAuthorizationCheckStatus == DmarcAuthorizationCheckStatus.Missing || domain.DmarcCheckStatus == DmarcCheckStatus.MissingAuthorizationRecord)
+            Add("DMARC reporting authorization is missing");
+        else if (RequiresReportingDestination(domain) && domain.DmarcAuthorizationCheckStatus == DmarcAuthorizationCheckStatus.NotChecked)
         {
-            if (domain.DmarcAuthorizationCheckStatus == DmarcAuthorizationCheckStatus.Missing || domain.DmarcCheckStatus == DmarcCheckStatus.MissingAuthorizationRecord)
-                Add("DMARC reporting authorization is missing");
-            else if (domain.DmarcAuthorizationCheckStatus == DmarcAuthorizationCheckStatus.NotChecked)
-                Add("DMARC reporting authorization has not been checked", true);
+            Add("DMARC reporting authorization has not been checked", true);
         }
         if (domain.SpfCheckStatus == SpfCheckStatus.NotChecked)
             Add("SPF has not been checked", true);
         else if (domain.SpfCheckStatus is not (SpfCheckStatus.Ok or SpfCheckStatus.NullSpf))
             Add($"SPF: {SpfStatusPresentation.GetLabel(domain.SpfCheckStatus)}");
+        else if (domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok)
+            Add("No-sending intent conflicts with SPF authorizations");
+        if (domain.ReceivingProhibited && domain.MxCheckStatus != MxCheckStatus.NullMx)
+            Add(domain.MxCheckStatus == MxCheckStatus.NotChecked ? "No-receiving MX needs verification" : "No-receiving intent requires sole null MX", domain.MxCheckStatus == MxCheckStatus.NotChecked);
+        else if (domain.MxCheckStatus == MxCheckStatus.Misconfigured)
+            Add("MX record is misconfigured");
         if (domain.DkimSelectors.Count > 0)
         {
-            if (domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
+            if (domain.SendingProhibited)
             {
                 if (domain.DkimCheckStatus is DkimCheckStatus.NotConfigured or DkimCheckStatus.Missing or DkimCheckStatus.Ok)
                     Add("DKIM no-sender state needs verification", true);
@@ -158,7 +163,7 @@ public sealed record DashboardActionCentre(
             else if (domain.DkimCheckStatus != DkimCheckStatus.Ok)
                 Add($"DKIM: {DkimStatusPresentation.GetLabel(domain.DkimCheckStatus)}");
         }
-        if (domain.SpfCheckStatus != SpfCheckStatus.NullSpf)
+        if (!domain.ReceivingProhibited)
         {
             if (domain.MtaStsEnabled)
             {
