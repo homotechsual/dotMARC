@@ -1,6 +1,24 @@
-# Blog post tags are declared here and referenced from each post's front matter
-# (e.g. `tags: [release]`). Empty until the first post is written.
-# {} is required: a comment-only YAML file parses to null, which fails Docusaurus's tags-file schema validation.
 release:
   label: Release
   description: Release notes and version announcements for dotMARC.
+major:
+  label: Major
+  description: Releases that increment the major version.
+minor:
+  label: Minor
+  description: Releases that increment the minor version, including 0.x feature releases.
+patch:
+  label: Patch
+  description: Releases that increment the patch version.
+security:
+  label: Security
+  description: Security updates and permission hardening.
+stability:
+  label: Stability
+  description: Reliability, performance and operational improvements.
+new-features:
+  label: New Features
+  description: New capabilities and additions to existing features.
+fixes:
+  label: Fixes
+  description: Corrections to existing behaviour.
