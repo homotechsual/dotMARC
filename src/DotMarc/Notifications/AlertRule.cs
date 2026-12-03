@@ -17,6 +17,13 @@ public sealed class AlertRuleScopeEntry
     public bool Exclude { get; set; }
 }
 
+/// <summary>Links a rule to one PSA it may raise tickets in. Ignored when TicketPsaMode is All.</summary>
+public sealed class AlertRulePsa
+{
+    public int AlertRuleId { get; set; }
+    public DotMarc.Psa.PsaKind Psa { get; set; }
+}
+
 /// <summary>A configured alert: a built-in kind (an <see cref="AlertTypes"/> key) with its own settings, scope and severity.
 /// Rules of a kind are processed in <see cref="Position"/> order. See docs/superpowers/specs/2026-11-19-alert-rules-design.md.</summary>
 public sealed class AlertRule
@@ -52,6 +59,8 @@ public sealed class AlertRule
 
     public AlertDestinationMode DestinationMode { get; set; } = AlertDestinationMode.All;
     public AlertTicketMode TicketMode { get; set; } = AlertTicketMode.FollowRules;
+    public AlertTicketPsaMode TicketPsaMode { get; set; } = AlertTicketPsaMode.All;
+    public List<AlertRulePsa> TicketPsas { get; set; } = [];
 
     public AlertQuietMode QuietMode { get; set; } = AlertQuietMode.Off;
 

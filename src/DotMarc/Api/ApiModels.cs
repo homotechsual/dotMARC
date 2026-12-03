@@ -130,6 +130,7 @@ public sealed record ApiAlert(
 public sealed record ApiAlertRule(
     int Id, string Kind, string Name, bool Enabled, string Severity, int Position, bool StopProcessing, int? CooldownMinutes, int? AutoCloseDays,
     IReadOnlyDictionary<string, string> Parameters, string DestinationMode, IReadOnlyList<ApiNamedRef> Destinations, string TicketMode,
+    string TicketPsaMode, IReadOnlyList<string> TicketPsas,
     ApiQuietHours QuietHours, ApiEscalation Escalation, string AppliesTo, IReadOnlyList<ApiRuleScopeEntry> Scope);
 
 /// <summary>Mode is Off, Hold or Mute. Start and End are null when there is no window.</summary>

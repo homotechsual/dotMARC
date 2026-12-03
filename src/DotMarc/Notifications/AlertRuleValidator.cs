@@ -24,7 +24,9 @@ public sealed record AlertRuleInput(
     int? QuietEndMinutes = null,
     bool QuietIgnoredForCritical = true,
     int? EscalateAfterMinutes = null,
-    IReadOnlyList<int>? EscalationDestinationIds = null);
+    IReadOnlyList<int>? EscalationDestinationIds = null,
+    AlertTicketPsaMode TicketPsaMode = AlertTicketPsaMode.All,
+    IReadOnlyList<DotMarc.Psa.PsaKind>? TicketPsaIds = null);
 
 /// <summary>Checks a rule against its kind's description. Every problem is a sentence that names the field, so a person can fix it
 /// without guessing; all problems are returned, not just the first.</summary>
@@ -80,6 +82,15 @@ public static class AlertRuleValidator
         if (input.EscalateAfterMinutes is { } escalateAfter && (escalateAfter < MinEscalateAfterMinutes || escalateAfter > MaxEscalateAfterMinutes))
         {
             problems.Add($"Escalate after must be from {MinEscalateAfterMinutes} to {MaxEscalateAfterMinutes} minutes.");
+        }
+
+        if (!Enum.IsDefined(input.TicketPsaMode))
+        {
+            problems.Add("Ticket PSA mode must be All or Selected.");
+        }
+        if (input.TicketPsaIds is { } psaIds && psaIds.Any(psa => !Enum.IsDefined(psa)))
+        {
+            problems.Add("A selected ticket PSA is not a known PSA.");
         }
 
         foreach (var (key, value) in input.Parameters)

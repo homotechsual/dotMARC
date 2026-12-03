@@ -1,6 +1,7 @@
 @using DotMarc.Components.Shared
 @using DotMarc.Data
 @using DotMarc.Notifications
+@using DotMarc.Psa
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
@@ -182,6 +183,32 @@
                         <MudSelectItem T="AlertTicketMode" Value="AlertTicketMode.Always">Always open a ticket</MudSelectItem>
                     </MudSelect>
                 </FieldWithHelp>
+                <FieldWithHelp Topic="Ticket PSAs" Help="All PSAs opens matching tickets in every ready PSA the domain maps to. Selected limits this rule to the PSAs chosen below."
+                               Inline="true">
+                    <MudRadioGroup T="AlertTicketPsaMode" @bind-Value="_ticketPsaMode">
+                        <MudRadio T="AlertTicketPsaMode" Value="AlertTicketPsaMode.All" Color="Color.Primary">All PSAs</MudRadio>
+                        <MudRadio T="AlertTicketPsaMode" Value="AlertTicketPsaMode.Selected" Color="Color.Primary">Only selected PSAs</MudRadio>
+                    </MudRadioGroup>
+                </FieldWithHelp>
+                @if (_ticketPsaMode == AlertTicketPsaMode.Selected)
+                {
+                    <div class="d-flex flex-column mt-1">
+                        @foreach (var psa in PsaKindNames.All)
+                        {
+                            <MudCheckBox T="bool"
+                                         Value="_selectedTicketPsas.Contains(psa)"
+                                         ValueChanged="@(chosen => ToggleTicketPsa(psa, chosen))"
+                                         Color="Color.Primary"
+                                         Label="@psa.DisplayName()" />
+                        }
+                    </div>
+                    @if (_selectedTicketPsas.Count == 0)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">
+                            No PSAs chosen: alerts raised by this rule are not sent to a ticketing system.
+                        </MudAlert>
+                    }
+                }
             }
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Quiet hours</MudText>
@@ -290,6 +317,8 @@
     private AlertDestinationMode _destinationMode = AlertDestinationMode.All;
     private readonly HashSet<int> _selectedDestinations = [];
     private AlertTicketMode _ticketMode = AlertTicketMode.FollowRules;
+    private AlertTicketPsaMode _ticketPsaMode = AlertTicketPsaMode.All;
+    private readonly HashSet<PsaKind> _selectedTicketPsas = [];
     private AlertQuietMode _quietMode = AlertQuietMode.Off;
     private TimeSpan? _quietStart;
     private TimeSpan? _quietEnd;
@@ -327,7 +356,7 @@
 
         _kindDescription = AlertTypes.Find(Kind)?.Description ?? "";
         await using var db = await DbFactory.CreateDbContextAsync();
-        _rulesOfKind = await db.AlertRules.AsNoTracking().Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).AsSplitQuery().Where(rule => rule.Kind == Kind).ToListAsync();
+        _rulesOfKind = await db.AlertRules.AsNoTracking().Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).Include(rule => rule.TicketPsas).AsSplitQuery().Where(rule => rule.Kind == Kind).ToListAsync();
         _destinations = await AlertDestinationService.ListSummariesAsync(db);
         _groups = await db.Groups.AsNoTracking().ToDictionaryAsync(group => group.Id, group => group.Name);
         _tags = await db.Tags.AsNoTracking().ToDictionaryAsync(tag => tag.Id, tag => tag.Name);
@@ -351,6 +380,8 @@
             _parameters = input.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value);
             (_destinationMode, _ticketMode) = (input.DestinationMode, input.TicketMode);
             _selectedDestinations.UnionWith(input.DestinationIds ?? []);
+            _ticketPsaMode = input.TicketPsaMode;
+            _selectedTicketPsas.UnionWith(input.TicketPsaIds ?? []);
             _quietMode = input.QuietMode;
             _quietStart = input.QuietStartMinutes is { } quietStartMinutes ? TimeSpan.FromMinutes(quietStartMinutes) : null;
             _quietEnd = input.QuietEndMinutes is { } quietEndMinutes ? TimeSpan.FromMinutes(quietEndMinutes) : null;
@@ -450,6 +481,18 @@
         }
     }
 
+    private void ToggleTicketPsa(PsaKind psa, bool chosen)
+    {
+        if (chosen)
+        {
+            _selectedTicketPsas.Add(psa);
+        }
+        else
+        {
+            _selectedTicketPsas.Remove(psa);
+        }
+    }
+
     private async Task<bool> MayManageAsync()
     {
         var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
@@ -478,7 +521,9 @@
             var input = new AlertRuleInput(
                 _name, _enabled, _severity, _stop, _cooldown, _kind.HasAutoClose ? _autoCloseDays : null, _parameters, _kind.HasDomainScope ? ScopeInputs() : [],
                 _destinationMode, [.. _selectedDestinations], _kind.HasDomainScope ? _ticketMode : AlertTicketMode.FollowRules,
-                _quietMode, MinutesOf(_quietStart), MinutesOf(_quietEnd), _quietIgnoredForCritical, _escalateAfter, [.. _escalationDestinations]);
+                _quietMode, MinutesOf(_quietStart), MinutesOf(_quietEnd), _quietIgnoredForCritical, _escalateAfter, [.. _escalationDestinations],
+                _kind.HasDomainScope ? _ticketPsaMode : AlertTicketPsaMode.All,
+                _kind.HasDomainScope ? [.. _selectedTicketPsas] : []);
             await using var db = await DbFactory.CreateDbContextAsync();
             var actor = await AuditActorAccessor.GetAsync();
             if (RuleId is { } ruleId)

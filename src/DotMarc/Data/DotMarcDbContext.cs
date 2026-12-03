@@ -39,6 +39,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<AlertTicketRule> AlertTicketRules => Set<AlertTicketRule>();
     public DbSet<AlertRule> AlertRules => Set<AlertRule>();
     public DbSet<AlertRuleScopeEntry> AlertRuleScopeEntries => Set<AlertRuleScopeEntry>();
+    public DbSet<AlertRulePsa> AlertRulePsas => Set<AlertRulePsa>();
     public DbSet<AlertDestination> AlertDestinations => Set<AlertDestination>();
     public DbSet<AlertRuleDestination> AlertRuleDestinations => Set<AlertRuleDestination>();
     public DbSet<AlertRuleEscalationDestination> AlertRuleEscalationDestinations => Set<AlertRuleEscalationDestination>();
@@ -391,7 +392,9 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.HasMany(rule => rule.Scope).WithOne().HasForeignKey(entry => entry.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
             entity.Property(rule => rule.DestinationMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertDestinationMode.All);
             entity.Property(rule => rule.TicketMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketMode.FollowRules);
+            entity.Property(rule => rule.TicketPsaMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketPsaMode.All);
             entity.HasMany(rule => rule.Destinations).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(rule => rule.TicketPsas).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
             entity.Property(rule => rule.QuietMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertQuietMode.Off);
             entity.Property(rule => rule.QuietIgnoredForCritical).HasDefaultValue(true);
             entity.HasMany(rule => rule.EscalationDestinations).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
@@ -437,6 +440,12 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
         {
             entity.HasKey(link => new { link.AlertRuleId, link.AlertDestinationId });
             entity.HasOne<AlertDestination>().WithMany().HasForeignKey(link => link.AlertDestinationId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AlertRulePsa>(entity =>
+        {
+            entity.HasKey(link => new { link.AlertRuleId, link.Psa });
+            entity.Property(link => link.Psa).HasConversion<string>().HasMaxLength(20);
         });
 
         modelBuilder.Entity<AlertRuleScopeEntry>(entity =>

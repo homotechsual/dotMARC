@@ -84,7 +84,7 @@ public static class AlertRuleEndpoints
 
         var total = await query.CountAsync(cancellationToken);
         var rules = await query
-            .Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).AsSplitQuery()
+            .Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).Include(rule => rule.TicketPsas).AsSplitQuery()
             .OrderBy(rule => rule.Kind).ThenBy(rule => rule.Position).ThenBy(rule => rule.Id)
             .Skip((pageNumber - 1) * size).Take(size)
             .ToListAsync(cancellationToken);
@@ -102,7 +102,7 @@ public static class AlertRuleEndpoints
 
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken);
         var rule = await context.AlertRules.AsNoTracking()
-            .Include(candidate => candidate.Scope).Include(candidate => candidate.Destinations).Include(candidate => candidate.EscalationDestinations).AsSplitQuery()
+            .Include(candidate => candidate.Scope).Include(candidate => candidate.Destinations).Include(candidate => candidate.EscalationDestinations).Include(candidate => candidate.TicketPsas).AsSplitQuery()
             .SingleOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
         if (rule is null)
         {
@@ -145,6 +145,7 @@ public static class AlertRuleEndpoints
                 rule.Id, rule.Kind, rule.Name, rule.Enabled, rule.Severity, rule.Position, rule.StopProcessing, rule.CooldownMinutes, rule.AutoCloseDays,
                 input.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value),
                 rule.DestinationMode.ToString(), Named(rule.Destinations.Select(link => link.AlertDestinationId)), rule.TicketMode.ToString(),
+                rule.TicketPsaMode.ToString(), [.. rule.TicketPsas.Select(link => link.Psa.ToString())],
                 new ApiQuietHours(rule.QuietMode.ToString(),
                     rule.QuietStartMinutes is { } start ? AlertRulePresentation.ClockTime(start) : null,
                     rule.QuietEndMinutes is { } end ? AlertRulePresentation.ClockTime(end) : null,

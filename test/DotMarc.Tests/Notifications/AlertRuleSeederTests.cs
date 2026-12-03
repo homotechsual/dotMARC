@@ -55,6 +55,29 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Seeding_MigratesLegacyGlobalAndGroupTicketRulesIntoPerRuleModes()
+    {
+        await using var context = CreateContext();
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+        var group = new Group { Name = "Client A" };
+        context.Groups.Add(group);
+        await context.SaveChangesAsync();
+        context.AlertTicketRules.AddRange(
+            new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = null, CreateTicket = false },
+            new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = group.Id, CreateTicket = true });
+        await context.SaveChangesAsync();
+
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+
+        var defaultRule = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        var scopedRule = await context.AlertRules.Include(rule => rule.Scope).SingleAsync(rule => rule.Name == "Legacy ticket rule: Client A");
+        Assert.Equal(AlertTicketMode.Never, defaultRule.TicketMode);
+        Assert.Equal(AlertTicketMode.Always, scopedRule.TicketMode);
+        Assert.Equal([group.Id], scopedRule.Scope.Where(entry => !entry.Exclude).Select(entry => entry.TargetId));
+        Assert.Empty(await context.AlertTicketRules.ToListAsync());
+    }
+
+    [Fact]
     public async Task Seeding_IsIdempotent()
     {
         await using var context = CreateContext();

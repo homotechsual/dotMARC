@@ -26,12 +26,22 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
         }
 
         // The rule that raised the alert may override the ticket rules. An alert whose rule was deleted follows them.
-        var mode = alert.AlertRuleId is null
-            ? AlertTicketMode.FollowRules
-            : await context.AlertRules.AsNoTracking().Where(rule => rule.Id == alert.AlertRuleId).Select(rule => rule.TicketMode).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        var ruleSettings = alert.AlertRuleId is null
+            ? null
+            : await context.AlertRules.AsNoTracking()
+                .Include(rule => rule.TicketPsas)
+                .SingleOrDefaultAsync(rule => rule.Id == alert.AlertRuleId, cancellationToken)
+                .ConfigureAwait(false);
+        var mode = ruleSettings?.TicketMode ?? AlertTicketMode.FollowRules;
+        var psaMode = ruleSettings?.TicketPsaMode ?? AlertTicketPsaMode.All;
+        var selectedPsas = ruleSettings?.TicketPsas.Select(link => link.Psa).ToHashSet();
 
         foreach (var provider in _providers)
         {
+            if (psaMode == AlertTicketPsaMode.Selected && selectedPsas?.Contains(provider.Kind) != true)
+            {
+                continue;
+            }
             try
             {
                 await CreateTicketAsync(context, provider, domain, alert, mode, cancellationToken).ConfigureAwait(false);

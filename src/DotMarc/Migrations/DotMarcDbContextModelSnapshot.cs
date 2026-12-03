@@ -1492,6 +1492,13 @@ namespace DotMarc.Migrations
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("FollowRules");
 
+                    b.Property<string>("TicketPsaMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("All");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DefaultKey")
@@ -1530,6 +1537,20 @@ namespace DotMarc.Migrations
                     b.HasIndex("AlertDestinationId");
 
                     b.ToTable("AlertRuleEscalationDestinations");
+                });
+
+            modelBuilder.Entity("DotMarc.Notifications.AlertRulePsa", b =>
+                {
+                    b.Property<int>("AlertRuleId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Psa")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("AlertRuleId", "Psa");
+
+                    b.ToTable("AlertRulePsas");
                 });
 
             modelBuilder.Entity("DotMarc.Notifications.AlertRuleScopeEntry", b =>
@@ -2842,6 +2863,15 @@ namespace DotMarc.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DotMarc.Notifications.AlertRulePsa", b =>
+                {
+                    b.HasOne("DotMarc.Notifications.AlertRule", null)
+                        .WithMany("TicketPsas")
+                        .HasForeignKey("AlertRuleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DotMarc.Notifications.AlertRuleScopeEntry", b =>
                 {
                     b.HasOne("DotMarc.Notifications.AlertRule", null)
@@ -2983,6 +3013,8 @@ namespace DotMarc.Migrations
                     b.Navigation("EscalationDestinations");
 
                     b.Navigation("Scope");
+
+                    b.Navigation("TicketPsas");
                 });
 #pragma warning restore 612, 618
         }

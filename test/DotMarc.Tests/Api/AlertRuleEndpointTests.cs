@@ -42,7 +42,8 @@ public sealed class AlertRuleEndpointTests : IAsyncLifetime
             name, enabled, "Critical", true, 90, null, new Dictionary<string, string> { [AlertRuleParameterKeys.MissingDays] = "5" },
             [new AlertRuleScopeInput(AlertRuleScopeTarget.Group, group.Id, false)],
             AlertDestinationMode.Selected, [teams.Id], AlertTicketMode.Always,
-            AlertQuietMode.Hold, 1320, 420, false, 30, [slack.Id]));
+            AlertQuietMode.Hold, 1320, 420, false, 30, [slack.Id],
+            AlertTicketPsaMode.Selected, [DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise]));
         return (rule.Id, teams.Id, group.Id);
     }
 
@@ -59,6 +60,8 @@ public sealed class AlertRuleEndpointTests : IAsyncLifetime
         Assert.Equal(("MissedReport", "Aurora weekly", true, "Critical", true, 90, (int?)null), (rule.Kind, rule.Name, rule.Enabled, rule.Severity, rule.StopProcessing, rule.CooldownMinutes, rule.AutoCloseDays));
         Assert.Equal("5", rule.Parameters[AlertRuleParameterKeys.MissingDays]);
         Assert.Equal(("Selected", "Always"), (rule.DestinationMode, rule.TicketMode));
+        Assert.Equal("Selected", rule.TicketPsaMode);
+        Assert.Equal(["ConnectWise", "HaloPsa"], rule.TicketPsas.OrderBy(psa => psa).ToList());
         Assert.Equal([new ApiNamedRef(teamsId, "Aurora weekly Teams")], rule.Destinations);
         Assert.Equal(new ApiQuietHours("Hold", "22:00", "07:00", false), rule.QuietHours);
         Assert.Equal(30, rule.Escalation.AfterMinutes);

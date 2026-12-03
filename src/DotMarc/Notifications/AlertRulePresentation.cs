@@ -135,7 +135,8 @@ public static class AlertRulePresentation
             [.. rule.Scope.Select(entry => new AlertRuleScopeInput(entry.Target, entry.TargetId, entry.Exclude))],
             rule.DestinationMode, [.. rule.Destinations.Select(link => link.AlertDestinationId)], rule.TicketMode,
             rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes, rule.QuietIgnoredForCritical, rule.EscalateAfterMinutes,
-            [.. rule.EscalationDestinations.Select(link => link.AlertDestinationId)]);
+            [.. rule.EscalationDestinations.Select(link => link.AlertDestinationId)],
+            rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)]);
     }
 
     public static bool IsDeadTarget(AlertRuleScopeEntry entry, AlertScopeNames names) => entry.Target switch

@@ -138,6 +138,33 @@ public sealed class PsaTicketServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CreateTicketsAsync_SelectedPsas_OnlyRaisesTicketsInThosePsas()
+    {
+        await using var context = CreateContext();
+        var alert = await SeedAlertAsync(context, Link(PsaKind.HaloPsa, "7"), Link(PsaKind.ConnectWise, "250"));
+        var rule = new AlertRule
+        {
+            Kind = AlertTypes.MissedReport,
+            Name = "Selected ticket PSAs",
+            Severity = "Warning",
+            TicketMode = AlertTicketMode.Always,
+            TicketPsaMode = AlertTicketPsaMode.Selected,
+            TicketPsas = [new AlertRulePsa { Psa = PsaKind.ConnectWise }]
+        };
+        context.AlertRules.Add(rule);
+        await context.SaveChangesAsync();
+        alert.AlertRuleId = rule.Id;
+        await context.SaveChangesAsync();
+        var halo = new FakePsaProvider(PsaKind.HaloPsa);
+        var connectWise = new FakePsaProvider(PsaKind.ConnectWise);
+
+        await CreateService(halo, connectWise).CreateTicketsAsync(context, alert);
+
+        Assert.Empty(halo.Created);
+        Assert.Single(connectWise.Created);
+    }
+
+    [Fact]
     public async Task CreateTicketsAsync_FollowsTheTicketRules_ForEachPsasDecidingGroup()
     {
         await using var context = CreateContext();

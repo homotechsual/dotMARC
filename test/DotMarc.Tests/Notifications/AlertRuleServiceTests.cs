@@ -100,6 +100,25 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Create_StoresSelectedTicketPsas()
+    {
+        var input = Input(parameters: new() { [AlertRuleParameterKeys.MissingDays] = "5" });
+        input = input with
+        {
+            TicketMode = AlertTicketMode.Always,
+            TicketPsaMode = AlertTicketPsaMode.Selected,
+            TicketPsaIds = [DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise]
+        };
+
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using var verify = CreateContext();
+        var rule = await verify.AlertRules.Include(candidate => candidate.TicketPsas).SingleAsync(candidate => candidate.Id == created.Id);
+
+        Assert.Equal(AlertTicketPsaMode.Selected, rule.TicketPsaMode);
+        Assert.Equal([DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise], rule.TicketPsas.Select(link => link.Psa).OrderBy(psa => psa));
+    }
+
+    [Fact]
     public async Task Create_StoresItsScope()
     {
         var created = await CreateRuleAsync(AlertTypes.MissedReport,

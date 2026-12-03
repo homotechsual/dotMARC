@@ -6,6 +6,9 @@ public enum PsaKind { HaloPsa, NinjaOne, ConnectWise, Autotask, SuperOps }
 
 public static class PsaKindNames
 {
+    public static IReadOnlyList<PsaKind> All { get; } =
+        [PsaKind.HaloPsa, PsaKind.NinjaOne, PsaKind.ConnectWise, PsaKind.Autotask, PsaKind.SuperOps];
+
     public static string DisplayName(this PsaKind psa) => psa switch
     {
         PsaKind.HaloPsa => "HaloPSA",
