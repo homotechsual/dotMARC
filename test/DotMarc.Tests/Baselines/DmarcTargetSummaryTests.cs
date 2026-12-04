@@ -89,6 +89,27 @@ public sealed class DmarcTargetSummaryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BaselineTargetIsReportedSeparatelyFromExplicitGroupOverride()
+    {
+        await using (var seed = CreateContext())
+        {
+            seed.Groups.Add(new Group { Name = "Client", DomainBaseline = new DomainBaseline
+                { Name = "Strict", TargetDmarcPolicy = DmarcPolicyLevel.Reject } });
+            await seed.SaveChangesAsync();
+        }
+        await using var db = CreateContext();
+        var group = Assert.Single((await DmarcTargetSummary.LoadAsync(db, Staff())).Groups);
+        Assert.Null(group.Target);
+        Assert.Equal(Reject, group.BaselineTarget);
+        Assert.Equal("p=reject (group baseline)", DmarcTargetText.GroupSummary(group.Target, group.BaselineTarget, null));
+        Assert.Equal("p=none (group override)", DmarcTargetText.GroupSummary(new(DmarcPolicyLevel.None, null), group.BaselineTarget, Reject));
+        var management = await db.Groups.AsNoTracking().Include(g => g.DomainBaseline)
+            .Select(g => new { Group = g, DomainCount = g.Domains.Count, Links = g.PsaCompanyLinks.ToList() }).SingleAsync();
+        Assert.Equal("p=reject (group baseline)", DmarcTargetText.GroupSummary(management.Group.DmarcTarget,
+            management.Group.DomainBaseline?.DmarcTarget, null));
+    }
+
+    [Fact]
     public async Task GroupRows_CountMembers_AndCarryTheirTarget()
     {
         await using (var seed = CreateContext())

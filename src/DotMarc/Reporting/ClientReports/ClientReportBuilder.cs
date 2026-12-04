@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.IpEnrichment;
 using DotMarc.Portal;
 using Microsoft.EntityFrameworkCore;
@@ -20,7 +21,7 @@ public sealed class ClientReportBuilder(IDbContextFactory<DotMarcDbContext> dbFa
 
         var domains = await context.Domains.AsNoTracking()
             .Where(domain => domain.IsMonitored && domain.Groups.Any(candidate => candidate.Id == groupId))
-            .Include(domain => domain.Groups)
+            .WithBaselineExpectations().AsSplitQuery()
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         var domainIds = domains.Select(domain => domain.Id).ToList();
         var domainNames = domains.Select(domain => domain.Name).ToList();

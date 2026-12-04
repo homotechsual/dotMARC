@@ -60,15 +60,32 @@ public sealed record ApiMailExpectations(
     bool SendingProhibited, bool ReceivingProhibited, bool RequireDmarcReporting, bool ExpectRegularReports,
     string? IntentProfile, string IntentProfileSource, bool? ExpectRegularReportsOverride)
 {
+    public ApiBaselineExpectations? BaselineExpectations { get; init; }
+
     public static ApiMailExpectations From(Domain domain)
     {
         var effective = DomainIntentProfileResolver.Resolve(domain);
+        var baseline = DomainBaselineResolver.Resolve(domain);
         var source = effective.Conflict ? "conflict" : domain.IntentProfile is not null ? "domain"
             : effective.Profile is not null ? "group" : "unassigned";
-        return new(domain.SendingProhibited, domain.ReceivingProhibited, domain.RequireDmarcReporting,
-            effective.ExpectRegularReports, effective.Profile?.ToString(), source, domain.ExpectRegularReportsOverride);
+        return new(DomainBaselineResolver.OperationalSending(domain), DomainBaselineResolver.OperationalReceiving(domain),
+            DomainBaselineResolver.OperationalReportingDestination(domain),
+            DomainBaselineResolver.OperationalExpectRegularReports(domain), effective.Profile?.ToString(), source, domain.ExpectRegularReportsOverride)
+        {
+            BaselineExpectations = new(
+                ApiBaselineValue.From(baseline.SendingProhibited), ApiBaselineValue.From(baseline.ReceivingProhibited),
+                ApiBaselineValue.From(baseline.RequireDmarcReporting), ApiBaselineValue.From(baseline.ExpectRegularReports))
+        };
     }
 }
+
+public sealed record ApiBaselineValue(bool? Value, string Source)
+{
+    public static ApiBaselineValue From(BaselineValue value) => new(value.Value, value.Source);
+}
+
+public sealed record ApiBaselineExpectations(ApiBaselineValue SendingProhibited, ApiBaselineValue ReceivingProhibited,
+    ApiBaselineValue RequireDmarcReporting, ApiBaselineValue ExpectRegularReports);
 
 public sealed record ApiCheck(string Status, DateTimeOffset? CheckedUtc, string? Detail);
 

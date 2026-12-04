@@ -1,5 +1,6 @@
 using DotMarc.Baselines;
 using DotMarc.Data;
+using DotMarc.Notifications;
 using Xunit;
 
 namespace DotMarc.Tests.Baselines;
@@ -7,6 +8,36 @@ namespace DotMarc.Tests.Baselines;
 /// <summary>Which DMARC target applies to a domain: its own override, else its groups' strictest, else the system target.</summary>
 public sealed class DmarcTargetResolverTests
 {
+    [Fact]
+    public void BaselineTargetsRespectExplicitOverridesAndGroupStrictestPolicy()
+    {
+        var domain = new Domain
+        {
+            Name = "example.test",
+            DomainBaseline = new DomainBaseline { Name = "Direct", TargetDmarcPolicy = DmarcPolicyLevel.Quarantine },
+            Groups =
+            [
+                new Group { Name = "A", TargetDmarcPolicy = DmarcPolicyLevel.None,
+                    DomainBaseline = new DomainBaseline { Name = "A baseline", TargetDmarcPolicy = DmarcPolicyLevel.Reject } },
+                new Group { Name = "B", DomainBaseline = new DomainBaseline { Name = "B baseline",
+                    TargetDmarcPolicy = DmarcPolicyLevel.Quarantine, TargetDmarcSubdomainPolicy = DmarcPolicyLevel.Reject } }
+            ]
+        };
+        var settings = new DnsRecordSettings { TargetDmarcPolicy = DmarcPolicyLevel.Reject };
+        var direct = DmarcTargetResolver.Resolve(domain, settings)!;
+        Assert.Equal(DmarcTargetSource.DomainBaseline, direct.Source);
+        Assert.Equal(DmarcPolicyLevel.Quarantine, direct.Policy);
+        domain.TargetDmarcPolicy = DmarcPolicyLevel.None;
+        Assert.Equal(DmarcTargetSource.Domain, DmarcTargetResolver.Resolve(domain, settings)!.Source);
+        domain.TargetDmarcPolicy = null;
+        domain.DomainBaseline = null;
+        var groups = DmarcTargetResolver.Resolve(domain, settings)!;
+        Assert.Equal(DmarcTargetSource.Group, groups.Source);
+        Assert.Equal(DmarcPolicyLevel.Quarantine, groups.Policy);
+        Assert.Equal(DmarcPolicyLevel.Reject, groups.SubdomainPolicy);
+        Assert.Equal("B", groups.PolicyGroup);
+    }
+
     private static DmarcTarget Target(DmarcPolicyLevel policy, DmarcPolicyLevel? subdomainPolicy = null) => new(policy, subdomainPolicy);
 
     private static (string GroupName, DmarcTarget Target) Group(string name, DmarcTarget target) => (name, target);

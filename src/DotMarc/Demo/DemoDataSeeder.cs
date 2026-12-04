@@ -53,6 +53,9 @@ public static class DemoDataSeeder
                 "TlsrptReports", "TlsrptReportPolicies", "TlsrptFailureDetails", "AuditEntries", "BrandingImages", "GroupBrandings", "GroupReportSchedules", "ClientReportDeliveries", "UserDashboardPreferences", "SenderDecisions", "AlertRules", "AlertRuleScopeEntries", "AlertDestinations", "AlertRuleDestinations", "AlertRuleEscalationDestinations"
             RESTART IDENTITY CASCADE;
             DELETE FROM "Tags" WHERE "SystemIntentProfile" IS NULL;
+            DELETE FROM "DomainBaselines";
+            INSERT INTO "DomainBaselines" ("Name", "SystemIntentProfile", "ExpectRegularReports")
+            VALUES ('Active', 'Active', TRUE), ('Parked', 'Parked', FALSE), ('Alias', 'Alias', FALSE);
             """,
             cancellationToken);
 

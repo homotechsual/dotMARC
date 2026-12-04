@@ -118,6 +118,39 @@ public sealed class AlertingServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task GroupBaselineNoSendingRaisesAndMaintainsUnexpectedActivityForUnmonitoredDomain()
+    {
+        await SeedSettingsAsync();
+        await using (var setup = CreateContext())
+        {
+            var baseline = new DomainBaseline { Name = "No sending", SendingProhibited = true };
+            setup.Domains.Add(new Domain
+            {
+                Name = "baseline.example", IsMonitored = false, FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
+                LastReportReceivedUtc = DateTimeOffset.UtcNow, Groups = [new Group { Name = "Client", DomainBaseline = baseline }]
+            });
+            await setup.SaveChangesAsync();
+        }
+
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(),
+            CreateNoOpPsaTicketService(), NullLogger<AlertingService>.Instance);
+        await service.FlagUnexpectedActivityForNullRoutedDomainAsync("baseline.example", new ReasonBreakdown(0, 0, 0, 0));
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+            Assert.False((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)).IsResolved);
+
+        await using (var update = CreateContext())
+        {
+            var domain = await update.Domains.SingleAsync();
+            domain.SendingProhibitedOverride = false;
+            await update.SaveChangesAsync();
+        }
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+            Assert.True((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)).IsResolved);
+    }
+
+    [Fact]
     public async Task ChangingGroupProfileResolvesMissingReportWithoutUnmonitoringTheDomain()
     {
         await SeedSettingsAsync();

@@ -1,0 +1,156 @@
+@using DotMarc.Baselines
+@using DotMarc.Data
+@using DotMarc.Notifications
+
+<MudDialog>
+    <TitleContent>Assign baseline</TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2">Preview changes before saving. Baselines set expectations only; they do not enable monitoring or change DNS. A conflict has no inherited value and retains the existing domain behavior until resolved.</MudText>
+        @if (!IsBulkOverride)
+        {
+        <MudSelect T="int?" @bind-Value="_baselineId" Label="Baseline">
+            <MudSelectItem T="int?" Value="@((int?)null)">@((IsDomain || IsBulk) ? "Inherit from groups" : "No baseline")</MudSelectItem>
+            @foreach (var baseline in Baselines)
+            {
+                <MudSelectItem T="int?" Value="@((int?)baseline.Id)">@baseline.Name</MudSelectItem>
+            }
+        </MudSelect>
+        }
+        else
+        {
+            <MudSelect T="DomainBaselineField?" @bind-Value="_field" Label="Expectation" ToStringFunc="FieldLabel">
+                @foreach (var field in Enum.GetValues<DomainBaselineField>())
+                {
+                    <MudSelectItem T="DomainBaselineField?" Value="@((DomainBaselineField?)field)">@FieldLabel(field)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="bool?" @bind-Value="_bulkValue" Label="Override">
+                <MudSelectItem T="bool?" Value="@((bool?)null)">Restore inheritance</MudSelectItem>
+                <MudSelectItem T="bool?" Value="@((bool?)true)">Yes</MudSelectItem>
+                <MudSelectItem T="bool?" Value="@((bool?)false)">No</MudSelectItem>
+            </MudSelect>
+            <MudText Typo="Typo.caption">Only the chosen expectation changes; monitoring and other overrides are preserved.</MudText>
+        }
+        @if (IsDomain)
+        {
+            <MudSelect T="bool?" @bind-Value="_sending" Label="Sending override">
+                <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Prohibited</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Permitted</MudSelectItem>
+            </MudSelect>
+            <MudSelect T="bool?" @bind-Value="_receiving" Label="Receiving override">
+                <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Prohibited</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Permitted</MudSelectItem>
+            </MudSelect>
+            <MudSelect T="bool?" @bind-Value="_destination" Label="DMARC destination override">
+                <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Required</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Not required</MudSelectItem>
+            </MudSelect>
+            <MudSelect T="bool?" @bind-Value="_reports" Label="Regular reports override">
+                <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Expected</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Not expected</MudSelectItem>
+            </MudSelect>
+        }
+        <MudText Typo="Typo.subtitle2" Class="mt-4">Impact preview (@Domains.Count domains)</MudText>
+        <MudSimpleTable Dense="true" Style="overflow-x:auto">
+            <thead><tr><th>Domain</th><th>No sending</th><th>No receiving</th><th>DMARC destination</th><th>Regular reports</th><th>DMARC target</th></tr></thead>
+            <tbody>
+            @foreach (var domain in Domains)
+            {
+                var before = DomainBaselineResolver.Resolve(domain);
+                var after = Preview(domain);
+                <tr><td>@domain.Name</td>
+                    <td>@Describe(before.SendingProhibited) → @Describe(after.SendingProhibited)</td>
+                    <td>@Describe(before.ReceivingProhibited) → @Describe(after.ReceivingProhibited)</td>
+                    <td>@Describe(before.RequireDmarcReporting) → @Describe(after.RequireDmarcReporting)</td>
+                    <td>@Describe(before.ExpectRegularReports) → @Describe(after.ExpectRegularReports)</td>
+                    <td>@DescribeTarget(DmarcTargetResolver.Resolve(domain, Settings)) → @DescribeTarget(PreviewTarget(domain))</td>
+                </tr>
+            }
+            </tbody>
+        </MudSimpleTable>
+    </DialogContent>
+    <DialogActions><MudButton OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton><MudButton Color="Color.Primary" Disabled="@(IsBulkOverride && _field is null)" OnClick="Save">Confirm preview</MudButton></DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public bool IsDomain { get; set; }
+    [Parameter] public bool IsBulk { get; set; }
+    [Parameter] public bool IsBulkOverride { get; set; }
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public int? CurrentBaselineId { get; set; }
+    [Parameter] public IReadOnlyList<DomainBaseline> Baselines { get; set; } = [];
+    [Parameter] public IReadOnlyList<Domain> Domains { get; set; } = [];
+    [Parameter] public DnsRecordSettings Settings { get; set; } = default!;
+    private int? _baselineId;
+    private bool? _sending, _receiving, _destination, _reports;
+    private DomainBaselineField? _field;
+    private bool? _bulkValue;
+
+    private static string FieldLabel(DomainBaselineField? field) => field switch
+    {
+        DomainBaselineField.Sending => "Sending prohibited",
+        DomainBaselineField.Receiving => "Receiving prohibited",
+        DomainBaselineField.ReportingDestination => "Reporting destination required",
+        DomainBaselineField.RegularReports => "Regular reports expected",
+        _ => ""
+    };
+
+    protected override void OnInitialized()
+    {
+        _baselineId = CurrentBaselineId;
+        if (IsDomain && Domains.FirstOrDefault() is { } domain)
+        {
+            _sending = domain.SendingProhibitedOverride;
+            _receiving = domain.ReceivingProhibitedOverride;
+            _destination = domain.RequireDmarcReportingOverride;
+            _reports = domain.ExpectRegularReportsOverride;
+        }
+    }
+
+    private BaselineExpectations Preview(Domain domain)
+    {
+        var selected = IsBulkOverride ? domain.DomainBaseline : Baselines.FirstOrDefault(b => b.Id == _baselineId);
+        var bulk = IsBulkOverride && _field is { } field ? new DomainBaselineBulkOverride(field, _bulkValue).Apply(domain) : null;
+        var overrides = bulk is not null
+            ? new DomainBaselineInput("", bulk.SendingProhibited, bulk.ReceivingProhibited, bulk.RequireDmarcReporting, bulk.ExpectRegularReports, null, null)
+            : IsDomain
+            ? new DomainBaselineInput("", _sending, _receiving, _destination, _reports, null, null)
+            : new DomainBaselineInput("", domain.SendingProhibitedOverride, domain.ReceivingProhibitedOverride,
+                domain.RequireDmarcReportingOverride, domain.ExpectRegularReportsOverride, null, null);
+        var ownProfile = IsBulkOverride ? domain.IntentProfile : IsDomain || IsBulk ? selected?.SystemIntentProfile : domain.IntentProfile;
+        var groupProfiles = domain.Groups.Select(g => !IsDomain && !IsBulk && !IsBulkOverride && g.Id == GroupId ? selected?.SystemIntentProfile : g.IntentProfile)
+            .OfType<DomainIntentProfile>().Distinct().ToList();
+        var ownBaseline = IsBulkOverride ? domain.DomainBaselineId is not null
+            : IsDomain || IsBulk ? selected is not null : domain.DomainBaselineId is not null;
+        var customGroup = domain.Groups.Any(g => !IsDomain && !IsBulk && !IsBulkOverride && g.Id == GroupId
+            ? selected is { SystemIntentProfile: null } : g.DomainBaselineId is not null && g.IntentProfile is null);
+        var profile = ownProfile ?? (!ownBaseline && !customGroup && groupProfiles.Count == 1 ? groupProfiles[0] : null);
+        var fallback = new DomainBaselineInput("", domain.SendingProhibited, domain.ReceivingProhibited,
+            domain.RequireDmarcReporting, overrides.ExpectRegularReports ?? (profile is null || profile == DomainIntentProfile.Active), null, null);
+        var groups = domain.Groups.Select(g => (g.Name, Baseline: !IsDomain && !IsBulk && !IsBulkOverride && g.Id == GroupId ? selected : g.DomainBaseline))
+            .Where(x => x.Baseline is not null).Select(x => (x.Name, x.Baseline!));
+        return DomainBaselinePreview.Resolve(overrides, IsDomain || IsBulk || IsBulkOverride ? selected : domain.DomainBaseline, groups, fallback);
+    }
+
+    private EffectiveDmarcTarget? PreviewTarget(Domain domain)
+    {
+        var selected = IsBulkOverride ? domain.DomainBaseline : Baselines.FirstOrDefault(b => b.Id == _baselineId);
+        var proposed = new Domain
+        {
+            Name = domain.Name,
+            TargetDmarcPolicy = domain.TargetDmarcPolicy,
+            TargetDmarcSubdomainPolicy = domain.TargetDmarcSubdomainPolicy,
+            DomainBaseline = IsDomain || IsBulk || IsBulkOverride ? selected : domain.DomainBaseline,
+            Groups = domain.Groups.Select(g => new Group
+            {
+                Name = g.Name, TargetDmarcPolicy = g.TargetDmarcPolicy, TargetDmarcSubdomainPolicy = g.TargetDmarcSubdomainPolicy,
+                DomainBaseline = !IsDomain && !IsBulk && !IsBulkOverride && g.Id == GroupId ? selected : g.DomainBaseline
+            }).ToList()
+        };
+        return DmarcTargetResolver.Resolve(proposed, Settings);
+    }
+
+    private static string Describe(BaselineValue value) => value.Conflict ? "Conflict" : $"{(value.Value == true ? "Yes" : value.Value == false ? "No" : "Unspecified")} ({value.Source})";
+    private static string DescribeTarget(EffectiveDmarcTarget? target) => target is null ? "None" :
+        $"{DmarcTargetText.Policy(target)} ({(target.Source == DmarcTargetSource.Group ? "groups" : DmarcTargetText.Source(target))})";
+    private void Save() => MudDialog.Close(DialogResult.Ok(new Choice(_baselineId, new(_sending, _receiving, _destination, _reports),
+        IsBulkOverride && _field is { } field ? new(field, _bulkValue) : null)));
+    public sealed record Choice(int? BaselineId, DomainBaselineOverrides Overrides, DomainBaselineBulkOverride? BulkOverride = null);
+}

@@ -529,6 +529,45 @@
         ],
         "type": "object"
       },
+      "ApiBaselineExpectations": {
+        "properties": {
+          "expectRegularReports": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          },
+          "receivingProhibited": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          },
+          "requireDmarcReporting": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          },
+          "sendingProhibited": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          }
+        },
+        "required": [
+          "sendingProhibited",
+          "receivingProhibited",
+          "requireDmarcReporting",
+          "expectRegularReports"
+        ],
+        "type": "object"
+      },
+      "ApiBaselineValue": {
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "value": {
+            "nullable": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "source"
+        ],
+        "type": "object"
+      },
       "ApiCheck": {
         "example": {
           "checkedUtc": "2026-10-01T09:30:00+00:00",
@@ -734,6 +773,7 @@
           "id": 42,
           "lastReportReceivedUtc": "2026-10-01T09:30:00+00:00",
           "mailExpectations": {
+            "baselineExpectations": null,
             "expectRegularReports": true,
             "expectRegularReportsOverride": null,
             "intentProfile": "Active",
@@ -1164,6 +1204,19 @@
       },
       "ApiMailExpectations": {
         "properties": {
+          "baselineExpectations": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/ApiBaselineExpectations"
+              }
+            ]
+          },
           "expectRegularReports": {
             "type": "boolean"
           },
@@ -3177,6 +3230,7 @@
                   "domain.removed",
                   "domain.monitoring_changed",
                   "baseline.intent_profile_saved",
+                  "baseline.definition_saved",
                   "domain.halo_client_changed",
                   "domain.psa_company_changed",
                   "domain.mta_sts_changed",

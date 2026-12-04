@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DotMarc.Baselines;
 
-public sealed record GroupTargetRow(int Id, string Name, DmarcTarget? Target, int DomainCount);
+public sealed record GroupTargetRow(int Id, string Name, DmarcTarget? Target, int DomainCount, DmarcTarget? BaselineTarget = null);
 
 public sealed record DomainOverrideRow(int Id, string Name, DmarcTarget Target);
 
@@ -31,7 +31,9 @@ public sealed record DmarcTargetSummary(
             .AsNoTracking()
             .Where(group => !isLimited || scopedGroupIds.Contains(group.Id))
             .OrderBy(group => group.Name)
-            .Select(group => new { group.Id, group.Name, group.TargetDmarcPolicy, group.TargetDmarcSubdomainPolicy, DomainCount = group.Domains.Count })
+            .Select(group => new { group.Id, group.Name, group.TargetDmarcPolicy, group.TargetDmarcSubdomainPolicy,
+                BaselinePolicy = group.DomainBaseline!.TargetDmarcPolicy, BaselineSubdomain = group.DomainBaseline!.TargetDmarcSubdomainPolicy,
+                DomainCount = group.Domains.Count })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
         var groups = groupRows
@@ -39,12 +41,13 @@ public sealed record DmarcTargetSummary(
                 row.Id,
                 row.Name,
                 row.TargetDmarcPolicy is { } policy ? new DmarcTarget(policy, row.TargetDmarcSubdomainPolicy) : null,
-                row.DomainCount))
+                row.DomainCount,
+                row.BaselinePolicy is { } baselinePolicy ? new DmarcTarget(baselinePolicy, row.BaselineSubdomain) : null))
             .ToList();
 
         var visibleDomains = await context.Domains
             .AsNoTracking()
-            .Include(domain => domain.Groups)
+            .WithBaselineExpectations()
             .Where(domain => !isLimited || domain.Groups.Any(group => scopedGroupIds.Contains(group.Id)))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);

@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Dns;
 using DotMarc.DnsPush;
 using DotMarc.Graph;
@@ -375,6 +376,7 @@ public sealed class PollingService : BackgroundService
             var staleDomains = await context.Domains
                 .Where(d => d.DmarcCheckedUtc == null || d.DmarcCheckedUtc < cutoff
                     || d.AlertStates.Any(state => (state.Item == DnsHealthItems.Dmarc || state.Item == DnsHealthItems.DmarcPolicy || state.Item == DnsHealthItems.DmarcTarget) && state.RecheckDueUtc <= nowUtc && d.DmarcCheckedUtc < state.RecheckDueUtc))
+                .WithBaselineExpectations().AsSplitQuery()
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -467,7 +469,7 @@ public sealed class PollingService : BackgroundService
     /// batch, a manual recheck saves immediately for just the one domain).</summary>
     internal static async Task RunSingleDmarcCheckAsync(Domain domain, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        var result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, domain.RequireDmarcReporting).ConfigureAwait(false);
+        var result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, DomainBaselineResolver.OperationalReportingDestination(domain)).ConfigureAwait(false);
         domain.DmarcCheckStatus = result.Status;
         domain.DmarcCheckedUtc = DateTimeOffset.UtcNow;
         domain.DmarcCheckDetail = result.Detail;
@@ -495,7 +497,7 @@ public sealed class PollingService : BackgroundService
     {
         var addresses = domain.DmarcRecords.SelectMany(DotMarc.Dns.DmarcRua.Parse)
             .Where(entry => entry.HasMailtoScheme && entry.Address.Contains('@')).Select(entry => entry.Address)
-            .Concat(domain.RequireDmarcReporting ? [mailboxAddress] : Array.Empty<string>())
+            .Concat(DomainBaselineResolver.OperationalReportingDestination(domain) ? [mailboxAddress] : Array.Empty<string>())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (addresses.Count == 0)
         {
@@ -551,7 +553,7 @@ public sealed class PollingService : BackgroundService
         }
 
         var expectedRecords = domain.DkimRecords.Select(record => new DkimExpectedRecord(record.Selector, record.RecordType, record.Value)).ToList();
-        var result = await dkimChecker.CheckAsync(domain.Name, domain.DkimSelectors, cancellationToken, expectedRecords, domain.SendingProhibited).ConfigureAwait(false);
+        var result = await dkimChecker.CheckAsync(domain.Name, domain.DkimSelectors, cancellationToken, expectedRecords, DomainBaselineResolver.OperationalSending(domain)).ConfigureAwait(false);
         domain.DkimCheckStatus = result.Status;
         domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
         domain.DkimCheckDetail = result.Detail;
@@ -818,6 +820,7 @@ public sealed class PollingService : BackgroundService
             var staleDomains = await context.Domains
                 .Where(d => d.DmarcAuthorizationCheckedUtc == null || d.DmarcAuthorizationCheckedUtc < cutoff
                     || d.AlertStates.Any(state => state.Item == DnsHealthItems.DmarcAuthorization && state.RecheckDueUtc <= nowUtc && d.DmarcAuthorizationCheckedUtc < state.RecheckDueUtc))
+                .WithBaselineExpectations().AsSplitQuery()
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -1001,6 +1004,7 @@ public sealed class PollingService : BackgroundService
                 .Include(d => d.DkimRecords)
                 .Where(d => d.DkimCheckedUtc == null || d.DkimCheckedUtc < cutoff
                     || d.AlertStates.Any(state => state.Item == DnsHealthItems.Dkim && state.RecheckDueUtc <= nowUtc && d.DkimCheckedUtc < state.RecheckDueUtc))
+                .WithBaselineExpectations().AsSplitQuery()
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -1501,7 +1505,7 @@ public sealed class PollingService : BackgroundService
                 {
                     await _alertingService.ResolveDomainAlertAsync(domain.Name, cancellationToken).ConfigureAwait(false);
 
-                    if (domain.SendingProhibited)
+                    if (DomainBaselineResolver.OperationalSending(domain))
                     {
                         await _alertingService.FlagUnexpectedActivityForNullRoutedDomainAsync(domain.Name, reasonBreakdown, cancellationToken).ConfigureAwait(false);
                     }
@@ -1537,7 +1541,8 @@ public sealed class PollingService : BackgroundService
 
     private async Task<(Domain Domain, ReasonBreakdown ReasonBreakdown)> StoreReportAsync(DotMarcDbContext context, ParsedReport parsed, string rawXml, CancellationToken cancellationToken)
     {
-        var domain = await context.Domains.SingleOrDefaultAsync(d => d.Name == parsed.Domain, cancellationToken).ConfigureAwait(false);
+        var domain = await context.Domains.WithBaselineExpectations().AsSplitQuery()
+            .SingleOrDefaultAsync(d => d.Name == parsed.Domain, cancellationToken).ConfigureAwait(false);
         if (domain is null)
         {
             var nextSortOrder = (await context.Domains.MaxAsync(d => (int?)d.SortOrder, cancellationToken).ConfigureAwait(false) ?? -1) + 1;

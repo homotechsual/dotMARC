@@ -1,4 +1,5 @@
 using DotMarc.Components.Dialogs;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Dns;
 using DotMarc.DnsPush;
@@ -184,7 +185,7 @@ public partial class DomainWorkspace : IAsyncDisposable
             var tags = await db.Tags.AsNoTracking().OrderBy(tag => tag.Name).ToListAsync();
             var cutoff = DomainStatistics.GetWindowCutoffUtc(snapshotUtc);
             var domains = await db.Domains.AsNoTracking().Where(domain => scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id)))
-                .Include(domain => domain.Groups).Include(domain => domain.Tags).Include(domain => domain.PsaCompanyLinks)
+                .WithBaselineExpectations().Include(domain => domain.Tags).Include(domain => domain.PsaCompanyLinks)
                 .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.OverrideReasons)
                 .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.AuthDetails)
                 .AsSplitQuery().OrderBy(domain => domain.SortOrder).ThenBy(domain => domain.Name).ToListAsync();

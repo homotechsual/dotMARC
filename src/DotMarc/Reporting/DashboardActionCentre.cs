@@ -97,7 +97,7 @@ public sealed record DashboardActionCentre(
     }
 
     public static string DomainUrl(Domain domain, string tab = "overview") => $"/domains/{Uri.EscapeDataString(domain.Name)}/{tab}";
-    private static bool RequiresReportingDestination(Domain domain) => domain.RequireDmarcReporting;
+    private static bool RequiresReportingDestination(Domain domain) => DomainBaselineResolver.OperationalReportingDestination(domain);
     private static long Volume(IEnumerable<Report> reports, DispositionResult disposition) =>
         reports.SelectMany(report => report.Records).Where(record => record.Disposition == disposition).Sum(record => (long)record.MessageCount);
     private static double? CalculatePassRate(IEnumerable<Report> reports)
@@ -112,6 +112,10 @@ public sealed record DashboardActionCentre(
         var problems = new List<DashboardProblem>();
         void Add(string description, bool checking = false, string tab = "overview") =>
             problems.Add(new(description, checking ? "Check configuration" : "Review configuration", tab, checking));
+        var expectations = DomainBaselineResolver.Resolve(domain);
+        if (expectations.SendingProhibited.Conflict || expectations.ReceivingProhibited.Conflict
+            || expectations.RequireDmarcReporting.Conflict || expectations.ExpectRegularReports.Conflict)
+            Add("Domain baseline expectations conflict; existing settings remain in use until resolved");
         if (domain.DmarcCheckStatus == DmarcCheckStatus.NotChecked)
             Add("DMARC has not been checked", true);
         else if (domain.DmarcCheckStatus == DmarcCheckStatus.MissingOwnRecord)
@@ -143,15 +147,15 @@ public sealed record DashboardActionCentre(
             Add("SPF has not been checked", true);
         else if (domain.SpfCheckStatus is not (SpfCheckStatus.Ok or SpfCheckStatus.NullSpf))
             Add($"SPF: {SpfStatusPresentation.GetLabel(domain.SpfCheckStatus)}");
-        else if (domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok)
+        else if (DomainBaselineResolver.OperationalSending(domain) && domain.SpfCheckStatus == SpfCheckStatus.Ok)
             Add("No-sending intent conflicts with SPF authorizations");
-        if (domain.ReceivingProhibited && domain.MxCheckStatus != MxCheckStatus.NullMx)
+        if (DomainBaselineResolver.OperationalReceiving(domain) && domain.MxCheckStatus != MxCheckStatus.NullMx)
             Add(domain.MxCheckStatus == MxCheckStatus.NotChecked ? "No-receiving MX needs verification" : "No-receiving intent requires sole null MX", domain.MxCheckStatus == MxCheckStatus.NotChecked);
         else if (domain.MxCheckStatus == MxCheckStatus.Misconfigured)
             Add("MX record is misconfigured");
         if (domain.DkimSelectors.Count > 0)
         {
-            if (domain.SendingProhibited)
+            if (DomainBaselineResolver.OperationalSending(domain))
             {
                 if (domain.DkimCheckStatus is DkimCheckStatus.NotConfigured or DkimCheckStatus.Missing or DkimCheckStatus.Ok)
                     Add("DKIM no-sender state needs verification", true);
@@ -163,7 +167,7 @@ public sealed record DashboardActionCentre(
             else if (domain.DkimCheckStatus != DkimCheckStatus.Ok)
                 Add($"DKIM: {DkimStatusPresentation.GetLabel(domain.DkimCheckStatus)}");
         }
-        if (!domain.ReceivingProhibited)
+        if (!DomainBaselineResolver.OperationalReceiving(domain))
         {
             if (domain.MtaStsEnabled)
             {

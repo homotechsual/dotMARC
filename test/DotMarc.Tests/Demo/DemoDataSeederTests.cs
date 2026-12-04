@@ -38,6 +38,29 @@ public sealed class DemoDataSeederTests : IAsyncLifetime
     private static DemoDataset SampleDataset() => DemoDataGenerator.Generate(new Random(1), new DateTimeOffset(2026, 8, 28, 6, 0, 0, TimeSpan.Zero));
 
     [Fact]
+    public async Task ResetAsync_RestoresStartingBaselinesAndRemovesVisitorDefinitions()
+    {
+        await using (var setup = CreateContext())
+        {
+            var parked = await setup.DomainBaselines.SingleAsync(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
+            parked.Name = "Visitor edit";
+            parked.SendingProhibited = true;
+            setup.DomainBaselines.Add(new DomainBaseline { Name = "Visitor baseline", ReceivingProhibited = true });
+            await setup.SaveChangesAsync();
+        }
+
+        await using (var reset = CreateContext())
+            await DemoDataSeeder.ResetAsync(reset, SampleDataset(), CancellationToken.None);
+
+        await using var verify = CreateContext();
+        var baselines = await verify.DomainBaselines.AsNoTracking().OrderBy(baseline => baseline.Name).ToListAsync();
+        Assert.Equal(new[] { "Active", "Alias", "Parked" }, baselines.Select(baseline => baseline.Name));
+        var restored = baselines.Single(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
+        Assert.Null(restored.SendingProhibited);
+        Assert.False(restored.ExpectRegularReports);
+    }
+
+    [Fact]
     public async Task ResetAsync_WritesAllDomainsGroupsAndReports()
     {
         using var context = CreateContext();

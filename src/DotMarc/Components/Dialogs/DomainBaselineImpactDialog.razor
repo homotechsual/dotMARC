@@ -1,0 +1,32 @@
+@using DotMarc.Baselines
+
+<MudDialog>
+    <TitleContent>Review baseline impact</TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2">The baseline affects @Impacts.Count currently assigned domains. Conflict means the existing domain behavior is retained until resolved. Monitoring and DNS are not changed.</MudText>
+        <MudSimpleTable Dense="true" Style="overflow-x:auto">
+            <thead><tr><th>Domain</th><th>No sending</th><th>No receiving</th><th>DMARC destination</th><th>Regular reports</th><th>DMARC target</th></tr></thead>
+            <tbody>
+            @foreach (var impact in Impacts)
+            {
+                <tr><td>@impact.DomainName</td>
+                    <td>@Describe(impact.Before.SendingProhibited) → @Describe(impact.After.SendingProhibited)</td>
+                    <td>@Describe(impact.Before.ReceivingProhibited) → @Describe(impact.After.ReceivingProhibited)</td>
+                    <td>@Describe(impact.Before.RequireDmarcReporting) → @Describe(impact.After.RequireDmarcReporting)</td>
+                    <td>@Describe(impact.Before.ExpectRegularReports) → @Describe(impact.After.ExpectRegularReports)</td>
+                    <td>@Target(impact.TargetBefore) → @Target(impact.TargetAfter)</td>
+                </tr>
+            }
+            </tbody>
+        </MudSimpleTable>
+    </DialogContent>
+    <DialogActions><MudButton OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton><MudButton Color="Color.Primary" OnClick="Save">Save baseline</MudButton></DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public IReadOnlyList<DomainBaselineImpact> Impacts { get; set; } = [];
+    private static string Describe(BaselineValue value) => value.Conflict ? "Conflict" : $"{(value.Value == true ? "Yes" : value.Value == false ? "No" : "Unspecified")} ({value.Source})";
+    private static string Target(EffectiveDmarcTarget? value) => value is null ? "None" : DmarcTargetText.Policy(value);
+    private void Save() => MudDialog.Close(DialogResult.Ok(true));
+}

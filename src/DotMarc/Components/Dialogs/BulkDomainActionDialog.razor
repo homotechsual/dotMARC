@@ -3,6 +3,7 @@
 @using DotMarc.Data
 @using DotMarc.Portal
 @using DotMarc.Components.Shared
+@using DotMarc.Notifications
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
@@ -61,6 +62,14 @@
                     @if (_targetChosen)
                     {
                         <MudText Class="my-2">@(_target is null ? "Inherit group or system target (clear domain overrides)" : $"Policy: {_target.Policy}; subdomains: {_target.SubdomainPolicy?.ToString() ?? "Follows p"}")</MudText>
+                    }
+                }
+                @if (BulkDomainActionService.NeedsBaselinePreview(_action))
+                {
+                    <MudButton OnClick="ChooseBaselineAsync" Variant="Variant.Outlined">Choose @(_action == BulkDomainAction.SetBaseline ? "baseline" : "expectation") and preview impact</MudButton>
+                    @if (_baselineChosen)
+                    {
+                        <MudText Class="my-2">@(_action == BulkDomainAction.SetBaseline ? _baselineName ?? "Inherit from groups" : $"{_baselineOverride?.Field}: {(_baselineOverride?.Value is null ? "inherit" : _baselineOverride.Value == true ? "yes" : "no")}")</MudText>
                     }
                 }
                 @if (_action == BulkDomainAction.CheckDns)
@@ -128,6 +137,11 @@
     private DmarcTarget? _target;
     private DomainMailPreset? _mailPreset;
     private bool _targetChosen;
+    private bool _baselineChosen;
+    private int? _baselineId;
+    private string? _baselineName;
+    private DomainBaselineBulkOverride? _baselineOverride;
+    private Dictionary<int, string> _baselinePreviews = [];
     private List<SelectOption<int>> _groups = [], _tags = [];
     private Dictionary<int, string> _names = [];
     private readonly List<BulkDomainAction> _allowed = [];
@@ -136,6 +150,7 @@
     private bool CanRun => _loaded && _error is null && DomainIds.Count > 0 && _action is not null && _allowed.Contains(_action.Value)
         && (!NeedsAssignments || _assignmentIds.Count > 0) && (_action != BulkDomainAction.Remove || _confirmation == "REMOVE")
         && (_action != BulkDomainAction.SetTarget || _targetChosen)
+        && (!BulkDomainActionService.NeedsBaselinePreview(_action) || _baselineChosen)
         && (_action != BulkDomainAction.ApplyMailPreset || _mailPreset is not null);
 
     protected override async Task OnInitializedAsync()
@@ -171,7 +186,7 @@
     }
 
     private string NameOf(int id) => _names.GetValueOrDefault(id) ?? "Unavailable domain";
-    private void ChangeAction(BulkDomainAction? value) { _action = value; _assignmentIds = []; _confirmation = ""; }
+    private void ChangeAction(BulkDomainAction? value) { _action = value; _assignmentIds = []; _confirmation = ""; _baselineChosen = false; _baselinePreviews.Clear(); }
     private async Task ChooseTargetAsync()
     {
         var dialog = await Dialogs.ShowAsync<DmarcTargetDialog>("Choose bulk DMARC target",
@@ -187,18 +202,52 @@
             _targetChosen = true;
         }
     }
+        private async Task ChooseBaselineAsync()
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            var scope = PortalData.ScopedGroupIds(user);
+            if (!(await Authorization.AuthorizeAsync(user, BulkDomainActionService.RequiredPermission(_action!.Value).ToString())).Succeeded || ClientPortalGate.IsPortalUser(user)) return;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var domains = await db.Domains.AsNoTracking().WithBaselineExpectations()
+                .Where(d => DomainIds.Contains(d.Id) && (scope.Count == 0 || d.Groups.Any(g => scope.Contains(g.Id))))
+                .AsSplitQuery().OrderBy(d => d.Name).ToListAsync();
+            var baselines = await db.DomainBaselines.AsNoTracking().OrderBy(b => b.Name).ToListAsync();
+            var settings = await DnsRecordSettingsService.GetAsync(db);
+            var parameters = new DialogParameters<DomainBaselineAssignmentDialog>
+            {
+                { d => d.IsBulk, _action == BulkDomainAction.SetBaseline }, { d => d.IsBulkOverride, _action == BulkDomainAction.SetBaselineOverride },
+                { d => d.CurrentBaselineId, _baselineId },
+                { d => d.Domains, domains }, { d => d.Baselines, baselines }, { d => d.Settings, settings }
+            };
+            var dialog = await Dialogs.ShowAsync<DomainBaselineAssignmentDialog>("Preview bulk assignment", parameters,
+                new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+            if (await dialog.Result is { Canceled: false, Data: DomainBaselineAssignmentDialog.Choice choice })
+            {
+                _baselineId = choice.BaselineId;
+                _baselineName = baselines.FirstOrDefault(b => b.Id == _baselineId)?.Name;
+                _baselineOverride = choice.BulkOverride;
+                var selected = baselines.FirstOrDefault(b => b.Id == choice.BaselineId);
+                _baselinePreviews = domains.ToDictionary(d => d.Id, d => DomainBaselineReview.Assignment(d,
+                    choice.BulkOverride is null ? selected : d.DomainBaseline,
+                    choice.BulkOverride?.Apply(d) ?? new(d.SendingProhibitedOverride, d.ReceivingProhibitedOverride,
+                        d.RequireDmarcReportingOverride, d.ExpectRegularReportsOverride), settings));
+                _baselineChosen = true;
+            }
+        }
     private async Task RunAsync()
     {
         if (!CanRun || _running || _started) return;
         _running = _started = true;
-        var request = new BulkDomainActionRequest(_action!.Value, _assignmentIds.ToArray(), _target, _mailPreset);
+        var request = new BulkDomainActionRequest(_action!.Value, _assignmentIds.ToArray(), _target, _mailPreset, BaselineId: _baselineId,
+            BaselineOverride: _baselineOverride);
         try
         {
             foreach (var id in DomainIds.Distinct().ToArray())
             {
                 _stop.Token.ThrowIfCancellationRequested();
                 var user = (await Authentication.GetAuthenticationStateAsync()).User;
-                _results.Add(await Actions.ExecuteAsync(id, request, user, await Actor.GetAsync(), _stop.Token));
+                _results.Add(await Actions.ExecuteAsync(id, request with { BaselinePreview = _baselinePreviews.GetValueOrDefault(id) },
+                    user, await Actor.GetAsync(), _stop.Token));
                 if (!_disposed) StateHasChanged();
             }
         }
@@ -230,6 +279,8 @@
         BulkDomainAction.RecheckProviders => "Recheck DNS providers",
         BulkDomainAction.CheckDns => "Run DNS/health checks",
         BulkDomainAction.SetTarget => "Set DMARC target",
+        BulkDomainAction.SetBaseline => "Assign domain baseline",
+        BulkDomainAction.SetBaselineOverride => "Change one expectation override",
         BulkDomainAction.ApplyMailPreset => "Apply mail expectations preset",
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };

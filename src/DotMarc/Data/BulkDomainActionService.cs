@@ -12,11 +12,12 @@ using Microsoft.Extensions.Options;
 
 namespace DotMarc.Data;
 
-public enum BulkDomainAction { Remove, AddGroups, RemoveGroups, AddTags, RemoveTags, RecheckProviders, CheckDns, SetTarget, ApplyMailPreset, SetMailExpectations }
+public enum BulkDomainAction { Remove, AddGroups, RemoveGroups, AddTags, RemoveTags, RecheckProviders, CheckDns, SetTarget, ApplyMailPreset, SetMailExpectations, SetBaseline, SetBaselineOverride }
 public enum DomainActionOutcome { Succeeded, Skipped, Failed }
 public sealed record DomainActionResult(int DomainId, DomainActionOutcome Outcome, string Message);
 public sealed record BulkDomainActionRequest(BulkDomainAction Action, IReadOnlyCollection<int> AssignmentIds, DmarcTarget? Target = null,
-    DomainMailPreset? MailPreset = null, DomainMailExpectations? MailExpectations = null);
+    DomainMailPreset? MailPreset = null, DomainMailExpectations? MailExpectations = null, int? BaselineId = null,
+    DomainBaselineBulkOverride? BaselineOverride = null, string? BaselinePreview = null);
 
 public sealed class BulkDomainActionService(
     IDbContextFactory<DotMarcDbContext> factory,
@@ -26,10 +27,13 @@ public sealed class BulkDomainActionService(
     IOptions<GraphOptions> graph,
     ILogger<BulkDomainActionService> logger)
 {
+    public static bool NeedsBaselinePreview(BulkDomainAction? action) =>
+        action is BulkDomainAction.SetBaseline or BulkDomainAction.SetBaselineOverride;
+
     public static Permission RequiredPermission(BulkDomainAction action) => action switch
     {
         BulkDomainAction.Remove => Permission.DomainsDelete,
-        BulkDomainAction.SetTarget => Permission.BaselinesManage,
+        BulkDomainAction.SetTarget or BulkDomainAction.SetBaseline => Permission.BaselinesManage,
         _ => Permission.DomainsEdit
     };
 
@@ -47,7 +51,7 @@ public sealed class BulkDomainActionService(
         {
             await using var db = await factory.CreateDbContextAsync(cancellationToken);
             var scope = PortalData.ScopedGroupIds(user);
-            var domain = await db.Domains.Include(domain => domain.Groups).Include(domain => domain.Tags).Include(domain => domain.DkimRecords).AsSplitQuery()
+            var domain = await db.Domains.WithBaselineExpectations().Include(domain => domain.Tags).Include(domain => domain.DkimRecords).AsSplitQuery()
                 .SingleOrDefaultAsync(domain => domain.Id == domainId &&
                     (scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id))), cancellationToken);
             if (domain is null)
@@ -56,6 +60,19 @@ public sealed class BulkDomainActionService(
             var assignments = request.AssignmentIds.Distinct().ToArray();
             switch (request.Action)
             {
+                case BulkDomainAction.SetBaseline:
+                    await using (var baselineDb = await factory.CreateDbContextAsync(cancellationToken))
+                    await DomainBaselineAssignmentService.SetDomainAsync(baselineDb, user, authorization, actor, domainId, request.BaselineId,
+                        new(domain.SendingProhibitedOverride, domain.ReceivingProhibitedOverride,
+                            domain.RequireDmarcReportingOverride, domain.ExpectRegularReportsOverride), cancellationToken, request.BaselinePreview);
+                    return new(domainId, DomainActionOutcome.Succeeded, "Baseline saved. Existing domain overrides were preserved; DNS was not changed.");
+                case BulkDomainAction.SetBaselineOverride:
+                    if (request.BaselineOverride is not { } overrideChoice || !Enum.IsDefined(overrideChoice.Field))
+                        return new(domainId, DomainActionOutcome.Skipped, "Choose an expectation to change.");
+                    await using (var baselineDb = await factory.CreateDbContextAsync(cancellationToken))
+                    await DomainBaselineAssignmentService.SetDomainAsync(baselineDb, user, authorization, actor, domainId,
+                        domain.DomainBaselineId, overrideChoice.Apply(domain), cancellationToken, request.BaselinePreview, overridesOnly: true);
+                    return new(domainId, DomainActionOutcome.Succeeded, "Expectation override saved. Monitoring and DNS were not changed.");
                 case BulkDomainAction.ApplyMailPreset:
                     if (request.MailPreset is not { } preset || !Enum.IsDefined(preset))
                         return new(domainId, DomainActionOutcome.Skipped, "Choose a valid mail preset.");
@@ -67,15 +84,33 @@ public sealed class BulkDomainActionService(
                     };
                     DomainMailPresets.Apply(proposed, preset);
                     await DomainManagementService.SetMailExpectationsAsync(db, actor, domainId, proposed.SendingProhibited,
-                        proposed.ReceivingProhibited, proposed.RequireDmarcReporting, proposed.IsMonitored, cancellationToken);
+                        proposed.ReceivingProhibited, proposed.RequireDmarcReporting, proposed.IsMonitored, cancellationToken,
+                        updateSendingOverride: preset is DomainMailPreset.NoEmail or DomainMailPreset.NoSending,
+                        updateReceivingOverride: preset is DomainMailPreset.NoEmail or DomainMailPreset.NoReceiving,
+                        updateReportingOverride: false);
                     return new(domainId, DomainActionOutcome.Succeeded, "Preset saved. Run health checks to verify DNS; nothing was published.");
                 case BulkDomainAction.SetMailExpectations:
+                {
                     if (request.MailExpectations is not { } expectations)
                         return new(domainId, DomainActionOutcome.Skipped, "Mail expectations are required.");
-                    await DomainManagementService.SetMailExpectationsAsync(db, actor, domainId, expectations.SendingProhibited,
+                    await using var expectationsDb = await factory.CreateDbContextAsync(cancellationToken);
+                    await using var transaction = await DomainBaselineReview.LockAsync(expectationsDb, cancellationToken);
+                    var reviewed = await expectationsDb.Domains.AsNoTracking().WithBaselineExpectations().AsSplitQuery()
+                        .SingleOrDefaultAsync(d => d.Id == domainId, cancellationToken);
+                    if (reviewed is null) throw new StaleBaselinePreviewException();
+                    if (!BaselineAccess.MayChangeDomain(user, reviewed.Groups.Select(g => g.Id).ToArray()))
+                        throw new UnauthorizedAccessException();
+                    var reviewedSettings = await expectationsDb.DnsRecordSettings.AsNoTracking().SingleAsync(cancellationToken);
+                    DomainBaselineReview.Check(request.BaselinePreview,
+                        DomainBaselineReview.MailExpectations(reviewed, expectations, reviewedSettings));
+                    await DomainManagementService.SetMailExpectationsAsync(expectationsDb, actor, domainId, expectations.SendingProhibited,
                         expectations.ReceivingProhibited, expectations.RequireDmarcReporting, expectations.ExpectRegularReports, cancellationToken,
-                        expectations.UpdateExpectRegularReportsOverride, expectations.ExpectRegularReportsOverride);
+                        expectations.UpdateExpectRegularReportsOverride, expectations.ExpectRegularReportsOverride,
+                        expectations.UpdateSendingOverride, expectations.UpdateReceivingOverride, expectations.UpdateReportingOverride,
+                        expectations.UseNullableOverrides, expectations.SendingOverride, expectations.ReceivingOverride, expectations.ReportingOverride);
+                    await transaction.CommitAsync(cancellationToken);
                     return new(domainId, DomainActionOutcome.Succeeded, "Mail expectations saved. DNS was not changed.");
+                }
                 case BulkDomainAction.Remove:
                     await DomainManagementService.RemoveDomainAsync(db, actor, domainId, cancellationToken);
                     break;
@@ -132,6 +167,14 @@ public sealed class BulkDomainActionService(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new(domainId, DomainActionOutcome.Skipped, "You no longer have permission for this action.");
+        }
+        catch (StaleBaselinePreviewException ex)
+        {
+            return new(domainId, DomainActionOutcome.Skipped, ex.Message);
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or Npgsql.NpgsqlException
             or DbUpdateException or HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)

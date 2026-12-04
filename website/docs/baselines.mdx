@@ -1,11 +1,11 @@
 ---
 sidebar_position: 8.5
-description: Set the DMARC policy your domains should reach, system-wide, per group or per domain, and the sender baseline that every domain starts from.
+description: Define reusable domain expectations, resolve exceptions, and set estate-wide sender decisions.
 ---
 
 # Baselines
 
-**Baselines** (`/baselines`) hold the standards your domains are measured against. It opens **Domain** by default, for the DMARC policy every domain should reach, with **Sender** second for sending-service decisions across your estate. People who can access only Sender land on that tab instead. The old Sender baseline page at `/senders/baseline` still redirects to Sender, so existing bookmarks keep working.
+**Baselines** (`/baselines`) hold the standards your domains are measured against. **Domain** contains reusable mail expectations and DMARC targets; **Sender** contains decisions about sending services across your estate. People who can access only Sender land on that tab instead. The old Sender baseline page at `/senders/baseline` still redirects to Sender, so existing bookmarks keep working.
 
 ## Sender
 
@@ -23,21 +23,44 @@ Decisions change dotMARC's labels and alerts, not DNS or receiver enforcement. T
 
 ## Domain
 
-The Domain tab sets a **target DMARC policy**: the policy a domain should publish. dotMARC then shows which domains fall short, raises an alert for them, and can raise their records for you with the [DNS provider push](./dns-provider-push.mdx#dmarc-policy-and-your-target). Nothing changes until a target is set: with no target at any level there are no new alerts, no below-target counts, and pushes behave exactly as before.
+### Reusable domain baselines
 
-### Intent profiles
+A domain baseline is a named set of expectations that can be shared by groups and domains. It can say whether sending or receiving is prohibited, a DMARC reporting destination is required, regular reports are expected, and which DMARC policy the domain should reach. Each setting can be **Unspecified**: that baseline then leaves the setting to another applicable source.
 
-Use **Edit intent profile** in a group's Baselines section or its Domain baseline row to assign **Active**, **Parked** or **Alias**. On a domain's Overview, **Domain intent** shows the assignment, effective profile, source and any conflict. Active expects regular DMARC reports by default; Parked and Alias do not. A domain can override its profile's report expectation. Monitoring must also be enabled for missing-report alerts: a profile does not turn monitoring on or off.
+Active, Parked and Alias are editable starting baselines. On upgrade, Active expects regular reports and Parked and Alias do not; none automatically prohibits sending or receiving or sets a DMARC target. Edit a baseline to express your own policy. For example, you can configure Parked to prohibit both sending and receiving, then assign it to a group of parked domains. An alias can legitimately send or receive, so its name alone is not evidence that either is prohibited.
 
-A domain assignment wins over every group assignment. Otherwise, assigned groups must agree. If they disagree, dotMARC shows a conflict and retains the domain's existing report expectation until an individual assignment resolves it. An unassigned domain also retains its existing setting, so an upgrade does not automatically classify domains or change missing-report alerts.
+1. On **Baselines → Domain**, create or edit a reusable domain baseline. Review the affected domains and their before-and-after expectations before saving.
+2. Assign it in a group's **Baselines** section, on a domain's Overview, or to selected domains using the bulk action. A group assignment also applies to domains subsequently added to that group.
+3. Check **Mail expectations** and the domain baseline on Overview for each effective setting, its source, and any conflict. A domain can override a setting or restore inheritance without changing the shared baseline.
 
-Intent profiles do not establish that sending or receiving is prohibited; those are separate explicit mail expectations. They do not change DNS or publish records. Existing DMARC targets continue to resolve independently.
+Changing a definition affects domains that inherit from it. Existing domain overrides continue to win. A bulk baseline assignment preserves individual overrides.
 
-System-owned Active, Parked and Alias intent tags follow the effective profile automatically and can be used in filters and alert-rule scopes. They cannot be edited or assigned manually. A user tag with the same name remains separate; tags never determine intent.
+### How mail expectations are inherited
 
-The Mail expectations presets do not assign intent profiles; the No sending preset disables monitoring. Profile changes require `BaselinesManage` and the same group scope as DMARC targets, and are audited.
+Each sending, receiving, reporting-destination and regular-report expectation is resolved separately:
 
-The intent-profile migration cannot be downgraded without losing assignments. To roll back, restore the older application and a database backup from before the upgrade.
+<img src="/img/domain-baseline-inheritance.svg" alt="For each mail expectation, an explicit domain override wins, followed by its domain baseline. Otherwise, group baseline values must agree; disagreement is shown as a conflict and the existing domain setting remains in use. With no specified group value, the existing setting is used." />
+
+[Open the inheritance diagram full size](/img/domain-baseline-inheritance.svg).
+
+1. An explicit **domain override** wins.
+2. Otherwise, use the value in the domain's assigned baseline, if specified.
+3. Otherwise, compare values specified by its groups' baselines. If they agree, use that value; if they disagree, show a conflict and keep the existing domain setting in use until an administrator resolves it.
+4. If no baseline specifies the value, retain the existing domain setting.
+
+For example, one group can specify “no sending” while another leaves sending unspecified: the domain inherits “no sending.” If the second group instead specifies that sending is permitted, the domain has a sending conflict. The administrator can align the groups or set a domain override. The conflict is not proof that sending is permitted or prohibited.
+
+Regular-report expectations are separate from **monitoring**. Monitoring must be enabled for missing-report alerts; assigning or editing a baseline does not change it. “No sending” expresses intent used for checks and alerts, not a way to block mail or publish DNS. In particular, a null SPF record alone does not establish no-sending intent: a different Return-Path and aligned DKIM can support legitimate sending.
+
+The original Active, Parked and Alias system tags follow those baseline assignments and can be used in filters and alert-rule scopes; they cannot be edited or assigned manually. They identify the original presets even if a preset is renamed. User tags, including same-named tags, remain separate; tags do not determine expectations. Custom baselines do not create system tags.
+
+Baseline assignments and overrides require `BaselinesManage` and the same group scope as DMARC targets; editing shared definitions requires unrestricted baseline access. Domain mail-expectation overrides are also available to users with `DomainsEdit`. Changes are audited. The older Mail expectations presets do not assign baselines; the No sending preset also disables monitoring.
+
+The baseline migrations cannot be downgraded without losing assignments. To roll back, restore the older application and a database backup from before the upgrade.
+
+### DMARC policy targets
+
+The **target DMARC policy** is the policy a domain should publish. dotMARC shows which domains fall short, raises an alert for them, and can raise their records with the [DNS provider push](./dns-provider-push.mdx#dmarc-policy-and-your-target). Saving a baseline or target does not publish DNS. With no target at any level there are no new below-target alerts or counts.
 
 The page follows **Set the defaults → Add exceptions only where needed → Review and resolve gaps**:
 
@@ -75,7 +98,7 @@ A target can be set at three levels, and each is optional.
 | Group | Every domain in the group. | The Domain tab, or **Domain baseline** on the Groups page. |
 | Domain | One domain. | The target card on the domain's page. The Domain tab lists these overrides and links to them. |
 
-For each domain dotMARC uses the first of these that applies: the domain's own target, then the strictest target among its groups, then the system target. If none is set, the domain has no target and is never reported as below it.
+For each domain dotMARC uses the first of these that applies: its explicit target, its assigned baseline's target, the strictest target among its groups, then the system target. For each group, an explicit group target takes precedence over that group's baseline target. If none is set, the domain has no target and is never reported as below it.
 
 :::warning Strictest group wins
 A domain can be in more than one group. When it is, and it has no target of its own, it uses the **strictest** of its groups' targets, compared separately for `p` and `sp`.

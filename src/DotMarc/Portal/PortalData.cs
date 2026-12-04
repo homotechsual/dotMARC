@@ -2,6 +2,7 @@ using DotMarc.Dns;
 using System.Globalization;
 using System.Security.Claims;
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.IpEnrichment;
 using DotMarc.Notifications;
 using DotMarc.Reporting;
@@ -82,7 +83,7 @@ public sealed class PortalData(IDbContextFactory<DotMarcDbContext> dbFactory, Ti
         var cutoff = DomainStatistics.GetWindowCutoffUtc(timeProvider.GetUtcNow());
         return context.Domains.AsNoTracking()
             .Where(domain => domain.IsMonitored && domain.Groups.Any(group => groupIds.Contains(group.Id)))
-            .Include(domain => domain.Groups)
+            .WithBaselineExpectations()
             .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.OverrideReasons)
             .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.AuthDetails)
             .AsSplitQuery();

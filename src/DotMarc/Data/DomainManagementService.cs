@@ -17,45 +17,39 @@ public static class DomainManagementService
     public static async Task SetMailExpectationsAsync(DotMarcDbContext context, AuditActor actor, int domainId,
         bool sendingProhibited, bool receivingProhibited, bool requireDmarcReporting, bool expectRegularReports,
         CancellationToken cancellationToken = default,
-        bool updateExpectRegularReportsOverride = false, bool? expectRegularReportsOverride = null)
+        bool updateExpectRegularReportsOverride = false, bool? expectRegularReportsOverride = null,
+        bool updateSendingOverride = true, bool updateReceivingOverride = true, bool updateReportingOverride = true,
+        bool useNullableOverrides = false, bool? sendingOverride = null, bool? receivingOverride = null, bool? reportingOverride = null)
     {
-        var domain = await context.Domains.SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var domain = await context.Domains.Include(d => d.DomainBaseline).Include(d => d.Groups).ThenInclude(g => g.DomainBaseline)
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var before = DotMarc.Baselines.DomainBaselineResolver.Resolve(domain);
+        var newSending = useNullableOverrides ? sendingOverride : sendingProhibited;
+        var newReceiving = useNullableOverrides ? receivingOverride : receivingProhibited;
+        var newReporting = useNullableOverrides ? reportingOverride : requireDmarcReporting;
         var changes = new AuditChanges()
-            .Field("No sending", domain.SendingProhibited, sendingProhibited)
-            .Field("No receiving", domain.ReceivingProhibited, receivingProhibited)
-            .Field("Require DMARC reporting destination", domain.RequireDmarcReporting, requireDmarcReporting)
             .Field("Monitoring enabled", domain.IsMonitored, expectRegularReports);
+        if (updateSendingOverride)
+            changes.Field("No sending override", domain.SendingProhibitedOverride, newSending);
+        if (updateReceivingOverride)
+            changes.Field("No receiving override", domain.ReceivingProhibitedOverride, newReceiving);
+        if (updateReportingOverride)
+            changes.Field("Reporting destination override", domain.RequireDmarcReportingOverride, newReporting);
         if (updateExpectRegularReportsOverride)
         {
             changes.Field("Regular reports override", domain.ExpectRegularReportsOverride?.ToString() ?? "inherit",
                 expectRegularReportsOverride?.ToString() ?? "inherit");
         }
         if (!changes.Any) return;
-        var sendingChanged = domain.SendingProhibited != sendingProhibited;
-        var reportingChanged = domain.RequireDmarcReporting != requireDmarcReporting;
-        domain.SendingProhibited = sendingProhibited;
-        domain.ReceivingProhibited = receivingProhibited;
-        domain.RequireDmarcReporting = requireDmarcReporting;
+        if (updateSendingOverride) { if (newSending is { } value) domain.SendingProhibited = value; domain.SendingProhibitedOverride = newSending; }
+        if (updateReceivingOverride) { if (newReceiving is { } value) domain.ReceivingProhibited = value; domain.ReceivingProhibitedOverride = newReceiving; }
+        if (updateReportingOverride) { if (newReporting is { } value) domain.RequireDmarcReporting = value; domain.RequireDmarcReportingOverride = newReporting; }
         domain.IsMonitored = expectRegularReports;
         if (updateExpectRegularReportsOverride)
         {
             domain.ExpectRegularReportsOverride = expectRegularReportsOverride;
         }
-        if (sendingChanged)
-        {
-            domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
-            domain.DkimCheckDetail = null;
-            domain.DkimCheckedUtc = null;
-        }
-        if (reportingChanged)
-        {
-            domain.DmarcCheckStatus = DmarcCheckStatus.NotChecked;
-            domain.DmarcCheckDetail = null;
-            domain.DmarcCheckedUtc = null;
-            domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotChecked;
-            domain.DmarcAuthorizationCheckDetail = null;
-            domain.DmarcAuthorizationCheckedUtc = null;
-        }
+        DotMarc.Baselines.DomainBaselineAssignmentService.Invalidate(domain, before, DotMarc.Baselines.DomainBaselineResolver.Resolve(domain));
         AuditLog.Record(context, actor, AuditActions.DomainMailExpectationsChanged, AuditTarget.For(domain),
             $"Changed mail expectations for {domain.Name}. DNS was not changed.", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

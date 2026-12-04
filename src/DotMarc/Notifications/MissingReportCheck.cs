@@ -8,7 +8,7 @@ public static class MissingReportCheck
     public static bool IsOverdue(Domain domain, int days, DateTimeOffset now)
     {
         if (days is < 1 or > 90) throw new ArgumentOutOfRangeException(nameof(days));
-        if (!DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports) return false;
+        if (!DomainBaselineResolver.OperationalExpectRegularReports(domain)) return false;
         return (domain.LastReportReceivedUtc ?? domain.FirstSeenUtc) < now.AddDays(-days);
     }
 

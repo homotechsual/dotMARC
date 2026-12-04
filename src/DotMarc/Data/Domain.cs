@@ -10,6 +10,11 @@ public sealed class Domain
     public bool IsMonitored { get; set; }
     public DotMarc.Baselines.DomainIntentProfile? IntentProfile { get; set; }
     public bool? ExpectRegularReportsOverride { get; set; }
+    public int? DomainBaselineId { get; set; }
+    public DotMarc.Baselines.DomainBaseline? DomainBaseline { get; set; }
+    public bool? SendingProhibitedOverride { get; set; }
+    public bool? ReceivingProhibitedOverride { get; set; }
+    public bool? RequireDmarcReportingOverride { get; set; }
     public bool SendingProhibited { get; set; }
     public bool ReceivingProhibited { get; set; }
     public bool RequireDmarcReporting { get; set; } = true;

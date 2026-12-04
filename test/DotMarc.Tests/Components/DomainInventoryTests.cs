@@ -284,6 +284,9 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         foreach (bool? reportOverride in new bool?[] { true, false, null })
         {
             request = request with { MailExpectations = request.MailExpectations! with { ExpectRegularReportsOverride = reportOverride } };
+            var reviewed = await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Id == domain.Id);
+            var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+            request = request with { BaselinePreview = DomainBaselineReview.MailExpectations(reviewed, request.MailExpectations!, settings) };
             Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
             await db.Entry(domain).ReloadAsync();
             Assert.Equal(reportOverride, domain.ExpectRegularReportsOverride);
@@ -294,8 +297,14 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         }
 
         request = request with { MailExpectations = request.MailExpectations! with { ExpectRegularReportsOverride = true, ExpectRegularReports = false } };
+        request = request with { BaselinePreview = DomainBaselineReview.MailExpectations(
+            await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Id == domain.Id),
+            request.MailExpectations!, await db.DnsRecordSettings.AsNoTracking().SingleAsync()) };
         Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
         request = request with { MailExpectations = new(false, false, domain.RequireDmarcReporting, true) };
+        request = request with { BaselinePreview = DomainBaselineReview.MailExpectations(
+            await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Id == domain.Id),
+            request.MailExpectations!, await db.DnsRecordSettings.AsNoTracking().SingleAsync()) };
         Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
         await db.Entry(domain).ReloadAsync();
         Assert.True(domain.ExpectRegularReportsOverride);
@@ -659,11 +668,14 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         var group = await db.Groups.SingleAsync(group => group.Name == "Aurora Retail");
         group.TargetDmarcPolicy = null;
         await db.SaveChangesAsync();
-        Assert.Contains("DMARC policy target: Inherited (Reject)", await client.GetStringAsync("/groups"));
+        Assert.Contains("DMARC policy target: p=reject (system default)", await client.GetStringAsync("/groups"));
+        group.DomainBaseline = new DomainBaseline { Name = "Group target baseline", TargetDmarcPolicy = DmarcPolicyLevel.None };
+        await db.SaveChangesAsync();
+        Assert.Contains("DMARC policy target: p=none (group baseline)", await client.GetStringAsync("/groups"));
         group.TargetDmarcPolicy = DmarcPolicyLevel.Quarantine;
         group.TargetDmarcSubdomainPolicy = DmarcPolicyLevel.Reject;
         await db.SaveChangesAsync();
-        Assert.Contains("DMARC policy target: Quarantine; subdomains: Reject", await client.GetStringAsync("/groups"));
+        Assert.Contains("DMARC policy target: p=quarantine; sp=reject (group override)", await client.GetStringAsync("/groups"));
     }
 
     [Fact]

@@ -12,6 +12,7 @@ public sealed record DmarcTarget(DmarcPolicyLevel Policy, DmarcPolicyLevel? Subd
 public enum DmarcTargetSource
 {
     Domain,
+    DomainBaseline,
     Group,
     System
 }

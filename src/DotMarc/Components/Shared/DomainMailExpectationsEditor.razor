@@ -2,7 +2,9 @@
 @using DotMarc.Baselines
 @using DotMarc.Components.Dialogs
 @using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
 @inject AuthenticationStateProvider Authentication
+@inject IDbContextFactory<DotMarcDbContext> DbFactory
 @inject BulkDomainActionService Actions
 @inject AuditActorAccessor Actor
 @inject ISnackbar Snackbar
@@ -10,12 +12,12 @@
 
 <MudPaper Outlined="true" Class="pa-3 my-3">
     <MudText Typo="Typo.subtitle1">Mail expectations</MudText>
-    <MudText Typo="Typo.body2">Sending: @(Domain.SendingProhibited ? "prohibited" : "not prohibited"). Receiving: @(Domain.ReceivingProhibited ? "prohibited" : "not prohibited"). Monitoring: @(Domain.IsMonitored ? "enabled" : "disabled"). Regular reports: @(DomainIntentProfileResolver.Resolve(Domain).ExpectRegularReports ? "expected" : "not expected"). Reporting destination: @(Domain.RequireDmarcReporting ? "required" : "optional").</MudText>
-    @if (Domain.SendingProhibited && Domain.SpfCheckStatus is not (SpfCheckStatus.NullSpf or SpfCheckStatus.NotChecked))
+    <MudText Typo="Typo.body2">No sending: @Describe(_effective?.SendingProhibited, Domain.SendingProhibited); no receiving: @Describe(_effective?.ReceivingProhibited, Domain.ReceivingProhibited); monitoring: @(Domain.IsMonitored ? "enabled" : "disabled"); regular reports: @Describe(_effective?.ExpectRegularReports, LegacyReports); reporting destination required: @Describe(_effective?.RequireDmarcReporting, Domain.RequireDmarcReporting).</MudText>
+    @if ((_effective?.SendingProhibited.Value ?? Domain.SendingProhibited) && Domain.SpfCheckStatus is not (SpfCheckStatus.NullSpf or SpfCheckStatus.NotChecked))
     {
         <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">No-sending intent requires null SPF at this name. Review the SPF builder separately; this does not disable external senders or revoke DKIM keys.</MudAlert>
     }
-    @if (Domain.ReceivingProhibited && Domain.MxCheckStatus != MxCheckStatus.NullMx)
+    @if ((_effective?.ReceivingProhibited.Value ?? Domain.ReceivingProhibited) && Domain.MxCheckStatus != MxCheckStatus.NullMx)
     {
         <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">No-receiving intent requires sole null MX (0 .). A missing MX can fall back to A/AAAA delivery. Review Edit MX before publishing; replies, bounces and some outbound delivery may be affected.</MudAlert>
     }
@@ -26,20 +28,26 @@
     @if (CanEdit && _editing)
     {
         <MudText Typo="Typo.body2">Intent is independent of DNS. Null SPF applies only at that name; a different Return-Path and aligned DKIM can still support sending.</MudText>
-        <MudText Typo="Typo.body2">These mail-expectation presets do not assign an intent profile. Set a report override below to change the regular-report expectation independently of the profile; monitoring must also be enabled.</MudText>
+        <MudText Typo="Typo.body2">Choose an override or restore inheritance for each expectation. Monitoring remains separate.</MudText>
         <div class="d-flex flex-wrap my-2" style="gap:8px">
             @foreach (var preset in Enum.GetValues<DomainMailPreset>())
             {
                 <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="_saving" OnClick="@(() => ApplyPreset(preset))">@DomainMailPresets.Label(preset)</MudButton>
             }
         </div>
-        <MudCheckBox T="bool" @bind-Value="_noSending" Label="This domain must not send mail" Disabled="_saving" />
-        <MudCheckBox T="bool" @bind-Value="_noReceiving" Label="This domain must not receive mail (requires null MX)" Disabled="_saving" />
-        <MudCheckBox T="bool" @bind-Value="_requireReporting" Label="Require a DMARC reporting destination to dotMARC" Disabled="_saving" />
+        <MudSelect T="bool?" @bind-Value="_sendingOverride" Label="Sending override" Disabled="_saving">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Sending prohibited</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Sending permitted</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="bool?" @bind-Value="_receivingOverride" Label="Receiving override" Disabled="_saving">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Receiving prohibited</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Receiving permitted</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="bool?" @bind-Value="_reportingOverride" Label="DMARC reporting destination override" Disabled="_saving">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Required</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)false)">Not required</MudSelectItem>
+        </MudSelect>
         <MudCheckBox T="bool" @bind-Value="_monitoringEnabled" Label="Enable domain monitoring" Disabled="_saving" />
         <MudSelect T="bool?" @bind-Value="_reportOverride" Label="Regular DMARC report expectation" Variant="Variant.Outlined" Class="my-2" Disabled="_saving"
                    HelperText="This changes only the report expectation, not the assigned profile. Monitoring must be enabled for reports to be expected.">
-            <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit profile default</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit baseline</MudSelectItem>
             <MudSelectItem T="bool?" Value="@((bool?)true)">Expect regular reports</MudSelectItem>
             <MudSelectItem T="bool?" Value="@((bool?)false)">Do not expect regular reports</MudSelectItem>
         </MudSelect>
@@ -54,10 +62,24 @@
     [Parameter] public EventCallback Saved { get; set; }
     private bool _noSending, _noReceiving, _requireReporting, _monitoringEnabled, _saving, _editing;
     private bool? _reportOverride, _originalReportOverride;
+    private bool? _sendingOverride, _receivingOverride, _reportingOverride;
+    private bool? _originalSendingOverride, _originalReceivingOverride, _originalReportingOverride;
     private int _loadedId;
+    private BaselineExpectations? _effective;
+    private Domain? _storedDomain;
+    private bool LegacyReports => (_storedDomain ?? Domain).ExpectRegularReportsOverride ??
+        (DomainIntentProfileResolver.Resolve(_storedDomain ?? Domain).Profile is not { } profile || profile == DomainIntentProfile.Active);
+    private static string Describe(BaselineValue? value, bool fallback) => value is null ? (fallback ? "yes" : "no")
+        : value.Conflict ? $"conflict (existing: {(fallback ? "yes" : "no")})"
+        : $"{(value.Value == true ? "yes" : "no")} ({value.Source})";
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var stored = await db.Domains.AsNoTracking().Include(d => d.DomainBaseline).Include(d => d.Groups).ThenInclude(g => g.DomainBaseline)
+            .AsSplitQuery().SingleOrDefaultAsync(d => d.Id == Domain.Id);
+        _storedDomain = stored;
+        _effective = stored is null ? null : DomainBaselineResolver.Resolve(stored);
         if (_loadedId == Domain.Id) return;
         _loadedId = Domain.Id;
         _editing = false;
@@ -72,11 +94,14 @@
 
     private void LoadDraft()
     {
-        _noSending = Domain.SendingProhibited;
-        _noReceiving = Domain.ReceivingProhibited;
-        _requireReporting = Domain.RequireDmarcReporting;
+        _noSending = _effective?.SendingProhibited.Value ?? Domain.SendingProhibited;
+        _noReceiving = _effective?.ReceivingProhibited.Value ?? Domain.ReceivingProhibited;
+        _requireReporting = _effective?.RequireDmarcReporting.Value ?? Domain.RequireDmarcReporting;
+        _sendingOverride = _originalSendingOverride = (_storedDomain ?? Domain).SendingProhibitedOverride;
+        _receivingOverride = _originalReceivingOverride = (_storedDomain ?? Domain).ReceivingProhibitedOverride;
+        _reportingOverride = _originalReportingOverride = (_storedDomain ?? Domain).RequireDmarcReportingOverride;
         _monitoringEnabled = Domain.IsMonitored;
-        _reportOverride = _originalReportOverride = Domain.ExpectRegularReportsOverride;
+        _reportOverride = _originalReportOverride = (_storedDomain ?? Domain).ExpectRegularReportsOverride;
     }
 
     private void ApplyPreset(DomainMailPreset preset)
@@ -87,13 +112,28 @@
         _noSending = draft.SendingProhibited;
         _noReceiving = draft.ReceivingProhibited;
         _monitoringEnabled = draft.IsMonitored;
+        if (preset is DomainMailPreset.NoEmail or DomainMailPreset.NoSending) _sendingOverride = true;
+        if (preset is DomainMailPreset.NoEmail or DomainMailPreset.NoReceiving) _receivingOverride = true;
     }
 
     private async Task SaveAsync()
     {
         if (_saving || !CanEdit) return;
+        if (_storedDomain is null) { Snackbar.Add(StaleBaselinePreviewException.MessageText, Severity.Warning); return; }
+        var expectations = new DomainMailExpectations(_noSending, _noReceiving, _requireReporting, _monitoringEnabled,
+            UpdateExpectRegularReportsOverride: _reportOverride != _originalReportOverride,
+            ExpectRegularReportsOverride: _reportOverride,
+            UpdateSendingOverride: _sendingOverride != _originalSendingOverride,
+            UpdateReceivingOverride: _receivingOverride != _originalReceivingOverride,
+            UpdateReportingOverride: _reportingOverride != _originalReportingOverride,
+            UseNullableOverrides: true, SendingOverride: _sendingOverride,
+            ReceivingOverride: _receivingOverride, ReportingOverride: _reportingOverride);
+        await using var previewDb = await DbFactory.CreateDbContextAsync();
+        var settings = await previewDb.DnsRecordSettings.AsNoTracking().SingleAsync();
+        var preview = DomainBaselineReview.MailExpectations(_storedDomain, expectations, settings);
+        var proposed = PreviewExpectations();
         var confirmed = await Dialogs.ShowMessageBoxAsync("Save mail expectations?",
-            $"For {Domain.Name}: no sending = {_noSending}, no receiving = {_noReceiving}, reporting destination required = {_requireReporting}, monitoring enabled = {_monitoringEnabled}, regular reports override = {(_reportOverride is null ? "inherit profile default" : _reportOverride.Value ? "expected" : "not expected")}. Intent profile will not be changed. Existing DNS and traffic may conflict. DNS will not be changed.",
+            $"For {Domain.Name}: no sending {Describe(_effective?.SendingProhibited, Domain.SendingProhibited)} → {Describe(proposed.SendingProhibited, Domain.SendingProhibited)}; no receiving {Describe(_effective?.ReceivingProhibited, Domain.ReceivingProhibited)} → {Describe(proposed.ReceivingProhibited, Domain.ReceivingProhibited)}; reporting destination required {Describe(_effective?.RequireDmarcReporting, Domain.RequireDmarcReporting)} → {Describe(proposed.RequireDmarcReporting, Domain.RequireDmarcReporting)}; regular reports {Describe(_effective?.ExpectRegularReports, LegacyReports)} → {Describe(proposed.ExpectRegularReports, LegacyReports)}; monitoring enabled = {_monitoringEnabled}. Conflict retains existing behavior until resolved. DNS will not be changed.",
             yesText: "Save expectations", cancelText: "Cancel");
         if (confirmed != true) return;
         _saving = true;
@@ -101,9 +141,7 @@
         {
             var user = (await Authentication.GetAuthenticationStateAsync()).User;
             var result = await Actions.ExecuteAsync(Domain.Id, new(BulkDomainAction.SetMailExpectations, [],
-                MailExpectations: new(_noSending, _noReceiving, _requireReporting, _monitoringEnabled,
-                    UpdateExpectRegularReportsOverride: _reportOverride != _originalReportOverride,
-                    ExpectRegularReportsOverride: _reportOverride)), user, await Actor.GetAsync());
+                MailExpectations: expectations, BaselinePreview: preview), user, await Actor.GetAsync());
             Snackbar.Add(result.Message, result.Outcome == DomainActionOutcome.Succeeded ? Severity.Success : Severity.Error);
             if (result.Outcome == DomainActionOutcome.Succeeded)
             {
@@ -112,5 +150,15 @@
             }
         }
         finally { _saving = false; }
+    }
+    private BaselineExpectations PreviewExpectations()
+    {
+        var domain = _storedDomain ?? Domain;
+        var profile = DomainIntentProfileResolver.Resolve(domain).Profile;
+        var overrides = new DomainBaselineInput("", _sendingOverride, _receivingOverride, _reportingOverride, _reportOverride, null, null);
+        var fallback = new DomainBaselineInput("", domain.SendingProhibited, domain.ReceivingProhibited, domain.RequireDmarcReporting,
+            profile is null || profile == DomainIntentProfile.Active, null, null);
+        return DomainBaselinePreview.Resolve(overrides, domain.DomainBaseline,
+            domain.Groups.Where(g => g.DomainBaseline is not null).Select(g => (g.Name, g.DomainBaseline!)), fallback);
     }
 }

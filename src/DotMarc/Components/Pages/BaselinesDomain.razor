@@ -25,6 +25,7 @@
             <DocsLink Href="https://dotmarc.app/docs/baselines" Text="How baselines work" Class="ml-2" />
         </MudText>
 
+        <DomainBaselineDefinitions />
         <MudPaper Outlined="true" Class="pa-4 mb-4 baseline-step">
         <MudText Typo="Typo.overline" Class="mud-text-secondary">1 · Set the defaults</MudText>
         <MudText Typo="Typo.h6" Class="mb-1">System-wide defaults</MudText>
@@ -48,7 +49,7 @@
         <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">Leave a group inheriting the default unless it needs a different target. An override can be stricter or weaker; a domain's own target takes precedence.</MudText>
         <details class="mb-3">
             <summary>How targets are inherited</summary>
-            <MudText Typo="Typo.body2" Class="mt-2">Domain override → strictest target among its groups → system-wide default. Multiple group targets are compared separately for p and sp. With no target at any level, a domain is not assessed against a target.</MudText>
+            <MudText Typo="Typo.body2" Class="mt-2">Domain target → domain baseline target → strictest target among its groups → system-wide default. Each group uses its own target before its baseline target. Multiple group targets are compared separately for p and sp. With no target at any level, a domain is not assessed against a target.</MudText>
         </details>
         <MudText Typo="Typo.subtitle1" Class="mb-1">Group overrides</MudText>
         @if (_summary.Groups.Count == 0)
@@ -82,12 +83,13 @@
                         .Where(group => (string.IsNullOrWhiteSpace(_groupSearch) || group.Name.Contains(_groupSearch, StringComparison.OrdinalIgnoreCase))
                             && (_groupOverrideFilter is null || (group.Target is not null) == _groupOverrideFilter)))
                     {
+                        var baselineTarget = group.BaselineTarget;
                         <tr>
                             <td>@group.Name</td>
                             <td>@group.DomainCount</td>
                             <td>
-                                <MudText Typo="Typo.body2">@(group.Target is null ? "Inherits system default" : DmarcTargetText.Stored(group.Target))</MudText>
-                                <MudText Typo="Typo.caption" Class="mud-text-secondary">@(group.Target is null ? _summary.System is null ? "No system-wide target" : DmarcTargetText.Stored(_summary.System) : "Group override") · domain and other group targets may take precedence</MudText>
+                                <MudText Typo="Typo.body2">@(group.Target is not null ? DmarcTargetText.Stored(group.Target) : baselineTarget is not null ? DmarcTargetText.Stored(baselineTarget) : "Inherits system default")</MudText>
+                                <MudText Typo="Typo.caption" Class="mud-text-secondary">@(group.Target is not null ? "Group override" : baselineTarget is not null ? "Group baseline" : _summary.System is null ? "No system-wide target" : DmarcTargetText.Stored(_summary.System)) · domain and other group targets may take precedence</MudText>
                                 <DomainIntentProfileAssignment GroupId="group.Id" GroupProfile="@_groupProfiles.GetValueOrDefault(group.Id)" Name="@group.Name" Saved="ReloadAsync" />
                             </td>
                             <td>
@@ -109,7 +111,7 @@
         <MudButton Href="/domains" Size="Size.Small" Variant="Variant.Outlined" Class="mb-3">Choose a domain in Domains</MudButton>
         @if (_summary.Overrides.Count == 0)
         {
-            <MudText Typo="Typo.body2" Class="mud-text-secondary">No individual overrides. Domains inherit their group target or the system default where one is set.</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">No individual targets. Domains use a baseline target, group target or system default where one is set.</MudText>
         }
         else
         {
@@ -172,8 +174,8 @@
         await using var db = await DbFactory.CreateDbContextAsync();
         _summary = await DmarcTargetSummary.LoadAsync(db, _user);
         var groupIds = _summary.Groups.Select(group => group.Id).ToList();
-        _groupProfiles = await db.Groups.AsNoTracking().Where(group => groupIds.Contains(group.Id))
-            .ToDictionaryAsync(group => group.Id, group => group.IntentProfile);
+        var groups = await db.Groups.AsNoTracking().Include(group => group.DomainBaseline).Where(group => groupIds.Contains(group.Id)).ToListAsync();
+        _groupProfiles = groups.ToDictionary(group => group.Id, group => group.IntentProfile);
     }
 
     private async Task<DmarcTargetDialog.DmarcTargetDialogResult?> AskAsync(string heading, DmarcTarget? current, string unsetLabel, string scopeDescription)

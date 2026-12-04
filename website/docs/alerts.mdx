@@ -133,9 +133,9 @@ A check that hasn't run yet, or doesn't apply (no DKIM selectors, MTA-STS turned
 
 On a domain's Overview, **Mail expectations** stores sending, receiving, required DMARC reporting destination and regular-report expectations separately. DNS records and tags never establish intent. `v=spf1 -all` denies SPF senders at that DNS name, not all mail using the domain in its visible From header: a separate Return-Path and aligned DKIM can legitimately pass DMARC.
 
-An [intent profile](./baselines.mdx#intent-profiles) supplies the regular-report default without changing the domain's monitoring setting. Active expects reports; Parked and Alias do not, unless the domain overrides that default.
+A [domain baseline](./baselines.mdx#reusable-domain-baselines) can supply sending, receiving and reporting expectations without changing the domain's monitoring setting. The starting Active baseline expects regular reports; Parked and Alias do not. Administrators can edit these baselines and add domain overrides.
 
-The **No email**, **No sending** and **No receiving** presets are partial bundles, not permanent domain classifications. No sending prohibits outbound mail and turns regular-report expectations off; No receiving prohibits inbound mail and leaves sending unchanged; No email applies both. Reporting destinations remain required unless explicitly changed. Review the controls and save. Presets can also be applied through bulk actions after selecting domains, including a filtered group. They do not change DNS, tags or group membership. DNS publication still requires its own review and provider authorization.
+The **No email**, **No sending** and **No receiving** presets are partial bundles, not permanent domain classifications. No sending prohibits outbound mail and disables monitoring; No receiving prohibits inbound mail and leaves sending unchanged; No email applies both. Reporting destinations remain required unless explicitly changed. Review the controls and save. Presets can also be applied through bulk actions after selecting domains, including a filtered group. They do not change DNS, tags or group membership. DNS publication still requires its own review and provider authorization.
 
 For a domain that neither sends nor receives mail, the expected posture is:
 

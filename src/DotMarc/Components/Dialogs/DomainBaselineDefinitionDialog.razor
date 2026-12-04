@@ -1,0 +1,80 @@
+@using DotMarc.Baselines
+@using DotMarc.Data
+
+<MudDialog>
+    <TitleContent>Baseline definition</TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Class="mb-3">Editing an assigned baseline changes inherited expectations after review. It does not change monitoring or DNS. Alias does not imply sending is prohibited.</MudAlert>
+        <MudTextField T="string" @bind-Value="_name" Label="Name" Required="true" MaxLength="128" />
+        <MudSelect T="bool?" @bind-Value="_sending" Label="Sending">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Unspecified</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)false)">Sending permitted</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)true)">Sending prohibited</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="bool?" @bind-Value="_receiving" Label="Receiving">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Unspecified</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)false)">Receiving permitted</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)true)">Receiving prohibited</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="bool?" @bind-Value="_destination" Label="DMARC reporting destination">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Unspecified</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)true)">Required</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)false)">Not required</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="bool?" @bind-Value="_reports" Label="Regular reports">
+            <MudSelectItem T="bool?" Value="@((bool?)null)">Unspecified</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)true)">Expected</MudSelectItem>
+            <MudSelectItem T="bool?" Value="@((bool?)false)">Not expected</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="DmarcPolicyLevel?" @bind-Value="_policy" Label="DMARC policy target">
+            <MudSelectItem T="DmarcPolicyLevel?" Value="@((DmarcPolicyLevel?)null)">Unspecified</MudSelectItem>
+            @foreach (var policy in Enum.GetValues<DmarcPolicyLevel>())
+            {
+                <MudSelectItem T="DmarcPolicyLevel?" Value="@((DmarcPolicyLevel?)policy)">@policy</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="DmarcPolicyLevel?" @bind-Value="_subdomain" Label="Subdomain policy target">
+            <MudSelectItem T="DmarcPolicyLevel?" Value="@((DmarcPolicyLevel?)null)">Follow policy</MudSelectItem>
+            @foreach (var policy in Enum.GetValues<DmarcPolicyLevel>())
+            {
+                <MudSelectItem T="DmarcPolicyLevel?" Value="@((DmarcPolicyLevel?)policy)">@policy</MudSelectItem>
+            }
+        </MudSelect>
+        @if (_error is not null) { <MudText Color="Color.Error">@_error</MudText> }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" OnClick="Save">Preview changes</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public DomainBaseline? Current { get; set; }
+    private string _name = "";
+    private bool? _sending, _receiving, _destination, _reports;
+    private DmarcPolicyLevel? _policy, _subdomain;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        if (Current is not { } current) return;
+        _name = current.Name;
+        _sending = current.SendingProhibited;
+        _receiving = current.ReceivingProhibited;
+        _destination = current.RequireDmarcReporting;
+        _reports = current.ExpectRegularReports;
+        _policy = current.TargetDmarcPolicy;
+        _subdomain = current.TargetDmarcSubdomainPolicy;
+    }
+
+    private void Save()
+    {
+        if (string.IsNullOrWhiteSpace(_name) || (_policy is null && _subdomain is not null))
+        {
+            _error = "Enter a name and choose a policy before setting a subdomain target.";
+            return;
+        }
+        MudDialog.Close(DialogResult.Ok(new DomainBaselineInput(_name, _sending, _receiving, _destination, _reports, _policy, _subdomain)));
+    }
+}

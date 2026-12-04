@@ -167,6 +167,53 @@ namespace DotMarc.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DotMarc.Baselines.DomainBaseline", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool?>("ExpectRegularReports")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<bool?>("ReceivingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("RequireDmarcReporting")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("SendingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("SystemIntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("TargetDmarcPolicy")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TargetDmarcSubdomainPolicy")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.HasIndex("SystemIntentProfile")
+                        .IsUnique()
+                        .HasFilter("\"SystemIntentProfile\" IS NOT NULL");
+
+                    b.ToTable("DomainBaselines");
+                });
+
             modelBuilder.Entity("DotMarc.Data.ApiKey", b =>
                 {
                     b.Property<int>("Id")
@@ -307,6 +354,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("DnsZone")
                         .HasColumnType("text");
 
+                    b.Property<int?>("DomainBaselineId")
+                        .HasColumnType("integer");
+
                     b.Property<bool?>("ExpectRegularReportsOverride")
                         .HasColumnType("boolean");
 
@@ -367,10 +417,19 @@ namespace DotMarc.Migrations
                     b.Property<bool>("ReceivingProhibited")
                         .HasColumnType("boolean");
 
+                    b.Property<bool?>("ReceivingProhibitedOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("RequireDmarcReporting")
                         .HasColumnType("boolean");
 
+                    b.Property<bool?>("RequireDmarcReportingOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("SendingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("SendingProhibitedOverride")
                         .HasColumnType("boolean");
 
                     b.Property<int>("SortOrder")
@@ -406,6 +465,8 @@ namespace DotMarc.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DomainBaselineId");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -496,6 +557,9 @@ namespace DotMarc.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
 
+                    b.Property<int?>("DomainBaselineId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("IntentProfile")
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
@@ -514,6 +578,8 @@ namespace DotMarc.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DomainBaselineId");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -2643,6 +2709,16 @@ namespace DotMarc.Migrations
                     b.Navigation("Role");
                 });
 
+            modelBuilder.Entity("DotMarc.Data.Domain", b =>
+                {
+                    b.HasOne("DotMarc.Baselines.DomainBaseline", "DomainBaseline")
+                        .WithMany()
+                        .HasForeignKey("DomainBaselineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("DomainBaseline");
+                });
+
             modelBuilder.Entity("DotMarc.Data.DomainAlertState", b =>
                 {
                     b.HasOne("DotMarc.Data.Domain", null)
@@ -2659,6 +2735,16 @@ namespace DotMarc.Migrations
                         .HasForeignKey("DomainId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DotMarc.Data.Group", b =>
+                {
+                    b.HasOne("DotMarc.Baselines.DomainBaseline", "DomainBaseline")
+                        .WithMany()
+                        .HasForeignKey("DomainBaselineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("DomainBaseline");
                 });
 
             modelBuilder.Entity("DotMarc.Data.Report", b =>

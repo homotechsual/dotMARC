@@ -57,20 +57,22 @@ public sealed class AlertingService : IAlertingService
         var domains = await db.Domains
             .AsNoTracking()
             .Where(d => d.IsMonitored || d.SendingProhibited || d.ReceivingProhibited
+                || d.SendingProhibitedOverride == true || d.ReceivingProhibitedOverride == true
+                || d.DomainBaselineId != null || d.Groups.Any(group => group.DomainBaselineId != null)
                 || db.AlertEvents.Any(alert => alert.DomainName == d.Name && !alert.IsResolved &&
                     (alert.AlertType == AlertTypes.MissedReport || alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)))
-            .Include(d => d.Groups)
+            .WithBaselineExpectations()
             .Include(d => d.Tags)
             .AsSplitQuery()
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        foreach (var domain in domains.Where(domain => !domain.IsMonitored && !domain.SendingProhibited && !domain.ReceivingProhibited))
+        foreach (var domain in domains.Where(domain => !domain.IsMonitored && !DomainBaselineResolver.OperationalSending(domain) && !DomainBaselineResolver.OperationalReceiving(domain)))
         {
             await ResolveDomainAlertAsync(domain.Name, cancellationToken).ConfigureAwait(false);
             await ResolveAlertAsync(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, cancellationToken).ConfigureAwait(false);
         }
-        domains.RemoveAll(domain => !domain.IsMonitored && !domain.SendingProhibited && !domain.ReceivingProhibited);
+        domains.RemoveAll(domain => !domain.IsMonitored && !DomainBaselineResolver.OperationalSending(domain) && !DomainBaselineResolver.OperationalReceiving(domain));
 
         await LoadAlertReportsAsync(db, rules, domains, cancellationToken).ConfigureAwait(false);
         var openAlerts = await LoadOpenAlertsAsync(db, CycleKinds, cancellationToken).ConfigureAwait(false);
@@ -83,7 +85,7 @@ public sealed class AlertingService : IAlertingService
             applicable.Record(domain.Name, AlertTypes.TlsrptFailure, rules.For(AlertTypes.TlsrptFailure, facts));
             applicable.Record(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, rules.For(AlertTypes.UnexpectedActivityOnNullRoutedDomain, facts));
             var missedRules = applicable.Record(domain.Name, AlertTypes.MissedReport, rules.For(AlertTypes.MissedReport, facts));
-            if (domain.SendingProhibited)
+            if (DomainBaselineResolver.OperationalSending(domain))
             {
                 // UnexpectedActivityOnNullRoutedDomain resolves only once the domain has gone
                 // quiet again (no report within the missing-report threshold window). This branch
@@ -105,7 +107,7 @@ public sealed class AlertingService : IAlertingService
             {
                 await ResolveAlertAsync(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, cancellationToken).ConfigureAwait(false);
             }
-            if (!DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports || missedRules.Count == 0)
+            if (!DomainBaselineResolver.OperationalExpectRegularReports(domain) || missedRules.Count == 0)
             {
                 // No rule applies to this domain, so nothing may stay open for it.
                 if (openAlerts.HasAny(domain.Name, AlertTypes.MissedReport))
@@ -179,7 +181,7 @@ public sealed class AlertingService : IAlertingService
         new(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet());
 
     private static bool NeedsSenderReports(AlertRuleSet rules, Domain domain, DomainFacts facts) =>
-        !domain.SendingProhibited && (rules.For(AlertTypes.NewUnreviewedSender, facts).Count > 0
+        !DomainBaselineResolver.OperationalSending(domain) && (rules.For(AlertTypes.NewUnreviewedSender, facts).Count > 0
             || rules.For(AlertTypes.UnauthorisedSenderDelivered, facts).Count > 0);
 
     private static async Task LoadAlertReportsAsync(
@@ -310,7 +312,7 @@ public sealed class AlertingService : IAlertingService
         DotMarcDbContext db, NotificationSettings settings, AlertRuleSet rules, Domain domain, DomainFacts facts, SenderAlertContext context,
         OpenAlertIndex openAlerts, ApplicableRules applicable, CancellationToken cancellationToken)
     {
-        var applies = !domain.SendingProhibited;
+        var applies = !DomainBaselineResolver.OperationalSending(domain);
         var newRules = applicable.Record(domain.Name, AlertTypes.NewUnreviewedSender, applies ? rules.For(AlertTypes.NewUnreviewedSender, facts) : []);
         var deliveredRules = applicable.Record(domain.Name, AlertTypes.UnauthorisedSenderDelivered, applies ? rules.For(AlertTypes.UnauthorisedSenderDelivered, facts) : []);
 
@@ -664,7 +666,9 @@ public sealed class AlertingService : IAlertingService
                 ? " This looks like a forwarder or mailing list, not spoofing."
                 : " No benign override reason was given - this looks like a genuine spoofing attempt.";
 
-        if (!await db.Domains.AnyAsync(domain => domain.Name == domainName && domain.SendingProhibited, cancellationToken).ConfigureAwait(false))
+        var domain = await db.Domains.AsNoTracking().WithBaselineExpectations().AsSplitQuery()
+            .SingleOrDefaultAsync(candidate => candidate.Name == domainName, cancellationToken).ConfigureAwait(false);
+        if (domain is null || !DomainBaselineResolver.OperationalSending(domain))
             return;
         var message = $"'{domainName}' is explicitly configured not to send, but a DMARC aggregate report just arrived showing mail activity. This may be legitimate traffic that needs accounting for, or a spoofing attempt.{reasonContext}";
         var rules = await AlertRuleSet.LoadAsync(db, cancellationToken).ConfigureAwait(false);

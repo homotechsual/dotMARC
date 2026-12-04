@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Portal;
@@ -103,7 +104,7 @@ public static class DomainReadEndpoints
     /// or null.</summary>
     public static Task<Domain?> LoadForApiAsync(DotMarcDbContext context, ApiScope scope, string domainKey, CancellationToken cancellationToken) =>
         ApiDomainKey.Matching(scope.Domains(context.Domains.AsNoTracking()), domainKey)
-            .Include(domain => domain.Groups)
+            .WithBaselineExpectations()
             .Include(domain => domain.Tags)
             .AsSplitQuery()
             .SingleOrDefaultAsync(cancellationToken);
@@ -208,7 +209,7 @@ public static class DomainReadEndpoints
         else
         {
             // The status, pass rate and DMARC target are worked out outside the query, so filter every candidate here, then page.
-            var candidates = await ordered.Include(domain => domain.Groups).ToListAsync(cancellationToken);
+            var candidates = await ordered.WithBaselineExpectations().AsSplitQuery().ToListAsync(cancellationToken);
             var targetSettings = dmarcTargets.Count > 0 ? await DnsRecordSettingsService.GetAsync(context, cancellationToken) : null;
             // Each is worked out only when a filter needs it.
             var candidateRates = passRateBelow is not null || passRateAtLeast is not null
@@ -231,7 +232,7 @@ public static class DomainReadEndpoints
 
         var domains = (await context.Domains.AsNoTracking()
                 .Where(domain => pageIds.Contains(domain.Id))
-                .Include(domain => domain.Groups)
+                .WithBaselineExpectations()
                 .Include(domain => domain.Tags)
                 .AsSplitQuery()
                 .ToListAsync(cancellationToken))

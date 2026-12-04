@@ -318,12 +318,8 @@
     private bool _showAddGroup;
     private DmarcTarget? _systemTarget;
 
-    private string GroupPolicyLabel(GroupRow group) => group.Target is { } target
-        ? PolicyLabel(target)
-        : _systemTarget is { } inherited ? $"Inherited ({PolicyLabel(inherited)})" : "Inherited (no target set)";
+    private string GroupPolicyLabel(GroupRow group) => DmarcTargetText.GroupSummary(group.Target, group.BaselineTarget, _systemTarget);
 
-    private static string PolicyLabel(DmarcTarget target) => target.EffectiveSubdomainPolicy == target.Policy
-        ? target.Policy.ToString() : $"{target.Policy}; subdomains: {target.EffectiveSubdomainPolicy}";
 
     private int ActiveGroupFilterCount => (_groupMinDomainsFilter is null ? 0 : 1) + _hasCompanyFilters.Count(filter => filter.Value is not null)
         + (_groupHasTicketOverridesFilter is null ? 0 : 1);
@@ -385,11 +381,14 @@
         _showBaselines = (await AuthorizationService.AuthorizeAsync(user, nameof(Permission.BaselinesManage))).Succeeded
             || (await AuthorizationService.AuthorizeAsync(user, nameof(Permission.SenderReview))).Succeeded;
         await using var db = await DbFactory.CreateDbContextAsync();
-        _groups = await db.Groups
+        var groups = await db.Groups
             .AsNoTracking()
+            .Include(g => g.DomainBaseline)
             .OrderBy(g => g.Name)
-            .Select(g => new GroupRow(g.Id, g.Name, g.Domains.Count, g.PsaCompanyLinks.ToList(), g.DmarcTarget, g.IntentProfile))
+            .Select(g => new { Group = g, DomainCount = g.Domains.Count, Links = g.PsaCompanyLinks.ToList() })
             .ToListAsync();
+        _groups = groups.Select(g => new GroupRow(g.Group.Id, g.Group.Name, g.DomainCount, g.Links,
+            g.Group.DmarcTarget, g.Group.IntentProfile, g.Group.DomainBaseline?.DmarcTarget)).ToList();
         _systemTarget = (await DnsRecordSettingsService.GetAsync(db)).DmarcTarget;
         _ticketRuleOverrideCounts = await AlertTicketRuleService.CountOverridesByGroupAsync(db);
         _brandedGroupIds = (await db.GroupBrandings.Select(branding => branding.GroupId).ToListAsync()).ToHashSet();
@@ -780,5 +779,5 @@
         }
     }
 
-    private sealed record GroupRow(int Id, string Name, int DomainCount, List<PsaCompanyLink> Links, DmarcTarget? Target, DomainIntentProfile? IntentProfile);
+    private sealed record GroupRow(int Id, string Name, int DomainCount, List<PsaCompanyLink> Links, DmarcTarget? Target, DomainIntentProfile? IntentProfile, DmarcTarget? BaselineTarget);
 }

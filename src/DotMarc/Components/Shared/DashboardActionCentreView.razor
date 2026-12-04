@@ -62,7 +62,7 @@
             <RowTemplate Context="row">
                 <MudTd DataLabel="Domain / reporting">
                     <a class="dashboard-domain-name" href="@DashboardActionCentre.DomainUrl(row.Domain)" data-domain-link>@row.Domain.Name</a>
-                    <MudText Typo="Typo.caption" Class="d-block mud-text-secondary">@(row.Domain.SendingProhibited ? "No sending (explicit intent)" : DotMarc.Baselines.DomainIntentProfileResolver.Resolve(row.Domain).ExpectRegularReports ? "Reports expected" : "Regular reports not expected")</MudText>
+                    <MudText Typo="Typo.caption" Class="d-block mud-text-secondary">@(DotMarc.Baselines.DomainBaselineResolver.OperationalSending(row.Domain) ? "No sending expected" : DotMarc.Baselines.DomainBaselineResolver.OperationalExpectRegularReports(row.Domain) ? "Reports expected" : "Regular reports not expected")</MudText>
                 </MudTd>
                 <MudTd DataLabel="Why it needs attention / next action">
                     @foreach (var problem in row.Problems.Take(2))

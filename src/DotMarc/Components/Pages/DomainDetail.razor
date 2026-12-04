@@ -400,7 +400,7 @@ else
                                       CheckedUtc="_domain.DkimCheckedUtc"
                                       Detail="@_domain.DkimCheckDetail">
                     <DetailContent>
-                        @if (_domain.SendingProhibited)
+                        @if (DomainBaselineResolver.OperationalSending(_domain))
                         {
                             <MudText Typo="Typo.body2" Class="mud-text-secondary">No sending is configured: check known selectors for absent or revoked keys. No selectors configured does not prove all keys are absent.</MudText>
                         }
@@ -416,7 +416,7 @@ else
                                 {
                                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="RecheckDkimAsync" title="Recheck now" />
                                 }
-                                @if (!_domain.SendingProhibited && _domain.DkimRecords.Count > 0 && _domain.DkimCheckStatus is DkimCheckStatus.Missing or DkimCheckStatus.Misconfigured)
+                                @if (!DomainBaselineResolver.OperationalSending(_domain) && _domain.DkimRecords.Count > 0 && _domain.DkimCheckStatus is DkimCheckStatus.Missing or DkimCheckStatus.Misconfigured)
                                 {
                                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync" OnClick="PushDkimRecordsAsync">Push DKIM records</MudButton>
                                 }
@@ -815,7 +815,8 @@ else
                     : "The domain or selected groups are no longer available to you. Reopen Change groups and try again.", Severity.Warning);
                 return;
             }
-            _domain.Groups = await save.Domains.AsNoTracking().Where(domain => domain.Id == _domain.Id).SelectMany(domain => domain.Groups).ToListAsync();
+            _domain.Groups = await save.Groups.AsNoTracking().Where(group => group.Domains.Any(domain => domain.Id == _domain.Id))
+                .Include(group => group.DomainBaseline).ToListAsync();
             _groupNames = _domain.Groups.ToDictionary(group => group.Id, group => group.Name);
             var newScope = PortalData.ScopedGroupIds(user);
             _visibleGroupNames = _domain.Groups.Where(group => newScope.Count == 0 || newScope.Contains(group.Id)).OrderBy(group => group.Name).Select(group => group.Name).ToList();
@@ -1175,7 +1176,7 @@ else
             .Include(d => d.TlsrptReports.Where(r => r.ReceivedUtc >= cutoff))
             .ThenInclude(r => r.Policies)
             .ThenInclude(policy => policy.FailureDetails)
-            .Include(d => d.Groups)
+            .WithBaselineExpectations()
             .Include(d => d.DkimRecords)
             // Several sibling collections (auth details, override reasons, TLSRPT policies, groups)
             // in one result would multiply rows and repeat every report's RawXml on each of them.
@@ -1530,7 +1531,7 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var domain = await db.Domains.SingleAsync(d => d.Id == _domain!.Id);
+            var domain = await db.Domains.WithBaselineExpectations().AsSplitQuery().SingleAsync(d => d.Id == _domain!.Id);
             try
             {
                 await PollingService.RunSingleDmarcCheckAsync(domain, DmarcDnsChecker, GraphOptions.Value.MailboxAddress, CancellationToken.None);
@@ -1567,7 +1568,7 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var domain = await db.Domains.SingleAsync(d => d.Id == _domain!.Id);
+            var domain = await db.Domains.WithBaselineExpectations().AsSplitQuery().SingleAsync(d => d.Id == _domain!.Id);
             try
             {
                 await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, DmarcDnsChecker, GraphOptions.Value.MailboxAddress, CancellationToken.None);
@@ -1693,7 +1694,7 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var domain = await db.Domains.Include(d => d.DkimRecords).SingleAsync(d => d.Id == _domain!.Id);
+            var domain = await db.Domains.Include(d => d.DkimRecords).WithBaselineExpectations().AsSplitQuery().SingleAsync(d => d.Id == _domain!.Id);
             try
             {
                 await PollingService.RunSingleDkimCheckAsync(domain, DkimDnsChecker, CancellationToken.None);

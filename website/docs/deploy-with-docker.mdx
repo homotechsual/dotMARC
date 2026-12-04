@@ -11,6 +11,16 @@ import EntraSetup from './_partials/entra-setup.mdx';
 
 This is the self-hosted path: you run dotMARC yourself, with PostgreSQL and (optionally) a Caddy reverse proxy for automatic HTTPS, on your own hardware, a home/office server, or a cloud VPS. Prefer a managed platform instead? See [Deploy to Azure](./deploy-to-azure.mdx). Both paths need the two Entra app registrations, which are covered below.
 
+## Architecture at a glance
+
+For a public self-hosted installation, `docker-compose.selfhosted.yml` puts Caddy in front of the app. Caddy terminates HTTPS and forwards requests over the Compose network; PostgreSQL is reachable by the app on that network and persists data in a named volume.
+
+<img src="/img/deploy-architecture-docker.svg" alt="Docker self-hosted architecture: Internet, Microsoft Entra ID, and Exchange Online are outside the Docker host. Inside the host, Internet traffic on ports 80 and 443 reaches Caddy, which forwards HTTP to dotMARC on port 8080. The app connects to PostgreSQL on port 5432, whose data and Caddy's certificate state persist in separate named volumes. The app also connects to Microsoft Entra ID for sign-in and Microsoft Graph for the Exchange Online reports mailbox." />
+
+[Open the Docker architecture diagram full size](/img/deploy-architecture-docker.svg).
+
+The supplied `docker-compose.yml` is the plain stack: it publishes the app on host port `8080` (HTTP) and Postgres on loopback port `5432`; it does not put Caddy in front of the dashboard. Its optional `mta-sts` Caddy profile is for MTA-STS policy hosting, not TLS termination for the dashboard hostname. Use the separate self-hosted Compose file above when Caddy should serve the dashboard over HTTPS. Both Compose variants build the app image from `src/DotMarc/Dockerfile` and keep PostgreSQL data in a named volume.
+
 <Checklist id="deploy-with-docker" items={[
   {text: "Docker installed and running", step: "what-youll-need"},
   {text: "Created the mailbox and dashboard Entra app registrations (Microsoft Entra setup)", step: "microsoft-entra-setup"},

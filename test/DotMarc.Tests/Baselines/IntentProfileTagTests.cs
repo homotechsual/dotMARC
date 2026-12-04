@@ -204,12 +204,20 @@ public sealed class IntentProfileTagTests(PostgresContainerFixture fixture) : IA
             await using (var before = new DotMarcDbContext(options))
             {
                 await before.GetService<IMigrator>().MigrateAsync("20261204173830_AddDomainIntentProfiles");
-                var domain = new Domain { Name = "old.example" };
-                before.Domains.Add(domain);
-                await before.SaveChangesAsync();
-                await before.Database.ExecuteSqlInterpolatedAsync($"""
+                await before.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO "Domains" (
+                        "Name", "IsMonitored", "SortOrder", "FirstSeenUtc", "DmarcCheckStatus",
+                        "DkimCheckStatus", "DkimSelectors", "DmarcAuthorizationCheckStatus", "DnsProvider", "DnsNameservers",
+                        "MtaStsEnabled", "MtaStsMaxAgeSeconds", "MtaStsMode", "MtaStsMxHosts", "MtaStsStatus",
+                        "MxCheckStatus", "SpfCheckStatus", "TlsrptCheckStatus")
+                    VALUES ('old.example', false, 0, '2026-11-01T00:00:00Z', 'Ok',
+                        'Ok', ARRAY[]::text[], 'Ok', 'Unknown', ARRAY[]::text[],
+                        false, 604800, 'Testing', ARRAY[]::text[], 'NotConfigured', 'Ok', 'NullSpf', 'Ok');
+                    """);
+                await before.Database.ExecuteSqlRawAsync("""
                     WITH old_tag AS (INSERT INTO "Tags" ("Name", "Color") VALUES ('Active', 'Dark') RETURNING "Id")
-                    INSERT INTO "DomainTag" ("DomainsId", "TagsId") SELECT {domain.Id}, "Id" FROM old_tag
+                    INSERT INTO "DomainTag" ("DomainsId", "TagsId")
+                    SELECT d."Id", old_tag."Id" FROM old_tag CROSS JOIN "Domains" d WHERE d."Name" = 'old.example'
                     """);
             }
             await using var after = new DotMarcDbContext(options);

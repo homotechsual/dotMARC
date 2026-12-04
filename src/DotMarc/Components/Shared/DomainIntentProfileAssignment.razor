@@ -1,6 +1,7 @@
 @using DotMarc.Baselines
 @using DotMarc.Components.Dialogs
 @using DotMarc.Data
+@using DotMarc.Notifications
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
@@ -12,24 +13,20 @@
 @inject ISnackbar Snackbar
 @inject ILogger<DomainIntentProfileAssignment> Logger
 
-@if (Domain is { } domain)
+@if (_domain is { } domain)
 {
-    var effective = DomainIntentProfileResolver.Resolve(domain);
-    <MudText Typo="Typo.subtitle2">Domain intent</MudText>
-    <MudText Typo="Typo.body2">Assignment: @(domain.IntentProfile?.ToString() ?? "Inherit from groups"). Effective profile: @(effective.Profile?.ToString() ?? "Not set") · @effective.Source</MudText>
-    <MudText Typo="Typo.body2">Regular reports: @(effective.ExpectRegularReports ? "expected" : "not expected") (@(domain.ExpectRegularReportsOverride is null ? "inherited default" : "domain report override")).</MudText>
+    var effective = DomainBaselineResolver.Resolve(domain);
+    <MudText Typo="Typo.subtitle2">Domain baseline</MudText>
+    <MudText Typo="Typo.body2">Assignment: @(domain.DomainBaseline?.Name ?? "Inherit from groups")</MudText>
+    <MudText Typo="Typo.body2">No sending: @Describe(effective.SendingProhibited, domain.SendingProhibited); no receiving: @Describe(effective.ReceivingProhibited, domain.ReceivingProhibited); DMARC destination required: @Describe(effective.RequireDmarcReporting, domain.RequireDmarcReporting); regular reports: @Describe(effective.ExpectRegularReports, LegacyReports(domain)).</MudText>
     @if (!domain.IsMonitored)
     {
-        <MudText Typo="Typo.caption" Class="d-block">Monitoring is disabled, so regular reports are not expected regardless of profile or report override.</MudText>
-    }
-    @if (effective.Conflict)
-    {
-        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">Group intent profiles conflict. Set an explicit domain profile or align the group profiles.</MudAlert>
+        <MudText Typo="Typo.caption" Class="d-block">Monitoring is disabled; it is independent of these expectations.</MudText>
     }
 }
-else
+else if (Domain is null)
 {
-    <MudText Typo="Typo.caption" Class="d-block mb-2">Intent profile: @(GroupProfile?.ToString() ?? "Not set (inherit existing expectations)")</MudText>
+    <MudText Typo="Typo.caption" Class="d-block mb-2">Baseline: @(_groupBaseline ?? "Not assigned")</MudText>
 }
 <AuthorizeView Policy="@nameof(Permission.BaselinesManage)">
     @if (Domain is { } editableDomain
@@ -37,7 +34,7 @@ else
         : BaselineAccess.MayChangeGroup(context.User, GroupId))
     {
         <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="my-2" Disabled="@(_busy || !RendererInfo.IsInteractive)"
-                   aria-label="@($"Edit intent profile for {Name}")" OnClick="EditAsync">Edit intent profile</MudButton>
+                   aria-label="@($"Edit baseline for {Name}")" OnClick="EditAsync">Edit baseline</MudButton>
     }
 </AuthorizeView>
 
@@ -48,18 +45,35 @@ else
     [Parameter] public string Name { get; set; } = "";
     [Parameter] public EventCallback Saved { get; set; }
     private bool _busy;
+    private Domain? _domain;
+    private string? _groupBaseline;
+
+    private static bool LegacyReports(Domain domain) => domain.ExpectRegularReportsOverride ??
+        (DomainIntentProfileResolver.Resolve(domain).Profile is not { } profile || profile == DomainIntentProfile.Active);
+    private static string Describe(BaselineValue value, bool fallback) => value.Conflict
+        ? $"Conflict (existing: {(fallback ? "yes" : "no")})"
+        : $"{(value.Value == true ? "yes" : "no")} ({value.Source})";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        if (Domain is { } domain)
+            _domain = await LoadedDomains(db).AsNoTracking().SingleOrDefaultAsync(d => d.Id == domain.Id);
+        else
+            _groupBaseline = await db.Groups.Where(g => g.Id == GroupId).Select(g => g.DomainBaseline!.Name).SingleOrDefaultAsync();
+    }
+
+    private static IQueryable<Domain> LoadedDomains(DotMarcDbContext db) => db.Domains
+        .Include(d => d.DomainBaseline).Include(d => d.Groups).ThenInclude(g => g.DomainBaseline).AsSplitQuery();
 
     private async Task<bool> MayChangeAsync(DotMarcDbContext db)
     {
         var user = (await Authentication.GetAuthenticationStateAsync()).User;
         var allowed = Domain is { } domain
             ? await BaselineAccess.MayChangeDomainAsync(user, Authorization,
-                await db.Domains.Where(candidate => candidate.Id == domain.Id).SelectMany(candidate => candidate.Groups.Select(group => group.Id)).ToListAsync())
+                await db.Domains.Where(d => d.Id == domain.Id).SelectMany(d => d.Groups.Select(g => g.Id)).ToListAsync())
             : await BaselineAccess.MayChangeGroupAsync(user, Authorization, GroupId);
-        if (!allowed)
-        {
-            Snackbar.Add("You no longer have access to change this intent profile.", Severity.Warning);
-        }
+        if (!allowed) Snackbar.Add("You no longer have access to change this baseline.", Severity.Warning);
         return allowed;
     }
 
@@ -71,59 +85,45 @@ else
         {
             await using var db = await DbFactory.CreateDbContextAsync();
             if (!await MayChangeAsync(db)) return;
-            DomainIntentProfile? current;
-            bool? reportOverride = null;
-            if (Domain is { } domain)
+            var baselines = await db.DomainBaselines.AsNoTracking().OrderBy(b => b.Name).ToListAsync();
+            var settings = await DnsRecordSettingsService.GetAsync(db);
+            var domains = Domain is { } selected
+                ? await LoadedDomains(db).AsNoTracking().Where(d => d.Id == selected.Id).ToListAsync()
+                : await LoadedDomains(db).AsNoTracking().Where(d => d.Groups.Any(g => g.Id == GroupId)).OrderBy(d => d.Name).ToListAsync();
+            var group = Domain is not null ? null : await db.Groups.AsNoTracking().Include(g => g.DomainBaseline).SingleOrDefaultAsync(g => g.Id == GroupId);
+            if (Domain is not null && domains.Count != 1 || Domain is null && group is null)
+                throw new StaleBaselinePreviewException();
+            var currentId = Domain is not null ? domains.FirstOrDefault()?.DomainBaselineId
+                : group!.DomainBaselineId;
+            var parameters = new DialogParameters<DomainBaselineAssignmentDialog>
             {
-                var stored = await db.Domains.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == domain.Id);
-                if (stored is null)
-                {
-                    Snackbar.Add("This domain no longer exists.", Severity.Error);
-                    return;
-                }
-                current = stored.IntentProfile;
-                reportOverride = stored.ExpectRegularReportsOverride;
-            }
-            else
-            {
-                var stored = await db.Groups.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == GroupId);
-                if (stored is null)
-                {
-                    Snackbar.Add("This group no longer exists.", Severity.Error);
-                    return;
-                }
-                current = stored.IntentProfile;
-            }
-
-            var heading = $"Intent profile for {Name}";
-            var parameters = new DialogParameters<DomainIntentProfileDialog>
-            {
-                { dialog => dialog.Heading, heading },
-                { dialog => dialog.IsDomain, Domain is not null },
-                { dialog => dialog.Current, current },
-                { dialog => dialog.ExpectRegularReportsOverride, reportOverride }
+                { d => d.IsDomain, Domain is not null }, { d => d.GroupId, GroupId }, { d => d.CurrentBaselineId, currentId },
+                { d => d.Baselines, baselines }, { d => d.Domains, domains }, { d => d.Settings, settings }
             };
-            var dialog = await Dialogs.ShowAsync<DomainIntentProfileDialog>(heading, parameters,
-                new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+            var dialog = await Dialogs.ShowAsync<DomainBaselineAssignmentDialog>($"Baseline for {Name}", parameters,
+                new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
             var result = await dialog.Result;
-            if (result is null || result.Canceled) return;
-
-            // Both permissions and current domain membership may change while the dialog is open.
+            if (result is null || result.Canceled || result.Data is not DomainBaselineAssignmentDialog.Choice choice) return;
             await using var save = await DbFactory.CreateDbContextAsync();
-            if (!await MayChangeAsync(save)) return;
-            var choice = (DomainIntentProfileDialog.Choice)result.Data!;
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
             var actor = await Actor.GetAsync();
-            var saved = Domain is { } selectedDomain
-                ? await DomainIntentProfileService.SetDomainAsync(save, actor, selectedDomain.Id, choice.Profile, choice.ExpectRegularReportsOverride)
-                : await DomainIntentProfileService.SetGroupAsync(save, actor, GroupId, choice.Profile);
-            Snackbar.Add(saved ? $"Saved the intent profile for {Name}." : "This domain or group no longer exists.",
-                saved ? Severity.Success : Severity.Error);
-            if (saved) await Saved.InvokeAsync();
+            var baseline = baselines.FirstOrDefault(b => b.Id == choice.BaselineId);
+            if (Domain is { } selectedDomain)
+                await DomainBaselineAssignmentService.SetDomainAsync(save, user, Authorization, actor, selectedDomain.Id, choice.BaselineId, choice.Overrides,
+                    preview: DomainBaselineReview.Assignment(domains.Single(), baseline, choice.Overrides, settings));
+            else
+                await DomainBaselineAssignmentService.SetGroupAsync(save, user, Authorization, actor, GroupId, choice.BaselineId,
+                    preview: DomainBaselineReview.GroupAssignment(group!, domains, baseline, settings));
+            Snackbar.Add($"Saved baseline for {Name}.", Severity.Success);
+            await OnParametersSetAsync();
+            await Saved.InvokeAsync();
         }
+        catch (UnauthorizedAccessException) { Snackbar.Add("You no longer have access to change this baseline.", Severity.Warning); }
+        catch (StaleBaselinePreviewException ex) { Snackbar.Add(ex.Message, Severity.Warning); await OnParametersSetAsync(); }
         catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException)
         {
-            Logger.LogWarning(ex, "Saving the intent profile for {Name} failed.", Name);
-            Snackbar.Add("Could not save the intent profile. Try again.", Severity.Error);
+            Logger.LogWarning(ex, "Saving the baseline for {Name} failed.", Name);
+            Snackbar.Add("Could not save the baseline. Refresh and try again.", Severity.Error);
         }
         finally { _busy = false; }
     }

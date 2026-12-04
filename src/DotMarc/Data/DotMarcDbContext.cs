@@ -27,6 +27,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<PollCycle> PollCycles => Set<PollCycle>();
     public DbSet<PollCycleDailySummary> PollCycleDailySummaries => Set<PollCycleDailySummary>();
     public DbSet<Group> Groups => Set<Group>();
+    public DbSet<DotMarc.Baselines.DomainBaseline> DomainBaselines => Set<DotMarc.Baselines.DomainBaseline>();
     public DbSet<Tag> Tags => Set<Tag>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<UserAccess> UserAccesses => Set<UserAccess>();
@@ -74,6 +75,16 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<DotMarc.Baselines.DomainBaseline>(entity =>
+        {
+            entity.Property(baseline => baseline.Name).HasMaxLength(128);
+            entity.HasIndex(baseline => baseline.Name).IsUnique();
+            entity.Property(baseline => baseline.SystemIntentProfile).HasConversion<string>().HasMaxLength(16);
+            entity.HasIndex(baseline => baseline.SystemIntentProfile).IsUnique()
+                .HasFilter("\"SystemIntentProfile\" IS NOT NULL");
+            entity.Property(baseline => baseline.TargetDmarcPolicy).HasConversion<string>();
+            entity.Property(baseline => baseline.TargetDmarcSubdomainPolicy).HasConversion<string>();
+        });
         modelBuilder.Entity<ReturnPathSpfCheck>(entity =>
         {
             entity.HasIndex(check => new { check.DomainId, check.Name }).IsUnique();
@@ -82,6 +93,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
         });
         modelBuilder.Entity<Domain>(entity =>
         {
+            entity.HasOne(d => d.DomainBaseline).WithMany().HasForeignKey(d => d.DomainBaselineId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(d => d.Name).IsUnique();
             entity.Property(d => d.IntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.Property(d => d.DmarcCheckStatus).HasConversion<string>();
@@ -149,6 +161,8 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
                     c => c.Aggregate(0, (hash, h) => HashCode.Combine(hash, h)),
                     c => c.ToList()));
         });
+        modelBuilder.Entity<Group>().HasOne(group => group.DomainBaseline).WithMany()
+            .HasForeignKey(group => group.DomainBaselineId).OnDelete(DeleteBehavior.Restrict);
 
         modelBuilder.Entity<Report>(entity =>
         {

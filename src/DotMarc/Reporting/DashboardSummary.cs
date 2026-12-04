@@ -37,7 +37,7 @@ public sealed record DashboardSummary(int DomainCount, double OverallPassRate, i
                 var color = status switch { "Missing" => Color.Error, "Warning" => Color.Warning, _ => Color.Success };
                 var targetOutcome = settings is null ? DmarcTargetOutcome.NoTarget : DmarcTargetCheck.Outcome(d, DmarcTargetResolver.Resolve(d, settings));
 
-                return new DashboardDomainRow(d.Id, d.Name, status, color, passRate, d.LastReportReceivedUtc, d.IsMonitored, d.DmarcCheckStatus, d.DmarcAuthorizationCheckStatus, d.MtaStsStatus, d.SpfCheckStatus, d.DkimCheckStatus, targetOutcome) { SendingProhibited = d.SendingProhibited };
+                return new DashboardDomainRow(d.Id, d.Name, status, color, passRate, d.LastReportReceivedUtc, d.IsMonitored, d.DmarcCheckStatus, d.DmarcAuthorizationCheckStatus, d.MtaStsStatus, d.SpfCheckStatus, d.DkimCheckStatus, targetOutcome) { SendingProhibited = DomainBaselineResolver.OperationalSending(d) };
             })
             .ToList();
 

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 570" role="img" aria-labelledby="title description">
+  <title id="title">dotMARC self-hosted Docker architecture</title>
+  <desc id="description">The Docker host boundary contains Caddy, dotMARC, PostgreSQL, and their named volumes. Internet, Microsoft Entra ID, and Exchange Online are external. Internet traffic on ports 80 and 443 reaches Caddy, which forwards HTTP to dotMARC on port 8080. Caddy's /data and PostgreSQL's database files persist in separate named volumes. The app also connects to Microsoft Entra ID for sign-in and Microsoft Graph for the Exchange Online reports mailbox.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#43556b"/>
+    </marker>
+    <style>
+      text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #172b4d; }
+      .box { fill: #fff; stroke: #536b84; stroke-width: 2; rx: 12; }
+      .container { fill: #edf6ff; stroke: #1672b8; }
+      .external { fill: #f7f4ff; stroke: #7455a6; }
+      .volume { fill: #fff8e8; stroke: #b57d12; }
+      .heading { font-size: 19px; font-weight: 700; }
+      .detail { font-size: 15px; }
+      .small { font-size: 13px; fill: #43556b; }
+      .line { fill: none; stroke: #43556b; stroke-width: 2.5; marker-end: url(#arrow); }
+      .label { font-size: 13px; font-weight: 600; fill: #43556b; }
+      .network { fill: none; stroke: #7890a8; stroke-width: 2; stroke-dasharray: 8 6; rx: 18; }
+    </style>
+  </defs>
+
+  <rect x="26" y="185" width="1028" height="350" class="network"/>
+  <text x="48" y="210" class="small">Docker host · Compose services and named volumes</text>
+
+  <rect x="60" y="83" width="220" height="78" class="box external"/>
+  <text x="170" y="115" text-anchor="middle" class="heading">Internet</text>
+  <text x="170" y="141" text-anchor="middle" class="detail">DNS points to this host</text>
+
+  <rect x="405" y="83" width="268" height="78" class="box external"/>
+  <text x="539" y="115" text-anchor="middle" class="heading">Microsoft Entra ID</text>
+  <text x="539" y="141" text-anchor="middle" class="detail">dashboard OIDC sign-in</text>
+
+  <rect x="790" y="83" width="230" height="78" class="box external"/>
+  <text x="905" y="115" text-anchor="middle" class="heading">Exchange Online</text>
+  <text x="905" y="141" text-anchor="middle" class="detail">reports mailbox</text>
+
+  <rect x="65" y="218" width="258" height="88" class="box container"/>
+  <text x="194" y="251" text-anchor="middle" class="heading">Caddy container</text>
+  <text x="194" y="278" text-anchor="middle" class="detail">host ports 80 / 443 · HTTPS</text>
+
+  <rect x="410" y="218" width="310" height="88" class="box container"/>
+  <text x="565" y="251" text-anchor="middle" class="heading">dotMARC app container</text>
+  <text x="565" y="278" text-anchor="middle" class="detail">HTTP :8080 · not host-published</text>
+
+  <rect x="65" y="382" width="258" height="88" class="box volume"/>
+  <text x="194" y="415" text-anchor="middle" class="heading">Caddy data volume</text>
+  <text x="194" y="442" text-anchor="middle" class="detail">certificate state</text>
+
+  <rect x="410" y="382" width="310" height="88" class="box container"/>
+  <text x="565" y="415" text-anchor="middle" class="heading">PostgreSQL container</text>
+  <text x="565" y="442" text-anchor="middle" class="detail">PostgreSQL 18 · port 5432</text>
+
+  <rect x="790" y="382" width="230" height="88" class="box volume"/>
+  <text x="905" y="415" text-anchor="middle" class="heading">PostgreSQL volume</text>
+  <text x="905" y="442" text-anchor="middle" class="detail">persistent database files</text>
+
+  <path d="M170 161 V210" class="line"/>
+  <text x="184" y="191" class="label">HTTPS :443 · HTTP :80</text>
+  <path d="M323 262 H402" class="line"/>
+  <text x="362" y="250" text-anchor="middle" class="label">HTTP to app:8080</text>
+  <path d="M565 306 V374" class="line"/>
+  <text x="577" y="349" class="label">database connection</text>
+  <path d="M194 306 V374" class="line"/>
+  <text x="207" y="350" class="label">Caddy /data</text>
+  <path d="M720 426 H782" class="line"/>
+  <text x="750" y="414" text-anchor="middle" class="label">database files</text>
+  <path d="M450 218 V180 H539 V169" class="line"/>
+  <text x="457" y="197" class="label">OIDC</text>
+  <path d="M680 218 V180 H905 V169" class="line"/>
+  <text x="764" y="197" class="label">Microsoft Graph</text>
+</svg>
