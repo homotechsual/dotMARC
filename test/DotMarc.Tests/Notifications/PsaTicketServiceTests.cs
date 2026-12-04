@@ -2,6 +2,7 @@
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Psa;
+using System.Text.Json;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -162,6 +163,46 @@ public sealed class PsaTicketServiceTests : IAsyncLifetime
 
         Assert.Empty(halo.Created);
         Assert.Single(connectWise.Created);
+    }
+
+    [Fact]
+    public async Task CreateTicketsAsync_PassesTheRaisingRulesTicketOverridesToTheProvider()
+    {
+        await using var context = CreateContext();
+        var alert = await SeedAlertAsync(context, Link(PsaKind.HaloPsa, "7"));
+        var overrides = new PsaTicketOverrides { Halo = new HaloTicketOverrides { PriorityId = 3 } };
+        var rule = new AlertRule { Kind = alert.AlertType, Name = "Custom", Severity = "Warning", TicketOverridesJson = JsonSerializer.Serialize(overrides) };
+        context.AlertRules.Add(rule);
+        await context.SaveChangesAsync();
+        alert.AlertRuleId = rule.Id;
+        await context.SaveChangesAsync();
+        var halo = new FakePsaProvider(PsaKind.HaloPsa);
+
+        await CreateService(halo).CreateTicketsAsync(context, alert);
+
+        Assert.Equal(overrides, Assert.Single(halo.Created).Overrides);
+    }
+
+    [Fact]
+    public async Task CreateTicketsAsync_UsesRuleGroupPolicyForEachPsa()
+    {
+        await using var context = CreateContext();
+        var haloGroup = new Group { Name = "Halo", PsaCompanyLinks = [Link(PsaKind.HaloPsa, "7")] };
+        var cwGroup = new Group { Name = "ConnectWise", PsaCompanyLinks = [Link(PsaKind.ConnectWise, "8")] };
+        context.Domains.Add(new Domain { Name = "multi.test", FirstSeenUtc = DateTimeOffset.UtcNow, Groups = [haloGroup, cwGroup] });
+        await context.SaveChangesAsync();
+        var policy = new AlertTicketPolicyOverrides { Default = false, Groups = new() { [cwGroup.Id] = true } };
+        var rule = new AlertRule { Kind = AlertTypes.MissedReport, Name = "Custom", Severity = "Warning", TicketPolicyJson = JsonSerializer.Serialize(policy) };
+        context.AlertRules.Add(rule);
+        await context.SaveChangesAsync();
+        var alert = new AlertEvent { DomainName = "multi.test", AlertType = rule.Kind, Severity = "Warning", Title = "t", Message = "m", AlertRuleId = rule.Id };
+        var halo = new FakePsaProvider(PsaKind.HaloPsa);
+        var connectWise = new FakePsaProvider(PsaKind.ConnectWise);
+
+        await CreateService(halo, connectWise).CreateTicketsAsync(context, alert);
+
+        Assert.Empty(halo.Created);
+        Assert.Equal("8", Assert.Single(connectWise.Created).CompanyId);
     }
 
     [Fact]

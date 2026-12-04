@@ -45,7 +45,7 @@ public sealed class HaloPsaProviderTests : IAsyncLifetime
         public Task<IReadOnlyList<HaloTicketStatus>> ListStatusesAsync(HaloPsaSettings settings, CancellationToken cancellationToken = default) => _noOp.ListStatusesAsync(settings, cancellationToken);
         public Task<IReadOnlyList<HaloPriority>> ListPrioritiesAsync(HaloPsaSettings settings, CancellationToken cancellationToken = default) => _noOp.ListPrioritiesAsync(settings, cancellationToken);
         public Task<IReadOnlyList<HaloAgent>> ListAgentsAsync(HaloPsaSettings settings, CancellationToken cancellationToken = default) => _noOp.ListAgentsAsync(settings, cancellationToken);
-        public Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default) => _noOp.CreateTicketAsync(settings, haloClientId, domainName, alertType, title, message, cancellationToken);
+        public Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default, DotMarc.Psa.HaloTicketOverrides? overrides = null) => _noOp.CreateTicketAsync(settings, haloClientId, domainName, alertType, title, message, cancellationToken, overrides);
         public Task CloseTicketAsync(HaloPsaSettings settings, string ticketId, string note, CancellationToken cancellationToken = default) => _noOp.CloseTicketAsync(settings, ticketId, note, cancellationToken);
         public Task<int> GetTicketStatusAsync(HaloPsaSettings settings, int ticketId, CancellationToken cancellationToken = default) => Task.FromResult(statusFor(ticketId));
     }

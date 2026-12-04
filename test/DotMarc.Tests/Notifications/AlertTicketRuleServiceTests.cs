@@ -73,6 +73,23 @@ public sealed class AlertTicketRuleServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SharedSettings_AreOwnedByTheirDefaultAlertRule()
+    {
+        var groupId = await AddGroupAsync("Client A");
+        await using var context = CreateContext();
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+        await AlertTicketRuleService.SetGlobalAsync(context, TestActors.Admin, AlertTypes.MissedReport, false);
+        await AlertTicketRuleService.SetForGroupAsync(context, TestActors.Admin, groupId, AlertTypes.MissedReport, true);
+        context.ChangeTracker.Clear();
+
+        var rule = await context.AlertRules.Include(rule => rule.SharedTicketRules)
+            .SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        Assert.Equal(2, rule.SharedTicketRules.Count);
+        Assert.False(rule.SharedTicketRules.Single(ticket => ticket.GroupId is null).CreateTicket);
+        Assert.True(rule.SharedTicketRules.Single(ticket => ticket.GroupId == groupId).CreateTicket);
+    }
+
+    [Fact]
     public async Task SetForGroupAsync_StoresAnOverrideForThatGroupOnly()
     {
         var groupA = await AddGroupAsync("Client A");

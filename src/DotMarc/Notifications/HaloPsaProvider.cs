@@ -51,7 +51,7 @@ public sealed class HaloPsaProvider(IHaloPsaClient haloClient) : IPsaProvider
     {
         var settings = await HaloPsaSettingsService.GetAsync(context, cancellationToken).ConfigureAwait(false);
         var clientId = int.Parse(request.CompanyId, CultureInfo.InvariantCulture);
-        return await haloClient.CreateTicketAsync(settings, clientId, request.DomainName, request.AlertType, request.Title, request.Message, cancellationToken).ConfigureAwait(false);
+        return await haloClient.CreateTicketAsync(settings, clientId, request.DomainName, request.AlertType, request.Title, request.Message, cancellationToken, request.Overrides?.Halo).ConfigureAwait(false);
     }
 
     public async Task<PsaTicketState> GetTicketStateAsync(DotMarcDbContext context, string ticketId, CancellationToken cancellationToken = default)

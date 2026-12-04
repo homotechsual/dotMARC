@@ -2,6 +2,7 @@
 @using DotMarc.Data
 @using DotMarc.Notifications
 @using DotMarc.Psa
+@using DotMarc.Psa.NinjaOne
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
@@ -11,6 +12,7 @@
 @inject IAuthorizationService AuthorizationService
 @inject ISnackbar Snackbar
 @inject ILogger<AlertRuleDialog> Logger
+@inject PsaTicketOverrideValidator TicketOverrideValidator
 
 @* Adds or edits one alert rule. What it shows for a kind (the settings, their ranges and help) comes from AlertRuleKinds, so a new
    kind or setting needs no change here. The service validates every save; this only shows what it says. *@
@@ -183,6 +185,41 @@
                         <MudSelectItem T="AlertTicketMode" Value="AlertTicketMode.Always">Always open a ticket</MudSelectItem>
                     </MudSelect>
                 </FieldWithHelp>
+                @if (_ticketMode == AlertTicketMode.FollowRules)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mt-3">Rule-specific ticket decisions</MudText>
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary d-block">
+                        The rule's group choice wins for the group that supplies each PSA company; then its default wins.
+                        Inherit uses the shared group and global ticket settings. A domain's own PSA company bypasses group choices.
+                    </MudText>
+                    <MudSelect T="int" Label="This rule's default" @bind-Value="_ticketDefaultChoice">
+                        <MudSelectItem T="int" Value="0">Inherit shared settings</MudSelectItem>
+                        <MudSelectItem T="int" Value="1">Create tickets</MudSelectItem>
+                        <MudSelectItem T="int" Value="2">Do not create tickets</MudSelectItem>
+                    </MudSelect>
+                    @foreach (var entry in _ticketGroups.OrderBy(entry => _groups.GetValueOrDefault(entry.Key, $"Group {entry.Key}")))
+                    {
+                        var groupId = entry.Key;
+                        <div class="d-flex align-center" style="gap: 0.5rem;">
+                            <MudSelect T="bool" Label="@_groups.GetValueOrDefault(groupId, $"Group {groupId} (removed)")" Value="entry.Value"
+                                       ValueChanged="@(value => _ticketGroups[groupId] = value)">
+                                <MudSelectItem T="bool" Value="true">Create tickets</MudSelectItem>
+                                <MudSelectItem T="bool" Value="false">Do not create tickets</MudSelectItem>
+                            </MudSelect>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" aria-label="@($"Remove ticket override for {_groups.GetValueOrDefault(groupId, $"group {groupId}")}")"
+                                           OnClick="@(() => _ticketGroups.Remove(groupId))" />
+                        </div>
+                    }
+                    <div class="d-flex align-center" style="gap: 0.5rem;">
+                        <MudSelect T="int?" Label="Add group ticket override" @bind-Value="_ticketGroupToAdd" Clearable="true">
+                            @foreach (var group in _groups.Where(group => !_ticketGroups.ContainsKey(group.Key)).OrderBy(group => group.Value))
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)group.Key)">@group.Value</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudButton Variant="Variant.Outlined" Disabled="@(_ticketGroupToAdd is null)" OnClick="AddTicketGroup">Add</MudButton>
+                    </div>
+                }
                 <FieldWithHelp Topic="Ticket PSAs" Help="All PSAs opens matching tickets in every ready PSA the domain maps to. Selected limits this rule to the PSAs chosen below."
                                Inline="true">
                     <MudRadioGroup T="AlertTicketPsaMode" @bind-Value="_ticketPsaMode">
@@ -209,6 +246,49 @@
                         </MudAlert>
                     }
                 }
+                <MudText Typo="Typo.subtitle2" Class="mt-4">Ticket field overrides</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
+                    Leave a field empty to use the PSA's default. Changed IDs and picklist names are checked against the PSA when you save.
+                    ConnectWise status and type must belong to its configured board. SuperOps request type has no available picklist.
+                </MudText>
+                <MudExpansionPanels>
+                    <MudExpansionPanel Text="HaloPSA">
+                        <MudNumericField T="int?" Label="Ticket type ID" @bind-Value="_halo.TicketTypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Priority ID" @bind-Value="_halo.PriorityId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Assigned agent ID" @bind-Value="_halo.AgentId" Min="1" Clearable="true" />
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="ConnectWise">
+                        <MudNumericField T="int?" Label="New status ID" @bind-Value="_connectWise.StatusId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Ticket type ID" @bind-Value="_connectWise.TypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Priority ID" @bind-Value="_connectWise.PriorityId" Min="1" Clearable="true" />
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="Autotask">
+                        <MudNumericField T="int?" Label="Queue ID" @bind-Value="_autotask.QueueId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Ticket type ID" @bind-Value="_autotask.TicketTypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Issue type ID" @bind-Value="_autotask.IssueTypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Priority ID" @bind-Value="_autotask.PriorityId" Min="1" Clearable="true" />
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="NinjaOne">
+                        <MudNumericField T="int?" Label="Ticket form ID" @bind-Value="_ninjaOne.TicketFormId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="New status ID" @bind-Value="_ninjaOne.NewStatusId" Min="1" Clearable="true" />
+                        <MudSelect T="string" Label="Ticket type" @bind-Value="_ninjaOne.TicketType" Clearable="true">
+                            @foreach (var value in NinjaOneOptions.TicketTypes) { <MudSelectItem T="string" Value="@value">@value</MudSelectItem> }
+                        </MudSelect>
+                        <MudSelect T="string" Label="Priority" @bind-Value="_ninjaOne.Priority" Clearable="true">
+                            @foreach (var value in NinjaOneOptions.Priorities) { <MudSelectItem T="string" Value="@value">@value</MudSelectItem> }
+                        </MudSelect>
+                        <MudSelect T="string" Label="Severity" @bind-Value="_ninjaOne.Severity" Clearable="true">
+                            @foreach (var value in NinjaOneOptions.Severities) { <MudSelectItem T="string" Value="@value">@value</MudSelectItem> }
+                        </MudSelect>
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="SuperOps">
+                        <MudTextField T="string" Label="Request type" @bind-Value="_superOps.RequestType" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="New status" @bind-Value="_superOps.NewStatus" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="Priority" @bind-Value="_superOps.Priority" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="Urgency" @bind-Value="_superOps.Urgency" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="Category" @bind-Value="_superOps.Category" Clearable="true" MaxLength="200" />
+                    </MudExpansionPanel>
+                </MudExpansionPanels>
             }
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Quiet hours</MudText>
@@ -319,6 +399,14 @@
     private AlertTicketMode _ticketMode = AlertTicketMode.FollowRules;
     private AlertTicketPsaMode _ticketPsaMode = AlertTicketPsaMode.All;
     private readonly HashSet<PsaKind> _selectedTicketPsas = [];
+    private int _ticketDefaultChoice;
+    private int? _ticketGroupToAdd;
+    private Dictionary<int, bool> _ticketGroups = [];
+    private HaloTicketOverrides _halo = new();
+    private ConnectWiseTicketOverrides _connectWise = new();
+    private AutotaskTicketOverrides _autotask = new();
+    private NinjaOneTicketOverrides _ninjaOne = new();
+    private SuperOpsTicketOverrides _superOps = new();
     private AlertQuietMode _quietMode = AlertQuietMode.Off;
     private TimeSpan? _quietStart;
     private TimeSpan? _quietEnd;
@@ -382,6 +470,13 @@
             _selectedDestinations.UnionWith(input.DestinationIds ?? []);
             _ticketPsaMode = input.TicketPsaMode;
             _selectedTicketPsas.UnionWith(input.TicketPsaIds ?? []);
+            _ticketDefaultChoice = input.TicketPolicy?.Default switch { true => 1, false => 2, null => 0 };
+            _ticketGroups = input.TicketPolicy?.Groups.ToDictionary() ?? [];
+            _halo = input.TicketOverrides?.Halo ?? new();
+            _connectWise = input.TicketOverrides?.ConnectWise ?? new();
+            _autotask = input.TicketOverrides?.Autotask ?? new();
+            _ninjaOne = input.TicketOverrides?.NinjaOne ?? new();
+            _superOps = input.TicketOverrides?.SuperOps ?? new();
             _quietMode = input.QuietMode;
             _quietStart = input.QuietStartMinutes is { } quietStartMinutes ? TimeSpan.FromMinutes(quietStartMinutes) : null;
             _quietEnd = input.QuietEndMinutes is { } quietEndMinutes ? TimeSpan.FromMinutes(quietEndMinutes) : null;
@@ -457,6 +552,42 @@
 
     private static int? MinutesOf(TimeSpan? time) => time is { } value ? (int)value.TotalMinutes : null;
 
+    private void AddTicketGroup()
+    {
+        if (_ticketGroupToAdd is { } groupId)
+        {
+            _ticketGroups[groupId] = true;
+            _ticketGroupToAdd = null;
+        }
+    }
+
+    private AlertTicketPolicyOverrides? TicketPolicy()
+    {
+        bool? defaultDecision = _ticketDefaultChoice switch { 1 => true, 2 => false, _ => null };
+        return defaultDecision is null && _ticketGroups.Count == 0
+            ? null
+            : new AlertTicketPolicyOverrides { Default = defaultDecision, Groups = _ticketGroups.ToDictionary() };
+    }
+
+    private PsaTicketOverrides? TicketOverrides()
+    {
+        static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        _superOps.RequestType = Clean(_superOps.RequestType);
+        _superOps.NewStatus = Clean(_superOps.NewStatus);
+        _superOps.Priority = Clean(_superOps.Priority);
+        _superOps.Urgency = Clean(_superOps.Urgency);
+        _superOps.Category = Clean(_superOps.Category);
+        var overrides = new PsaTicketOverrides
+        {
+            Halo = _halo == new HaloTicketOverrides() ? null : _halo,
+            ConnectWise = _connectWise == new ConnectWiseTicketOverrides() ? null : _connectWise,
+            Autotask = _autotask == new AutotaskTicketOverrides() ? null : _autotask,
+            NinjaOne = _ninjaOne == new NinjaOneTicketOverrides() ? null : _ninjaOne,
+            SuperOps = _superOps == new SuperOpsTicketOverrides() ? null : _superOps
+        };
+        return overrides == new PsaTicketOverrides() ? null : overrides;
+    }
+
     private void ToggleEscalationDestination(int id, bool chosen)
     {
         if (chosen)
@@ -523,8 +654,27 @@
                 _destinationMode, [.. _selectedDestinations], _kind.HasDomainScope ? _ticketMode : AlertTicketMode.FollowRules,
                 _quietMode, MinutesOf(_quietStart), MinutesOf(_quietEnd), _quietIgnoredForCritical, _escalateAfter, [.. _escalationDestinations],
                 _kind.HasDomainScope ? _ticketPsaMode : AlertTicketPsaMode.All,
-                _kind.HasDomainScope ? [.. _selectedTicketPsas] : []);
+                _kind.HasDomainScope ? [.. _selectedTicketPsas] : [],
+                _kind.HasDomainScope ? TicketOverrides() : null,
+                _kind.HasDomainScope ? TicketPolicy() : null);
             await using var db = await DbFactory.CreateDbContextAsync();
+            var problems = AlertRuleValidator.Problems(Kind, input);
+            if (problems.Count > 0) throw new AlertRuleValidationException(problems);
+            var previousJson = RuleId is { } existingId
+                ? await db.AlertRules.AsNoTracking().Where(rule => rule.Id == existingId).Select(rule => rule.TicketOverridesJson).SingleAsync()
+                : null;
+            var previousOverrides = previousJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<PsaTicketOverrides>(previousJson);
+            IReadOnlyList<string> ticketProblems;
+            try
+            {
+                ticketProblems = await TicketOverrideValidator.ProblemsAsync(db, previousOverrides, input.TicketOverrides);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or NinjaOneConnectionLostException)
+            {
+                Logger.LogWarning(exception, "Could not validate ticket overrides for alert rule {RuleId}.", RuleId);
+                throw new AlertRuleValidationException(["Could not validate ticket overrides against the PSA. Check its connection and try again."]);
+            }
+            if (ticketProblems.Count > 0) throw new AlertRuleValidationException(ticketProblems);
             var actor = await AuditActorAccessor.GetAsync();
             if (RuleId is { } ruleId)
             {

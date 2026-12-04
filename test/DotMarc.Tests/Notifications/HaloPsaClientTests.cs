@@ -307,6 +307,27 @@ public sealed class HaloPsaClientTests
     }
 
     [Fact]
+    public async Task CreateTicketAsync_UsesRuleOverridesAndFallsBackForOtherFields()
+    {
+        var (client, handler) = CreateClient();
+        handler.ResponseBodies.Enqueue("""{"access_token":"the-token","expires_in":3600}""");
+        handler.ResponseBodies.Enqueue("""{"id":4242}""");
+        var settings = Settings;
+        settings.TicketTypeId = 2;
+        settings.DefaultPriorityId = 3;
+        settings.AssignedAgentId = 4;
+
+        await client.CreateTicketAsync(settings, 7, "contoso.io", "MissedReport", "t", "m",
+            overrides: new DotMarc.Psa.HaloTicketOverrides { TicketTypeId = 9, AgentId = 10 });
+
+        using var sent = System.Text.Json.JsonDocument.Parse(handler.RequestBodies[1]);
+        var ticket = Assert.Single(sent.RootElement.EnumerateArray());
+        Assert.Equal(9, ticket.GetProperty("tickettype_id").GetInt32());
+        Assert.Equal(3, ticket.GetProperty("priority_id").GetInt32());
+        Assert.Equal(10, ticket.GetProperty("agent_id").GetInt32());
+    }
+
+    [Fact]
     public async Task CreateTicketAsync_WithNoConfiguredAgent_LeavesAssignmentToHalo()
     {
         // No agent_id at all, so Halo's own routing (round robin, a rule, the type's default) decides.

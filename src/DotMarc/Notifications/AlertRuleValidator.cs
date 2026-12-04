@@ -26,7 +26,9 @@ public sealed record AlertRuleInput(
     int? EscalateAfterMinutes = null,
     IReadOnlyList<int>? EscalationDestinationIds = null,
     AlertTicketPsaMode TicketPsaMode = AlertTicketPsaMode.All,
-    IReadOnlyList<DotMarc.Psa.PsaKind>? TicketPsaIds = null);
+    IReadOnlyList<DotMarc.Psa.PsaKind>? TicketPsaIds = null,
+    DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
+    AlertTicketPolicyOverrides? TicketPolicy = null);
 
 /// <summary>Checks a rule against its kind's description. Every problem is a sentence that names the field, so a person can fix it
 /// without guessing; all problems are returned, not just the first.</summary>
@@ -91,6 +93,20 @@ public static class AlertRuleValidator
         if (input.TicketPsaIds is { } psaIds && psaIds.Any(psa => !Enum.IsDefined(psa)))
         {
             problems.Add("A selected ticket PSA is not a known PSA.");
+        }
+        if (input.TicketOverrides is { } ticketOverrides)
+        {
+            problems.AddRange(ticketOverrides.Problems());
+            if (!definition.HasDomainScope)
+            {
+                problems.Add("Ticket overrides only apply to domain alerts.");
+            }
+        }
+        if (input.TicketPolicy is { } ticketPolicy)
+        {
+            if (!definition.HasDomainScope) problems.Add("Ticket policy overrides only apply to domain alerts.");
+            if (ticketPolicy.Groups is null) problems.Add("Ticket policy groups must be provided.");
+            else if (ticketPolicy.Groups.Keys.Any(id => id <= 0)) problems.Add("Ticket policy group IDs must be positive.");
         }
 
         foreach (var (key, value) in input.Parameters)

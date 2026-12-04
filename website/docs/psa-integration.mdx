@@ -34,7 +34,9 @@ If a PSA's companies can't be loaded, the page says which PSA and why, and that 
 
 Ticket creation follows the alert rule's **Ticket mode** first: **Never open a ticket** suppresses it, **Always open a ticket** overrides the ticket switches but still needs a ready PSA connection and company mapping, and **Follow the ticket rules** uses the group/global settings below. See [Alert rules: Tickets](./alert-rules.mdx#tickets). Existing-open-ticket suppression still applies.
 
-Most domain alert types create tickets by default. Nameserver changes, new senders awaiting review and the three metric alert types do not; system alerts about API key expiry, client report failure and PSA connection loss also default to no tickets. To change the ticket rules, open **Manage > Alerts & PSA > Settings**. **Which alerts create tickets** lists each alert type with a switch, and applies to every PSA when the alert rule follows ticket rules. The alert is still recorded, and notification delivery still follows its destinations and quiet hours.
+An alert rule can also select which PSAs may receive its tickets, override ticket fields for each PSA, and set its own default and Group ticket decisions. Existing rules allow all PSAs after an upgrade and inherit their existing global and Group ticket settings.
+
+Most domain alert types create tickets by default. Nameserver changes, new senders awaiting review and the three metric alert types do not; system alerts about API key expiry, client report failure and PSA connection loss also default to no tickets. To change the shared defaults, open **Manage > Alerts & PSA > Settings**. **Which alerts create tickets** lists each alert type with a switch. Rules and groups can override it for each PSA. The alert is still recorded, and notification delivery still follows its destinations and quiet hours.
 
 A Group can override this for its own domains. On **Manage > Groups**, a Group linked to a company has a **Ticket rules** button. For each alert type choose *Use default* (follow the Settings tab of Alerts & PSA), *Always create tickets* or *Never create tickets*. A Group with overrides shows a badge such as "2 overrides".
 

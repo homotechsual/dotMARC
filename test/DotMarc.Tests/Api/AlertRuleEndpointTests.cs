@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using DotMarc.Api;
 using DotMarc.Data;
 using DotMarc.Notifications;
+using DotMarc.Psa;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -43,7 +44,9 @@ public sealed class AlertRuleEndpointTests : IAsyncLifetime
             [new AlertRuleScopeInput(AlertRuleScopeTarget.Group, group.Id, false)],
             AlertDestinationMode.Selected, [teams.Id], AlertTicketMode.Always,
             AlertQuietMode.Hold, 1320, 420, false, 30, [slack.Id],
-            AlertTicketPsaMode.Selected, [DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise]));
+            AlertTicketPsaMode.Selected, [PsaKind.HaloPsa, PsaKind.ConnectWise],
+            new PsaTicketOverrides { Halo = new HaloTicketOverrides { PriorityId = 3 } },
+            new AlertTicketPolicyOverrides { Default = false, Groups = new() { [group.Id] = true } }));
         return (rule.Id, teams.Id, group.Id);
     }
 
@@ -62,6 +65,9 @@ public sealed class AlertRuleEndpointTests : IAsyncLifetime
         Assert.Equal(("Selected", "Always"), (rule.DestinationMode, rule.TicketMode));
         Assert.Equal("Selected", rule.TicketPsaMode);
         Assert.Equal(["ConnectWise", "HaloPsa"], rule.TicketPsas.OrderBy(psa => psa).ToList());
+        Assert.Equal(3, rule.TicketOverrides!.Halo!.PriorityId);
+        Assert.False(rule.TicketPolicy!.Default);
+        Assert.True(rule.TicketPolicy.Groups[groupId]);
         Assert.Equal([new ApiNamedRef(teamsId, "Aurora weekly Teams")], rule.Destinations);
         Assert.Equal(new ApiQuietHours("Hold", "22:00", "07:00", false), rule.QuietHours);
         Assert.Equal(30, rule.Escalation.AfterMinutes);

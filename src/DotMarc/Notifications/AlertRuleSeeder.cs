@@ -43,79 +43,13 @@ public static class AlertRuleSeeder
         }
 
         await MaterialiseAsync(context, settings, cancellationToken).ConfigureAwait(false);
-        await MigrateLegacyTicketRulesAsync(context, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Moves the retired global/group ticket switches into per-rule ticket modes once, preserving the old hierarchy:
-    /// a global setting becomes the default rule's mode and each group override becomes a scoped rule ahead of the default.</summary>
-    private static async Task MigrateLegacyTicketRulesAsync(DotMarcDbContext context, CancellationToken cancellationToken)
-    {
-        var legacy = await context.AlertTicketRules.ToListAsync(cancellationToken).ConfigureAwait(false);
-        if (legacy.Count == 0)
-        {
-            return;
-        }
-
-        var defaults = await context.AlertRules.Where(rule => rule.DefaultKey != null).Include(rule => rule.Scope).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var groups = await context.Groups.AsNoTracking().ToDictionaryAsync(group => group.Id, group => group.Name, cancellationToken).ConfigureAwait(false);
-
-        foreach (var global in legacy.Where(rule => rule.GroupId is null))
-        {
-            var defaultRule = defaults.SingleOrDefault(rule => rule.Kind == global.AlertType);
-            if (defaultRule is not null)
-            {
-                defaultRule.TicketMode = global.CreateTicket ? AlertTicketMode.Always : AlertTicketMode.Never;
-            }
-        }
-
-        foreach (var overrideRule in legacy.Where(rule => rule.GroupId is not null))
-        {
-            var defaultRule = defaults.SingleOrDefault(rule => rule.Kind == overrideRule.AlertType);
-            var groupId = overrideRule.GroupId!.Value;
-            if (defaultRule is null || !groups.TryGetValue(groupId, out var groupName))
-            {
-                continue;
-            }
-
-            var name = $"Legacy ticket rule: {groupName}";
-            var alreadyExists = await context.AlertRules.AnyAsync(rule =>
-                rule.Kind == overrideRule.AlertType &&
-                rule.Name == name &&
-                rule.Scope.Any(entry => entry.Target == AlertRuleScopeTarget.Group && entry.TargetId == groupId),
-                cancellationToken).ConfigureAwait(false);
-            if (alreadyExists)
-            {
-                continue;
-            }
-
-            var siblingPosition = await context.AlertRules
-                .Where(rule => rule.Kind == overrideRule.AlertType)
-                .MinAsync(rule => (int?)rule.Position, cancellationToken).ConfigureAwait(false) ?? 0;
-            context.AlertRules.Add(new AlertRule
-            {
-                Kind = overrideRule.AlertType,
-                Name = name,
-                Enabled = defaultRule.Enabled,
-                Severity = defaultRule.Severity,
-                Position = siblingPosition - 10,
-                StopProcessing = true,
-                CooldownMinutes = defaultRule.CooldownMinutes,
-                AutoCloseDays = defaultRule.AutoCloseDays,
-                ParametersJson = defaultRule.ParametersJson,
-                DestinationMode = defaultRule.DestinationMode,
-                TicketMode = overrideRule.CreateTicket ? AlertTicketMode.Always : AlertTicketMode.Never,
-                TicketPsaMode = AlertTicketPsaMode.All,
-                QuietMode = defaultRule.QuietMode,
-                QuietStartMinutes = defaultRule.QuietStartMinutes,
-                QuietEndMinutes = defaultRule.QuietEndMinutes,
-                QuietIgnoredForCritical = defaultRule.QuietIgnoredForCritical,
-                EscalateAfterMinutes = defaultRule.EscalateAfterMinutes,
-                Scope = [new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Group, TargetId = groupId, Exclude = false }]
-            });
-        }
-
-        context.AlertTicketRules.RemoveRange(legacy);
-        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await context.Database.ExecuteSqlRawAsync(
+            """
+            UPDATE "AlertTicketRules" AS ticket
+            SET "AlertRuleId" = rule."Id"
+            FROM "AlertRules" AS rule
+            WHERE ticket."AlertRuleId" IS NULL AND ticket."AlertType" = rule."DefaultKey"
+            """, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Two instances starting together both try the insert: the unique <see cref="AlertRule.DefaultKey"/> index makes one

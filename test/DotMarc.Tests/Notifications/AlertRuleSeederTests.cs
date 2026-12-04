@@ -1,7 +1,12 @@
+using DotMarc.Audit;
 using DotMarc.Data;
 using DotMarc.Notifications;
+using DotMarc.Psa;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace DotMarc.Tests.Notifications;
@@ -55,27 +60,165 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Seeding_MigratesLegacyGlobalAndGroupTicketRulesIntoPerRuleModes()
+    public async Task Upgrade_PreservesAlertRulesAndPerPsaTicketPolicy()
+    {
+        int customRuleId;
+        int haloGroupId;
+        await using (var before = CreateContext())
+        {
+            await AlertRuleSeeder.EnsureDefaultPackAsync(before, CancellationToken.None);
+            var haloGroup = new Group { Name = "Halo group", PsaCompanyLinks = [Link(PsaKind.HaloPsa, "7")] };
+            var cwGroup = new Group { Name = "ConnectWise group", PsaCompanyLinks = [Link(PsaKind.ConnectWise, "250")] };
+            before.Domains.AddRange(
+                new Domain { Name = "multi.example", FirstSeenUtc = DateTimeOffset.UtcNow, Groups = [haloGroup, cwGroup] },
+                new Domain { Name = "direct.example", FirstSeenUtc = DateTimeOffset.UtcNow, Groups = [cwGroup], PsaCompanyLinks = [Link(PsaKind.HaloPsa, "99")] },
+                new Domain { Name = "ungrouped.example", FirstSeenUtc = DateTimeOffset.UtcNow, PsaCompanyLinks = [Link(PsaKind.HaloPsa, "100")] });
+            await before.SaveChangesAsync();
+            haloGroupId = haloGroup.Id;
+
+            var customRule = new AlertRule
+            {
+                Kind = AlertTypes.MissedReport, Name = "Custom missing report", Severity = "Critical", Position = -10,
+                TicketMode = AlertTicketMode.FollowRules, CooldownMinutes = 45, ParametersJson = """{"days":"5"}""",
+                QuietMode = AlertQuietMode.Hold, QuietStartMinutes = 60, QuietEndMinutes = 120,
+                EscalateAfterMinutes = 90,
+                Scope = [new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Group, TargetId = haloGroup.Id }]
+            };
+            before.AlertRules.Add(customRule);
+            (await before.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport)).TicketMode = AlertTicketMode.Always;
+            var never = await before.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.NameserversChanged);
+            never.Enabled = true;
+            never.TicketMode = AlertTicketMode.Never;
+            before.AlertTicketRules.AddRange(
+                new AlertTicketRule { AlertType = AlertTypes.MissedReport, CreateTicket = false },
+                new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = haloGroup.Id, CreateTicket = false },
+                new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = cwGroup.Id, CreateTicket = true },
+                new AlertTicketRule { AlertType = AlertTypes.SpfRecordBroken, CreateTicket = false },
+                new AlertTicketRule { AlertType = AlertTypes.SpfRecordBroken, GroupId = cwGroup.Id, CreateTicket = true },
+                new AlertTicketRule { AlertType = AlertTypes.NameserversChanged, CreateTicket = true },
+                new AlertTicketRule { AlertType = "RetiredType", CreateTicket = false });
+            await before.SaveChangesAsync();
+            customRuleId = customRule.Id;
+            var existing = NewAlert("historic.example", AlertTypes.MissedReport, resolved: false, ruleId: customRuleId);
+            before.AlertEvents.Add(existing);
+            await before.SaveChangesAsync();
+            before.AlertTickets.Add(new AlertTicket { AlertEventId = existing.Id, Psa = PsaKind.HaloPsa, TicketId = "existing", IsOpen = true });
+            await before.SaveChangesAsync();
+
+            await before.GetService<IMigrator>().MigrateAsync("20261201130104_AddDomainMailExpectationsAndReturnPaths");
+        }
+
+        await using var context = CreateContext();
+        await context.Database.MigrateAsync();
+        var rules = await AlertRuleSet.LoadAsync(context, CancellationToken.None);
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+
+        var custom = await context.AlertRules.Include(rule => rule.Scope).SingleAsync(rule => rule.Id == customRuleId);
+        Assert.Equal("Custom missing report", custom.Name);
+        Assert.Equal("Critical", custom.Severity);
+        Assert.Equal(-10, custom.Position);
+        Assert.True(custom.StopProcessing);
+        Assert.Equal(45, custom.CooldownMinutes);
+        Assert.Equal("""{"days":"5"}""", custom.ParametersJson);
+        Assert.Equal(AlertQuietMode.Hold, custom.QuietMode);
+        Assert.Equal(60, custom.QuietStartMinutes);
+        Assert.Equal(120, custom.QuietEndMinutes);
+        Assert.Equal(90, custom.EscalateAfterMinutes);
+        Assert.Equal(haloGroupId, Assert.Single(custom.Scope).TargetId);
+        Assert.Equal(AlertTicketMode.FollowRules, custom.TicketMode);
+        Assert.Equal(AlertTicketPsaMode.All, custom.TicketPsaMode);
+        Assert.Equal(AlertRuleKinds.All.Count + 1, await context.AlertRules.CountAsync());
+        Assert.Equal(7, await context.AlertTicketRules.CountAsync());
+        var defaultsByKind = await context.AlertRules.Where(rule => rule.DefaultKey != null)
+            .ToDictionaryAsync(rule => rule.DefaultKey!, rule => rule.Id);
+        var ticketRules = await context.AlertTicketRules.AsNoTracking().ToListAsync();
+        Assert.All(ticketRules.Where(rule => rule.AlertType != "RetiredType"),
+            rule => Assert.Equal(defaultsByKind[rule.AlertType], rule.AlertRuleId));
+        Assert.Null(ticketRules.Single(rule => rule.AlertType == "RetiredType").AlertRuleId);
+        var existingAlert = await context.AlertEvents.SingleAsync();
+        Assert.Equal(customRuleId, existingAlert.AlertRuleId);
+        Assert.True((await context.AlertTickets.SingleAsync()).IsOpen);
+        Assert.Equal("existing", (await context.AlertTickets.SingleAsync()).TicketId);
+
+        var halo = new FakePsaProvider(PsaKind.HaloPsa);
+        var connectWise = new FakePsaProvider(PsaKind.ConnectWise);
+        var service = new PsaTicketService([halo, connectWise], NullLogger<PsaTicketService>.Instance);
+        foreach (var (name, kind, expectedRuleId) in new[]
+        {
+            ("multi.example", AlertTypes.MissedReport, customRuleId),
+            ("direct.example", AlertTypes.SpfRecordBroken, 0),
+            ("ungrouped.example", AlertTypes.MissedReport, 0),
+            ("ungrouped.example", AlertTypes.NameserversChanged, 0)
+        })
+        {
+            var domain = await PsaCompanyResolver.IncludeLinks(context.Domains).AsNoTracking().SingleAsync(candidate => candidate.Name == name);
+            var facts = new DomainFacts(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), new HashSet<int>());
+            var rule = Assert.Single(rules.For(kind, facts)).Rule;
+            if (expectedRuleId != 0)
+            {
+                Assert.Equal(expectedRuleId, rule.Id);
+            }
+            else
+            {
+                Assert.Equal(kind, rule.DefaultKey);
+            }
+
+            await service.CreateTicketsAsync(context, NewAlert(name, kind, resolved: false, ruleId: rule.Id));
+        }
+
+        Assert.Equal(["ungrouped.example"], halo.Created.Select(request => request.DomainName));
+        Assert.Equal(["multi.example", "direct.example"], connectWise.Created.Select(request => request.DomainName));
+
+        context.ChangeTracker.Clear();
+        await AlertTicketRuleService.SetGlobalAsync(context, AuditActor.ForSystem("Test"), AlertTypes.SpfRecordBroken, true);
+        await AlertTicketRuleService.SetForGroupAsync(context, AuditActor.ForSystem("Test"), haloGroupId, AlertTypes.MissedReport, true);
+        await using var firstSeeder = CreateContext();
+        await using var secondSeeder = CreateContext();
+        await Task.WhenAll(
+            AlertRuleSeeder.EnsureDefaultPackAsync(firstSeeder, CancellationToken.None),
+            AlertRuleSeeder.EnsureDefaultPackAsync(secondSeeder, CancellationToken.None));
+        Assert.True((await AlertTicketRuleService.GetGlobalAsync(context))[AlertTypes.SpfRecordBroken]);
+        Assert.True((await AlertTicketRuleService.GetForGroupAsync(context, haloGroupId))[AlertTypes.MissedReport]);
+        Assert.Equal(AlertTicketMode.FollowRules, (await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.SpfRecordBroken)).TicketMode);
+        Assert.Equal(AlertRuleKinds.All.Count + 1, await context.AlertRules.CountAsync());
+
+        var spfRule = rules.For(AlertTypes.SpfRecordBroken, DomainFacts.None).Single().Rule;
+        await service.CreateTicketsAsync(context, NewAlert("direct.example", AlertTypes.SpfRecordBroken, resolved: false, ruleId: spfRule.Id));
+        await service.CreateTicketsAsync(context, NewAlert("multi.example", AlertTypes.MissedReport, resolved: false, ruleId: customRuleId));
+        Assert.Equal(["ungrouped.example", "direct.example", "multi.example"], halo.Created.Select(request => request.DomainName));
+    }
+
+    [Fact]
+    public async Task Seeding_AttachesLegacyTicketSettingsCreatedBeforeTheDefaultPack()
+    {
+        await using var context = CreateContext();
+        context.AlertTicketRules.Add(new AlertTicketRule { AlertType = AlertTypes.MissedReport, CreateTicket = false });
+        await context.SaveChangesAsync();
+
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+        context.ChangeTracker.Clear();
+
+        var rule = await context.AlertRules.Include(rule => rule.SharedTicketRules)
+            .SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        Assert.False(Assert.Single(rule.SharedTicketRules).CreateTicket);
+    }
+
+    [Fact]
+    public async Task TicketSettings_CannotBeAttachedToAnUnrelatedRule()
     {
         await using var context = CreateContext();
         await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
-        var group = new Group { Name = "Client A" };
-        context.Groups.Add(group);
-        await context.SaveChangesAsync();
-        context.AlertTicketRules.AddRange(
-            new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = null, CreateTicket = false },
-            new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = group.Id, CreateTicket = true });
-        await context.SaveChangesAsync();
+        var other = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.SpfRecordBroken);
+        context.AlertTicketRules.Add(new AlertTicketRule
+        {
+            AlertType = AlertTypes.MissedReport, AlertRuleId = other.Id, CreateTicket = false
+        });
 
-        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
-
-        var defaultRule = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
-        var scopedRule = await context.AlertRules.Include(rule => rule.Scope).SingleAsync(rule => rule.Name == "Legacy ticket rule: Client A");
-        Assert.Equal(AlertTicketMode.Never, defaultRule.TicketMode);
-        Assert.Equal(AlertTicketMode.Always, scopedRule.TicketMode);
-        Assert.Equal([group.Id], scopedRule.Scope.Where(entry => !entry.Exclude).Select(entry => entry.TargetId));
-        Assert.Empty(await context.AlertTicketRules.ToListAsync());
+        await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
     }
+
+    private static PsaCompanyLink Link(PsaKind psa, string companyId) =>
+        new() { Psa = psa, CompanyId = companyId, CompanyName = $"Company {companyId}" };
 
     [Fact]
     public async Task Seeding_IsIdempotent()

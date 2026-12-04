@@ -6,7 +6,7 @@ public sealed record PsaCompany(string Id, string Name);
 /// <summary>One choice in a PSA pick-list (board, queue, status, priority and so on).</summary>
 public sealed record PsaOption(int Id, string Name);
 
-public sealed record PsaTicketRequest(string CompanyId, string DomainName, string AlertType, string Title, string Message)
+public sealed record PsaTicketRequest(string CompanyId, string DomainName, string AlertType, string Title, string Message, PsaTicketOverrides? Overrides = null)
 {
     /// <summary>The ticket body: the alert's message, then where it came from.</summary>
     public string Body => $"{Message}\n\nDomain: {DomainName}\nAlert type: {AlertType}\nRaised automatically by dotMARC.";

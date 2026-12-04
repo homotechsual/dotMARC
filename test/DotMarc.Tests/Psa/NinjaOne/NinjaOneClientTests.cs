@@ -79,6 +79,22 @@ public sealed class NinjaOneClientTests
     }
 
     [Fact]
+    public async Task CreateTicket_UsesRuleOverridesAndFallsBackForOtherFields()
+    {
+        var (client, handler, _) = Create();
+        handler.ResponseBodies.Enqueue(OpenTicketJson);
+        var overrides = new PsaTicketOverrides { NinjaOne = new NinjaOneTicketOverrides { TicketFormId = 2, Priority = "URGENT", Severity = "CRITICAL" } };
+
+        await client.CreateTicketAsync(Settings(), new PsaTicketRequest("7", "contoso.com", "SpfRecordBroken", "t", "m", overrides));
+
+        var body = handler.RequestBodies[1];
+        Assert.Contains("\"ticketFormId\":2", body);
+        Assert.Contains("\"status\":\"1000\"", body);
+        Assert.Contains("\"priority\":\"URGENT\"", body);
+        Assert.Contains("\"severity\":\"CRITICAL\"", body);
+    }
+
+    [Fact]
     public async Task AddComment_SendsAPrivateCommentAsMultipart()
     {
         var (client, handler, _) = Create();

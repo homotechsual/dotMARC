@@ -55,10 +55,10 @@ public sealed class AutotaskClient(HttpClient httpClient, ISecretStore secretSto
             int.Parse(request.CompanyId, CultureInfo.InvariantCulture),
             Truncate(request.Title, 255),
             Truncate(request.Body, 8000),
-            settings.QueueId!.Value,
-            settings.TicketTypeId!.Value,
-            settings.IssueTypeId,
-            settings.PriorityId!.Value,
+            (request.Overrides?.Autotask?.QueueId ?? settings.QueueId)!.Value,
+            (request.Overrides?.Autotask?.TicketTypeId ?? settings.TicketTypeId)!.Value,
+            request.Overrides?.Autotask?.IssueTypeId ?? settings.IssueTypeId,
+            (request.Overrides?.Autotask?.PriorityId ?? settings.PriorityId)!.Value,
             AutotaskSettings.NewStatus,
             // Autotask requires a due date unless the ticket category sets one.
             timeProvider.GetUtcNow().AddDays(1));

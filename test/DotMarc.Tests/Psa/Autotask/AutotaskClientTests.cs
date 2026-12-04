@@ -163,6 +163,24 @@ public sealed class AutotaskClientTests
     }
 
     [Fact]
+    public async Task CreateTicket_UsesRuleOverridesAndFallsBackForOtherFields()
+    {
+        var (client, handler, _) = Create();
+        handler.ResponseBodies.Enqueue(ZoneResponse);
+        handler.ResponseBodies.Enqueue("{\"itemId\":9001}");
+        var overrides = new PsaTicketOverrides { Autotask = new AutotaskTicketOverrides { QueueId = 42, IssueTypeId = 13, PriorityId = 4 } };
+
+        await client.CreateTicketAsync(Settings, new PsaTicketRequest("31", "contoso.io", "MissedReport", "t", "m", overrides));
+
+        using var body = JsonDocument.Parse(handler.RequestBodies[1]);
+        var root = body.RootElement;
+        Assert.Equal(42, root.GetProperty("queueID").GetInt32());
+        Assert.Equal(1, root.GetProperty("ticketType").GetInt32());
+        Assert.Equal(13, root.GetProperty("issueType").GetInt32());
+        Assert.Equal(4, root.GetProperty("priority").GetInt32());
+    }
+
+    [Fact]
     public async Task CreateTicket_WithNoIssueType_LeavesItOut()
     {
         var (client, handler, _) = Create();

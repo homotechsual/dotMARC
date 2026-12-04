@@ -25,6 +25,7 @@ public static class AlertRuleService
         await AddDuplicateNameProblemAsync(context, kind, input.Name, exceptRuleId: null, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownDestinationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownEscalationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
+        await AddUnknownTicketGroupsProblemAsync(context, input, null, problems, cancellationToken).ConfigureAwait(false);
         if (problems.Count > 0)
         {
             throw new AlertRuleValidationException(problems);
@@ -49,6 +50,8 @@ public static class AlertRuleService
             Destinations = [.. WantedDestinationIds(input).Select(id => new AlertRuleDestination { AlertDestinationId = id })],
             TicketPsaMode = input.TicketPsaMode,
             TicketPsas = [.. WantedTicketPsas(input).Select(psa => new AlertRulePsa { Psa = psa })],
+            TicketOverridesJson = input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides),
+            TicketPolicyJson = input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy),
             QuietMode = input.QuietMode,
             QuietStartMinutes = input.QuietStartMinutes,
             QuietEndMinutes = input.QuietEndMinutes,
@@ -71,6 +74,7 @@ public static class AlertRuleService
         await AddDuplicateNameProblemAsync(context, rule.Kind, input.Name, rule.Id, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownDestinationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownEscalationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
+        await AddUnknownTicketGroupsProblemAsync(context, input, rule.TicketPolicyJson, problems, cancellationToken).ConfigureAwait(false);
         if (problems.Count > 0)
         {
             throw new AlertRuleValidationException(problems);
@@ -88,6 +92,8 @@ public static class AlertRuleService
             .Field("Close after (days)", rule.AutoCloseDays, input.AutoCloseDays)
             .Field("Ticket mode", rule.TicketMode.ToString(), input.TicketMode.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), input.TicketPsaMode.ToString())
+            .Field("Ticket provider overrides", rule.TicketOverridesJson, input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides))
+            .Field("Ticket policy overrides", rule.TicketPolicyJson, input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy))
             .Field("Quiet mode", rule.QuietMode.ToString(), input.QuietMode.ToString())
             .Field("Quiet hours", QuietWindowText(rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes), QuietWindowText(input.QuietMode, input.QuietStartMinutes, input.QuietEndMinutes))
             .Field("Critical alerts ignore quiet hours", rule.QuietIgnoredForCritical, input.QuietIgnoredForCritical)
@@ -133,6 +139,8 @@ public static class AlertRuleService
         rule.ParametersJson = JsonSerializer.Serialize(newParameters);
         rule.TicketMode = input.TicketMode;
         rule.TicketPsaMode = input.TicketPsaMode;
+        rule.TicketOverridesJson = input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides);
+        rule.TicketPolicyJson = input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy);
         rule.DestinationMode = input.DestinationMode;
         rule.QuietMode = input.QuietMode;
         rule.QuietStartMinutes = input.QuietStartMinutes;
@@ -219,6 +227,8 @@ public static class AlertRuleService
             .Field("Close after (days)", rule.AutoCloseDays, shipped.AutoCloseDays)
             .Field("Ticket mode", rule.TicketMode.ToString(), AlertTicketMode.FollowRules.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), AlertTicketPsaMode.All.ToString())
+            .Field("Ticket provider overrides", rule.TicketOverridesJson, (string?)null)
+            .Field("Ticket policy overrides", rule.TicketPolicyJson, (string?)null)
             .Set("Destinations", DestinationLabels(rule.DestinationMode, oldDestinationIds, resetNames), DestinationLabels(AlertDestinationMode.All, [], resetNames))
             .Set("Ticket PSAs", rule.TicketPsaMode == AlertTicketPsaMode.All ? ["All PSAs"] : rule.TicketPsas.Select(link => link.Psa.DisplayName()), ["All PSAs"])
             .Field("Quiet mode", rule.QuietMode.ToString(), AlertQuietMode.Off.ToString())
@@ -241,6 +251,8 @@ public static class AlertRuleService
         rule.ParametersJson = JsonSerializer.Serialize(shipped.Parameters);
         rule.TicketMode = AlertTicketMode.FollowRules;
         rule.TicketPsaMode = AlertTicketPsaMode.All;
+        rule.TicketOverridesJson = null;
+        rule.TicketPolicyJson = null;
         rule.DestinationMode = AlertDestinationMode.All;
         (rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes, rule.QuietIgnoredForCritical, rule.EscalateAfterMinutes) = (AlertQuietMode.Off, null, null, true, null);
         ReplaceEscalationDestinations(rule, []);
@@ -359,6 +371,16 @@ public static class AlertRuleService
         if (known != wanted.Count)
         {
             problems.Add("A destination you chose to escalate to no longer exists. Reload the page and choose again.");
+        }
+    }
+
+    private static async Task AddUnknownTicketGroupsProblemAsync(DotMarcDbContext context, AlertRuleInput input, string? oldPolicy, List<string> problems, CancellationToken cancellationToken)
+    {
+        var oldGroups = oldPolicy is null ? [] : JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(oldPolicy)!.Groups.Keys.ToHashSet();
+        var added = input.TicketPolicy?.Groups?.Keys.Where(id => !oldGroups.Contains(id)).ToList() ?? [];
+        if (added.Count > 0 && await context.Groups.AsNoTracking().CountAsync(group => added.Contains(group.Id), cancellationToken).ConfigureAwait(false) != added.Count)
+        {
+            problems.Add("A group chosen for ticket policy no longer exists. Reload the page and choose again.");
         }
     }
 

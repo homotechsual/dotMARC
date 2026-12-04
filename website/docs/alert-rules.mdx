@@ -52,6 +52,12 @@ Each rule has a **Ticket mode** (for the kinds of alert that are about a domain)
 * **Never open a ticket**: this rule's alerts open no ticket, whatever the ticket rules say.
 * **Always open a ticket**: this rule's alerts open a ticket whatever the ticket rules say, provided a PSA is connected and the domain has a company there. With no company to put it under, no ticket is opened.
 
+For domain alert rules, choose **All PSAs** or select the PSAs eligible to receive tickets. Selecting none suppresses tickets for that rule. Existing rules use All PSAs after upgrading.
+
+When a rule follows ticket rules, it can override the default decision and add group-specific decisions. For each PSA, a rule's deciding-group override wins, then its rule-specific default; if neither is set, the shared group and global settings on the default alert rule apply. A domain's own PSA company bypasses group overrides for that PSA. On upgrade, existing shared settings are linked to their default alert rule, without changing the order or scope of any rule. Existing rules inherit those shared settings until given their own choices.
+
+Ticket field overrides let a rule choose ticket settings separately for each PSA. An empty field uses that PSA's configured default. When you change an ID or picklist name, dotMARC checks it against the PSA before saving; the PSA must be reachable. The demo does not contact PSAs, so it cannot save changes to those picklist fields. SuperOps has no request-type picklist, so its request type is checked for format only. dotMARC rejects known resolved and closed statuses, but make sure your chosen new-ticket status is open. ConnectWise status and type IDs must belong to its configured board; the board and closing settings remain shared. Unchanged fields are not rechecked when editing a rule.
+
 Because tickets are opened per alert, two stacked rules that both apply can open two tickets unless one of them is set to **Never**.
 
 ## Quiet hours

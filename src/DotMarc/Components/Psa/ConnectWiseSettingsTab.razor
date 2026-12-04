@@ -220,7 +220,7 @@ else
 
     private async Task LoadBoardOptionsAsync(ConnectWiseSettings saved, int boardId)
     {
-        _statuses = (await ConnectWiseClient.ListBoardStatusesAsync(saved, boardId)).ToList();
+        _statuses = (await ConnectWiseClient.ListBoardStatusesAsync(saved, boardId)).Select(status => new PsaOption(status.Id, status.Name)).ToList();
         _types = (await ConnectWiseClient.ListBoardTypesAsync(saved, boardId)).ToList();
     }
 

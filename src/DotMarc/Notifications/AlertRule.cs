@@ -61,6 +61,9 @@ public sealed class AlertRule
     public AlertTicketMode TicketMode { get; set; } = AlertTicketMode.FollowRules;
     public AlertTicketPsaMode TicketPsaMode { get; set; } = AlertTicketPsaMode.All;
     public List<AlertRulePsa> TicketPsas { get; set; } = [];
+    public string? TicketOverridesJson { get; set; }
+    public string? TicketPolicyJson { get; set; }
+    public List<AlertTicketRule> SharedTicketRules { get; set; } = [];
 
     public AlertQuietMode QuietMode { get; set; } = AlertQuietMode.Off;
 

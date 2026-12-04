@@ -152,7 +152,8 @@ public static class AlertRuleEndpoints
                     rule.QuietIgnoredForCritical),
                 new ApiEscalation(rule.EscalateAfterMinutes, Named(rule.EscalationDestinations.Select(link => link.AlertDestinationId))),
                 AlertRulePresentation.DescribeScope(rule, names, hasDomainScope),
-                [.. rule.Scope.Select(entry => new ApiRuleScopeEntry(entry.Target.ToString(), entry.TargetId, entry.Exclude))]);
+                [.. rule.Scope.Select(entry => new ApiRuleScopeEntry(entry.Target.ToString(), entry.TargetId, entry.Exclude))],
+                input.TicketOverrides, input.TicketPolicy);
         })];
     }
 }

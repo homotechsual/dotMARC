@@ -2,6 +2,7 @@ using System.Text.Json;
 using DotMarc.Audit;
 using DotMarc.Data;
 using DotMarc.Notifications;
+using DotMarc.Psa;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -116,6 +117,97 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
 
         Assert.Equal(AlertTicketPsaMode.Selected, rule.TicketPsaMode);
         Assert.Equal([DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise], rule.TicketPsas.Select(link => link.Psa).OrderBy(psa => psa));
+    }
+
+    [Fact]
+    public async Task TicketOverrides_RoundTripThroughAnUnrelatedEdit_AndReset()
+    {
+        var options = new PsaTicketOverrides { Halo = new HaloTicketOverrides { PriorityId = 7 }, NinjaOne = new NinjaOneTicketOverrides { Priority = "HIGH" } };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketOverrides = options });
+        await using var context = CreateContext();
+        var saved = await context.AlertRules.SingleAsync(rule => rule.Id == created.Id);
+        var input = AlertRulePresentation.ToInput(saved);
+        Assert.Equal(options, input.TicketOverrides);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, saved.Id, input with { Enabled = false });
+        context.ChangeTracker.Clear();
+        Assert.Equal(options, AlertRulePresentation.ToInput(await context.AlertRules.SingleAsync(rule => rule.Id == saved.Id)).TicketOverrides);
+
+        var defaultRule = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, defaultRule.Id, AlertRulePresentation.ToInput(defaultRule) with { TicketOverrides = options });
+        await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, defaultRule.Id);
+        Assert.Null((await context.AlertRules.SingleAsync(rule => rule.Id == defaultRule.Id)).TicketOverridesJson);
+    }
+
+    [Fact]
+    public async Task InvalidTicketOverrides_AreRejectedBeforeSaving()
+    {
+        var input = Input() with
+        {
+            TicketOverrides = new PsaTicketOverrides
+            {
+                Halo = new HaloTicketOverrides { PriorityId = -1 },
+                NinjaOne = new NinjaOneTicketOverrides { Priority = "invalid" },
+                SuperOps = new SuperOpsTicketOverrides { Category = " " }
+            }
+        };
+        var exception = await Assert.ThrowsAsync<AlertRuleValidationException>(() => CreateRuleAsync(AlertTypes.MissedReport, input));
+        Assert.Contains(exception.Problems, problem => problem.Contains("HaloPSA priority"));
+        Assert.Contains(exception.Problems, problem => problem.Contains("NinjaOne priority"));
+        Assert.Contains(exception.Problems, problem => problem.Contains("SuperOps category"));
+    }
+
+    [Fact]
+    public async Task TicketPolicy_RoundTripsAndRejectsAnUnknownNewGroup()
+    {
+        await using var context = CreateContext();
+        var group = new Group { Name = "Client A" };
+        context.Groups.Add(group);
+        await context.SaveChangesAsync();
+        var policy = new AlertTicketPolicyOverrides { Default = false, Groups = new() { [group.Id] = true } };
+        var created = await AlertRuleService.CreateAsync(context, TestActors.Admin, AlertTypes.MissedReport, Input() with { TicketPolicy = policy });
+        context.ChangeTracker.Clear();
+        var input = AlertRulePresentation.ToInput(await context.AlertRules.SingleAsync(rule => rule.Id == created.Id));
+        Assert.False(input.TicketPolicy!.Default);
+        Assert.True(input.TicketPolicy.Groups[group.Id]);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, created.Id, input with { Name = "Renamed" });
+        context.ChangeTracker.Clear();
+        Assert.True(AlertRulePresentation.ToInput(await context.AlertRules.SingleAsync(rule => rule.Id == created.Id)).TicketPolicy!.Groups[group.Id]);
+
+        var invalid = Input("Another") with { TicketPolicy = new AlertTicketPolicyOverrides { Groups = new() { [int.MaxValue] = true } } };
+        var exception = await Assert.ThrowsAsync<AlertRuleValidationException>(() => AlertRuleService.CreateAsync(context, TestActors.Admin, AlertTypes.MissedReport, invalid));
+        Assert.Contains(exception.Problems, problem => problem.Contains("group chosen for ticket policy"));
+    }
+
+    [Fact]
+    public async Task TicketPolicy_IsValidatedWithoutProviderOverrides()
+    {
+        var policy = new AlertTicketPolicyOverrides { Groups = new() { [0] = true } };
+        var domainError = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketPolicy = policy }));
+        Assert.Contains(domainError.Problems, problem => problem.Contains("group IDs must be positive"));
+
+        var nonDomainError = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.ApiKeyExpiring, Input() with { TicketPolicy = new AlertTicketPolicyOverrides() }));
+        Assert.Contains(nonDomainError.Problems, problem => problem.Contains("only apply to domain alerts"));
+
+        var nullGroups = JsonSerializer.Deserialize<AlertTicketPolicyOverrides>("""{"Groups":null}""")!;
+        var nullError = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketPolicy = nullGroups }));
+        Assert.Contains(nullError.Problems, problem => problem.Contains("groups must be provided"));
+    }
+
+    [Fact]
+    public async Task TicketOverrides_RejectKnownClosedStatuses()
+    {
+        var overrides = new PsaTicketOverrides
+        {
+            NinjaOne = new NinjaOneTicketOverrides { NewStatusId = DotMarc.Psa.NinjaOne.NinjaOneOptions.ResolvedStatusId },
+            SuperOps = new SuperOpsTicketOverrides { NewStatus = "closed" }
+        };
+        var exception = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketOverrides = overrides }));
+        Assert.Contains(exception.Problems, problem => problem.Contains("NinjaOne new ticket status"));
+        Assert.Contains(exception.Problems, problem => problem.Contains("SuperOps new ticket status"));
     }
 
     [Fact]

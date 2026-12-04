@@ -1492,6 +1492,12 @@ namespace DotMarc.Migrations
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("FollowRules");
 
+                    b.Property<string>("TicketOverridesJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TicketPolicyJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("TicketPsaMode")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1502,6 +1508,9 @@ namespace DotMarc.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("DefaultKey")
+                        .IsUnique();
+
+                    b.HasIndex("Id", "DefaultKey")
                         .IsUnique();
 
                     b.HasIndex("Kind", "Position");
@@ -1591,6 +1600,9 @@ namespace DotMarc.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("AlertRuleId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("AlertType")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1603,6 +1615,8 @@ namespace DotMarc.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AlertRuleId");
 
                     b.HasIndex("AlertType")
                         .IsUnique()
@@ -2883,6 +2897,11 @@ namespace DotMarc.Migrations
 
             modelBuilder.Entity("DotMarc.Notifications.AlertTicketRule", b =>
                 {
+                    b.HasOne("DotMarc.Notifications.AlertRule", null)
+                        .WithMany("SharedTicketRules")
+                        .HasForeignKey("AlertRuleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("DotMarc.Data.Group", null)
                         .WithMany()
                         .HasForeignKey("GroupId")
@@ -3013,6 +3032,8 @@ namespace DotMarc.Migrations
                     b.Navigation("EscalationDestinations");
 
                     b.Navigation("Scope");
+
+                    b.Navigation("SharedTicketRules");
 
                     b.Navigation("TicketPsas");
                 });

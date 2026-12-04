@@ -136,7 +136,9 @@ public static class AlertRulePresentation
             rule.DestinationMode, [.. rule.Destinations.Select(link => link.AlertDestinationId)], rule.TicketMode,
             rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes, rule.QuietIgnoredForCritical, rule.EscalateAfterMinutes,
             [.. rule.EscalationDestinations.Select(link => link.AlertDestinationId)],
-            rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)]);
+            rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)],
+            rule.TicketOverridesJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<DotMarc.Psa.PsaTicketOverrides>(rule.TicketOverridesJson),
+            rule.TicketPolicyJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(rule.TicketPolicyJson));
     }
 
     public static bool IsDeadTarget(AlertRuleScopeEntry entry, AlertScopeNames names) => entry.Target switch

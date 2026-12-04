@@ -3,6 +3,7 @@ using DotMarc.Data;
 using DotMarc.Psa;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using System.Text.Json;
 
 namespace DotMarc.Notifications;
 
@@ -35,6 +36,8 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
         var mode = ruleSettings?.TicketMode ?? AlertTicketMode.FollowRules;
         var psaMode = ruleSettings?.TicketPsaMode ?? AlertTicketPsaMode.All;
         var selectedPsas = ruleSettings?.TicketPsas.Select(link => link.Psa).ToHashSet();
+        var ticketOverrides = ruleSettings?.TicketOverridesJson is { } json ? JsonSerializer.Deserialize<PsaTicketOverrides>(json) : null;
+        var ticketPolicy = ruleSettings?.TicketPolicyJson is { } policyJson ? JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(policyJson) : null;
 
         foreach (var provider in _providers)
         {
@@ -44,7 +47,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
             }
             try
             {
-                await CreateTicketAsync(context, provider, domain, alert, mode, cancellationToken).ConfigureAwait(false);
+                await CreateTicketAsync(context, provider, domain, alert, mode, ticketPolicy, ticketOverrides, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -53,7 +56,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
         }
     }
 
-    private static async Task CreateTicketAsync(DotMarcDbContext context, IPsaProvider provider, Domain domain, AlertEvent alert, AlertTicketMode mode, CancellationToken cancellationToken)
+    private static async Task CreateTicketAsync(DotMarcDbContext context, IPsaProvider provider, Domain domain, AlertEvent alert, AlertTicketMode mode, AlertTicketPolicyOverrides? ticketPolicy, PsaTicketOverrides? ticketOverrides, CancellationToken cancellationToken)
     {
         if (!(await provider.GetReadinessAsync(context, cancellationToken).ConfigureAwait(false)).IsReady)
         {
@@ -72,7 +75,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
             .Where(rule => rule.AlertType == alert.AlertType && (rule.GroupId == null || rule.GroupId == decidingGroupId))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (!AlertTicketPolicy.ShouldCreateTicket(alert.AlertType, domain, provider.Kind, rules, mode))
+        if (!AlertTicketPolicy.ShouldCreateTicket(alert.AlertType, domain, provider.Kind, rules, mode, ticketPolicy))
         {
             return;
         }
@@ -90,7 +93,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
             return;
         }
 
-        var ticketId = await provider.CreateTicketAsync(context, new PsaTicketRequest(company.CompanyId, alert.DomainName, alert.AlertType, alert.Title, alert.Message), cancellationToken).ConfigureAwait(false);
+        var ticketId = await provider.CreateTicketAsync(context, new PsaTicketRequest(company.CompanyId, alert.DomainName, alert.AlertType, alert.Title, alert.Message, ticketOverrides), cancellationToken).ConfigureAwait(false);
         context.AlertTickets.Add(new AlertTicket { AlertEventId = alert.Id, Psa = provider.Kind, TicketId = ticketId, IsOpen = true });
     }
 

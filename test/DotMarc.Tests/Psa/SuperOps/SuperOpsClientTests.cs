@@ -139,6 +139,22 @@ public sealed class SuperOpsClientTests
     }
 
     [Fact]
+    public async Task CreateTicket_UsesRuleOverridesAndFallsBackForOtherFields()
+    {
+        var (client, handler) = Create();
+        handler.ResponseBody = """{"data":{"createTicket":{"ticketId":"123"}}}""";
+        var overrides = new PsaTicketOverrides { SuperOps = new SuperOpsTicketOverrides { Priority = "Urgent", Category = "Security" } };
+
+        await client.CreateTicketAsync(Settings(), new PsaTicketRequest("9001", "contoso.com", "SpfRecordBroken", "t", "m", overrides));
+
+        var input = Variables(Assert.Single(handler.RequestBodies));
+        Assert.Equal("Open", input.GetProperty("status").GetString());
+        Assert.Equal("Incident", input.GetProperty("requestType").GetString());
+        Assert.Equal("Urgent", input.GetProperty("priority").GetString());
+        Assert.Equal("Security", input.GetProperty("category").GetString());
+    }
+
+    [Fact]
     public async Task ErrorsBesideGoodData_AreIgnored()
     {
         var (client, handler) = Create();

@@ -457,6 +457,8 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
         modelBuilder.Entity<AlertTicketRule>(entity =>
         {
             entity.Property(rule => rule.AlertType).HasMaxLength(100);
+            entity.HasOne<AlertRule>().WithMany(rule => rule.SharedTicketRules)
+                .HasForeignKey(rule => rule.AlertRuleId).OnDelete(DeleteBehavior.Restrict);
 
             // Deleting a group deletes its overrides. The global rows have no group and are never touched.
             entity.HasOne<Group>().WithMany().HasForeignKey(rule => rule.GroupId).OnDelete(DeleteBehavior.Cascade);
@@ -471,6 +473,8 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
                 .HasDatabaseName("IX_AlertTicketRules_AlertType_Global")
                 .HasFilter("\"GroupId\" IS NULL");
         });
+
+        modelBuilder.Entity<AlertRule>().HasIndex(rule => new { rule.Id, rule.DefaultKey }).IsUnique();
 
         modelBuilder.Entity<DotMarc.Psa.PsaCompanyLink>(entity =>
         {

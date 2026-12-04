@@ -1,6 +1,21 @@
 {
   "components": {
     "schemas": {
+      "AlertTicketPolicyOverrides": {
+        "properties": {
+          "default": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "groups": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "ApiAcknowledgement": {
         "example": {
           "ticketClosed": true,
@@ -252,6 +267,41 @@
           },
           "ticketMode": {
             "type": "string"
+          },
+          "ticketOverrides": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/PsaTicketOverrides"
+              }
+            ]
+          },
+          "ticketPolicy": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/AlertTicketPolicyOverrides"
+              }
+            ]
+          },
+          "ticketPsaMode": {
+            "type": "string"
+          },
+          "ticketPsas": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -268,6 +318,8 @@
           "destinationMode",
           "destinations",
           "ticketMode",
+          "ticketPsaMode",
+          "ticketPsas",
           "quietHours",
           "escalation",
           "appliesTo",
@@ -2136,6 +2188,71 @@
         ],
         "type": "object"
       },
+      "AutotaskTicketOverrides": {
+        "properties": {
+          "issueTypeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "priorityId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "queueId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ticketTypeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectWiseTicketOverrides": {
+        "properties": {
+          "priorityId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "statusId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "typeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "HaloTicketOverrides": {
+        "properties": {
+          "agentId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "priorityId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ticketTypeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "HttpValidationProblemDetails": {
         "properties": {
           "detail": {
@@ -2171,6 +2288,33 @@
         },
         "type": "object"
       },
+      "NinjaOneTicketOverrides": {
+        "properties": {
+          "newStatusId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string"
+          },
+          "severity": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ticketFormId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ticketType": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ProblemDetails": {
         "properties": {
           "detail": {
@@ -2191,6 +2335,101 @@
             "type": "string"
           },
           "type": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PsaTicketOverrides": {
+        "properties": {
+          "autotask": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/AutotaskTicketOverrides"
+              }
+            ]
+          },
+          "connectWise": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/ConnectWiseTicketOverrides"
+              }
+            ]
+          },
+          "halo": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/HaloTicketOverrides"
+              }
+            ]
+          },
+          "ninjaOne": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/NinjaOneTicketOverrides"
+              }
+            ]
+          },
+          "superOps": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/SuperOpsTicketOverrides"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SuperOpsTicketOverrides": {
+        "properties": {
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "newStatus": {
+            "nullable": true,
+            "type": "string"
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string"
+          },
+          "requestType": {
+            "nullable": true,
+            "type": "string"
+          },
+          "urgency": {
             "nullable": true,
             "type": "string"
           }

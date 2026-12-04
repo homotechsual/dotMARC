@@ -185,6 +185,7 @@ else
 builder.Services.AddSingleton<HaloPsaTokenCache>();
 builder.Services.AddSingleton<HaloWebhookActivity>();
 builder.Services.AddTransient<DotMarc.Psa.PsaIntegrationTestService>();
+builder.Services.AddTransient<DotMarc.Psa.PsaTicketOverrideValidator>();
 builder.Services.AddHttpClient<IHaloPsaClient, HaloPsaClient>();
 builder.Services.AddHttpClient<DotMarc.Psa.ConnectWise.IConnectWiseClient, DotMarc.Psa.ConnectWise.ConnectWiseClient>();
 builder.Services.AddSingleton<DotMarc.Psa.NinjaOne.NinjaOneTokenCache>();
