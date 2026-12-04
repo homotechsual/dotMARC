@@ -28,7 +28,9 @@ public sealed record AlertRuleInput(
     AlertTicketPsaMode TicketPsaMode = AlertTicketPsaMode.All,
     IReadOnlyList<DotMarc.Psa.PsaKind>? TicketPsaIds = null,
     DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
-    AlertTicketPolicyOverrides? TicketPolicy = null);
+    AlertTicketPolicyOverrides? TicketPolicy = null,
+    AlertTicketTrigger TicketTrigger = AlertTicketTrigger.Immediate,
+    int? TicketDelayMinutes = null);
 
 /// <summary>Checks a rule against its kind's description. Every problem is a sentence that names the field, so a person can fix it
 /// without guessing; all problems are returned, not just the first.</summary>
@@ -89,6 +91,22 @@ public static class AlertRuleValidator
         if (!Enum.IsDefined(input.TicketPsaMode))
         {
             problems.Add("Ticket PSA mode must be All or Selected.");
+        }
+        if (!Enum.IsDefined(input.TicketTrigger))
+        {
+            problems.Add("Ticket timing must be immediate, delayed or on escalation.");
+        }
+        if (input.TicketTrigger == AlertTicketTrigger.Delay && input.TicketDelayMinutes is not (>= 1 and <= MaxCooldownMinutes))
+        {
+            problems.Add($"Ticket delay must be from 1 to {MaxCooldownMinutes} minutes.");
+        }
+        if (input.TicketTrigger == AlertTicketTrigger.Escalation && input.EscalateAfterMinutes is null)
+        {
+            problems.Add("Ticket creation on escalation requires an escalation time.");
+        }
+        if (!definition.HasDomainScope && input.TicketTrigger != AlertTicketTrigger.Immediate)
+        {
+            problems.Add("Ticket timing only applies to domain alerts.");
         }
         if (input.TicketPsaIds is { } psaIds && psaIds.Any(psa => !Enum.IsDefined(psa)))
         {

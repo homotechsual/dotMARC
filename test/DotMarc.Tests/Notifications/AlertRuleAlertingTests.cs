@@ -158,6 +158,39 @@ public sealed class AlertRuleAlertingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResolvingARule_ClosesEveryCooldownCopyAndItsTicket_WhileOtherRulesRemainOpen()
+    {
+        var (domainId, _) = await SeedDomainAsync("copies.test", lastReportDaysAgo: 3);
+        var ruleId = await AddRuleAsync(AlertTypes.MissedReport, position: -10, stop: false, parametersJson: "{\"days\":\"2\"}", cooldownMinutes: 0);
+        var otherRuleId = await DefaultRuleIdAsync(AlertTypes.MissedReport);
+        await UpdateRuleAsync(otherRuleId, rule => AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.MissingDays, "1"));
+        await RunCycleAsync();
+        await RunCycleAsync();
+
+        await using (var context = CreateContext())
+        {
+            var first = await context.AlertEvents.Where(alert => alert.AlertRuleId == ruleId).OrderBy(alert => alert.Id).FirstAsync();
+            context.AlertTickets.Add(new AlertTicket { AlertEventId = first.Id, Psa = PsaKind.HaloPsa, TicketId = "900", IsOpen = true });
+            await context.SaveChangesAsync();
+        }
+
+        await SetLastReportAsync(domainId, 1.5);
+        var provider = new FakePsaProvider(PsaKind.HaloPsa);
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(),
+            new PsaTicketService([provider], NullLogger<PsaTicketService>.Instance), NullLogger<AlertingService>.Instance);
+        await service.CheckPinnedDomainsAsync();
+
+        var alerts = await AlertsAsync(AlertTypes.MissedReport);
+        var copies = alerts.Where(alert => alert.AlertRuleId == ruleId).ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.All(copies, alert => Assert.True(alert.IsResolved));
+        Assert.False(alerts.Single(alert => alert.AlertRuleId == otherRuleId).IsResolved);
+        Assert.Equal(["900"], provider.Closed);
+        await using var verify = CreateContext();
+        Assert.False((await verify.AlertTickets.SingleAsync()).IsOpen);
+    }
+
+    [Fact]
     public async Task DisablingARule_ResolvesItsOpenAlerts_AndLeavesTheOthers()
     {
         await SeedDomainAsync("stacked.test", lastReportDaysAgo: 3);

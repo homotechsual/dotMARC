@@ -160,6 +160,7 @@ public sealed class AlertingService : IAlertingService
         // Last, so an alert the checks above resolved is never sent after all, and one raised in this very cycle is considered too.
         await SendHeldAlertsAsync(db, settings, cancellationToken).ConfigureAwait(false);
         await EscalateAlertsAsync(db, settings, cancellationToken).ConfigureAwait(false);
+        await ScheduledTicketDelivery.DeliverAsync(_dbFactory, _psaTicketService, _logger, _timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
     }
 
     private static readonly string[] SystemKinds = [AlertTypes.ClientReportFailed, AlertTypes.PsaConnectionLost, AlertTypes.ApiKeyExpiring];
@@ -685,9 +686,7 @@ public sealed class AlertingService : IAlertingService
             .AnyAsync(state => state.DomainId == domainId && state.Item == item && state.PendingSinceUtc != null, cancellationToken);
     }
 
-    /// <summary>Resolves every open copy of a DNS health alert. One left open past the cooldown is raised again as a new
-    /// row with its own ticket, so after a long outage there can be several; they all close once the condition clears,
-    /// not one per cycle.</summary>
+    /// <summary>Resolves every open copy of an alert, including the copy that owns its ticket or pending delivery.</summary>
     private async Task ResolveAllCopiesAsync(string domainName, string alertType, CancellationToken cancellationToken)
         => await ResolveAllCopiesAsync(domainName, alertType, ruleId: null, cancellationToken).ConfigureAwait(false);
 
@@ -705,6 +704,10 @@ public sealed class AlertingService : IAlertingService
         {
             copy.IsResolved = true;
             copy.ResolvedUtc = resolvedUtc;
+        }
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var copy in openCopies)
+        {
             try
             {
                 await _psaTicketService.CloseTicketsAsync(db, copy, cancellationToken).ConfigureAwait(false);
@@ -721,50 +724,23 @@ public sealed class AlertingService : IAlertingService
     private async Task ResolveAlertAsync(string domainName, string alertType, CancellationToken cancellationToken)
         => await ResolveAlertAsync(domainName, alertType, ruleId: null, cancellationToken).ConfigureAwait(false);
 
-    /// <summary>Resolves the latest open alert of the type for a subject, for one rule or (rule id null) for each rule.</summary>
+    /// <summary>Resolves every open copy for one rule, or (rule id null) for every rule.</summary>
     private async Task ResolveAlertAsync(string domainName, string alertType, int? ruleId, CancellationToken cancellationToken)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        var openAlerts = await db.AlertEvents
-            .Where(e => e.DomainName == domainName && e.AlertType == alertType && !e.IsResolved && (ruleId == null || e.AlertRuleId == ruleId))
-            .OrderByDescending(e => e.CreatedUtc)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var latestPerRule = openAlerts.GroupBy(alert => alert.AlertRuleId).Select(group => group.First()).ToList();
-        if (latestPerRule.Count == 0)
-        {
-            return;
-        }
-
-        foreach (var activeAlert in latestPerRule)
-        {
-            activeAlert.IsResolved = true;
-            activeAlert.ResolvedUtc = DateTimeOffset.UtcNow;
-
-            try
-            {
-                await _psaTicketService.CloseTicketsAsync(db, activeAlert, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to close PSA ticket for {DomainName} alert {AlertType}.", activeAlert.DomainName, activeAlert.AlertType);
-            }
-        }
-
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-    }
+        => await ResolveAllCopiesAsync(domainName, alertType, ruleId, cancellationToken).ConfigureAwait(false);
 
     /// <summary>Raises an alert for a rule unless the same one is open and younger than the cooldown. The cooldown is the rule's
     /// own, else <paramref name="defaultCooldown"/>, else the settings' cooldown. The alert takes the rule's severity.</summary>
     private async Task EnsureAlertAsync(DotMarcDbContext context, NotificationSettings settings, ResolvedAlertRule rule, string subject, string title, string message, CancellationToken cancellationToken, TimeSpan? defaultCooldown = null)
     {
         var cooldown = rule.Rule.CooldownMinutes is { } ruleCooldownMinutes ? TimeSpan.FromMinutes(ruleCooldownMinutes) : defaultCooldown;
-        await EnsureAlertCoreAsync(context, settings, rule.RuleId, rule.Severity, subject, rule.Rule.Kind, title, message, cancellationToken, cooldown).ConfigureAwait(false);
+        await EnsureAlertCoreAsync(context, settings, rule.Rule, subject, title, message, cancellationToken, cooldown).ConfigureAwait(false);
     }
 
-    private async Task EnsureAlertCoreAsync(DotMarcDbContext context, NotificationSettings settings, int? ruleId, string severity, string domainName, string alertType, string title, string message, CancellationToken cancellationToken, TimeSpan? cooldown)
+    private async Task EnsureAlertCoreAsync(DotMarcDbContext context, NotificationSettings settings, AlertRule rule, string domainName, string title, string message, CancellationToken cancellationToken, TimeSpan? cooldown)
     {
+        var ruleId = rule.Id;
+        var severity = rule.Severity;
+        var alertType = rule.Kind;
         if (AlertTypes.Find(alertType) is null)
         {
             // A developer slip, not something to stop the cycle over: the alert is still raised (and creates a ticket,
@@ -796,6 +772,15 @@ public sealed class AlertingService : IAlertingService
             CreatedUtc = _timeProvider.GetUtcNow(),
             AlertRuleId = ruleId
         };
+        if (rule.TicketMode != AlertTicketMode.Never && (AlertRuleKinds.Find(rule.Kind)?.HasDomainScope ?? true))
+        {
+            alert.TicketDelivery = new AlertTicketDelivery
+            {
+                Trigger = rule.TicketTrigger,
+                DueUtc = rule.TicketTrigger == AlertTicketTrigger.Delay
+                    ? alert.CreatedUtc.AddMinutes(rule.TicketDelayMinutes!.Value) : null
+            };
+        }
 
         context.AlertEvents.Add(alert);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -805,11 +790,11 @@ public sealed class AlertingService : IAlertingService
             // Quiet hours decide whether the notification goes now, waits (Hold: NotifiedUtc stays empty and the cycle sends it
             // once the window ends) or is muted. They affect the notification only: the alert is recorded and a ticket still opens.
             var delivery = await LoadDeliveryAsync(context, settings, cancellationToken).ConfigureAwait(false);
-            var rule = ruleId is { } id ? delivery.Rules.GetValueOrDefault(id) : null;
-            var decision = QuietHours.Decide(rule, severity, delivery.Now, delivery.Zone);
+            var deliveryRule = delivery.Rules.GetValueOrDefault(ruleId);
+            var decision = QuietHours.Decide(deliveryRule, severity, delivery.Now, delivery.Zone);
             if (decision == QuietDecision.Deliver)
             {
-                await SendNotificationAsync(delivery, rule, alert, titlePrefix: null, cancellationToken).ConfigureAwait(false);
+                await SendNotificationAsync(delivery, deliveryRule, alert, titlePrefix: null, cancellationToken).ConfigureAwait(false);
             }
 
             if (decision != QuietDecision.Hold)
@@ -823,14 +808,9 @@ public sealed class AlertingService : IAlertingService
             _logger.LogWarning(ex, "Failed to send notification for {DomainName} alert {AlertType}.", domainName, alertType);
         }
 
-        try
+        if (alert.TicketDelivery is { Trigger: AlertTicketTrigger.Immediate })
         {
-            await _psaTicketService.CreateTicketsAsync(context, alert, cancellationToken).ConfigureAwait(false);
-            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to create PSA ticket for {DomainName} alert {AlertType}.", domainName, alertType);
+            await ScheduledTicketDelivery.DeliverOneAsync(_dbFactory, _psaTicketService, _logger, alert.Id, cancellationToken).ConfigureAwait(false);
         }
     }
 

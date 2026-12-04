@@ -75,6 +75,7 @@
           },
           "severity": "Warning",
           "subject": "contoso.example",
+          "ticketDelivery": null,
           "tickets": [
             {
               "createdUtc": "2026-10-01T09:30:00+00:00",
@@ -142,6 +143,19 @@
           },
           "subject": {
             "type": "string"
+          },
+          "ticketDelivery": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/ApiTicketDelivery"
+              }
+            ]
           },
           "tickets": {
             "items": {
@@ -265,6 +279,11 @@
           "stopProcessing": {
             "type": "boolean"
           },
+          "ticketDelayMinutes": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "ticketMode": {
             "type": "string"
           },
@@ -302,6 +321,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "ticketTrigger": {
+            "default": "Immediate",
+            "type": "string"
           }
         },
         "required": [
@@ -2070,6 +2093,32 @@
           "name",
           "color",
           "domainCount"
+        ],
+        "type": "object"
+      },
+      "ApiTicketDelivery": {
+        "properties": {
+          "dueUtc": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "failure": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "trigger",
+          "dueUtc",
+          "failure"
         ],
         "type": "object"
       },

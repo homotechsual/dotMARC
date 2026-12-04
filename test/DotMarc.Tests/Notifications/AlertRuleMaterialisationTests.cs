@@ -71,10 +71,14 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
         await context.GetService<IMigrator>().MigrateAsync("20261126115002_AddDnsPushBatchDomainReview");
         var settings = await context.NotificationSettings.SingleAsync();
         settings.MissingReportThresholdDays = 7;
-        context.AlertRules.AddRange(
-            new AlertRule { Kind = AlertTypes.MissedReport, DefaultKey = AlertTypes.MissedReport, Name = "Legacy default", Severity = "Warning", Enabled = false, ParametersJson = null },
-            new AlertRule { Kind = AlertTypes.MissedReport, Name = "Explicit two days", Severity = "Warning", Enabled = true, ParametersJson = "{\"days\":\"2\"}" });
         await context.SaveChangesAsync();
+        await context.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "AlertRules" ("Kind", "DefaultKey", "Name", "Severity", "Enabled", "Position", "StopProcessing", "ParametersJson")
+            VALUES ({AlertTypes.MissedReport}, {AlertTypes.MissedReport}, 'Legacy default', 'Warning', FALSE, 0, TRUE, NULL),
+                   ({AlertTypes.MissedReport}, NULL, 'Explicit two days', 'Warning', TRUE, 0, TRUE, { "{\"days\":\"2\"}" });
+            INSERT INTO "AlertEvents" ("DomainName", "AlertType", "Severity", "Title", "Message", "IsResolved", "CreatedUtc", "NotifiedUtc")
+            VALUES ('legacy.example', {AlertTypes.MissedReport}, 'Warning', 'Old alert', 'm', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            """);
         await context.Database.MigrateAsync();
         context.ChangeTracker.Clear();
         var rules = await context.AlertRules.ToListAsync();
@@ -82,6 +86,13 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
         var legacy = rules.Single(rule => rule.DefaultKey == AlertTypes.MissedReport);
         Assert.Equal("7", Parameters(legacy)[AlertRuleParameterKeys.MissingDays]);
         Assert.False(legacy.Enabled);
+        Assert.All(rules, rule =>
+        {
+            Assert.Equal(AlertTicketTrigger.Immediate, rule.TicketTrigger);
+            Assert.Null(rule.TicketDelayMinutes);
+        });
+        var oldAlert = await context.AlertEvents.Include(alert => alert.TicketDelivery).SingleAsync();
+        Assert.Null(oldAlert.TicketDelivery);
         Assert.Equal(7, (await context.NotificationSettings.SingleAsync()).MissingReportThresholdDays);
     }
 

@@ -23,6 +23,7 @@ Anyone with `AlertsView` and no group limit can read the rules. Creating, changi
 | Stop processing more rules | See below. |
 | Where it goes | All destinations, or only the destinations you choose. See [Destinations](./alerts.mdx#destinations). |
 | Ticket mode | Follow the ticket rules, never open a ticket, or always open one. See [Tickets](#tickets). |
+| Ticket timing | Open eligible tickets immediately, after a delay, or on escalation. |
 | Quiet hours | A daily window in which this rule's notifications are held or muted. See [Quiet hours](#quiet-hours). |
 | Escalation | Extra destinations told when the alert is still open after a time. See [Escalation](#escalation). |
 
@@ -58,7 +59,11 @@ When a rule follows ticket rules, it can override the default decision and add g
 
 Ticket field overrides let a rule choose ticket settings separately for each PSA. An empty field uses that PSA's configured default. When you change an ID or picklist name, dotMARC checks it against the PSA before saving; the PSA must be reachable. The demo does not contact PSAs, so it cannot save changes to those picklist fields. SuperOps has no request-type picklist, so its request type is checked for format only. dotMARC rejects known resolved and closed statuses, but make sure your chosen new-ticket status is open. ConnectWise status and type IDs must belong to its configured board; the board and closing settings remain shared. Unchanged fields are not rechecked when editing a rule.
 
-Because tickets are opened per alert, two stacked rules that both apply can open two tickets unless one of them is set to **Never**.
+Choose **Ticket timing** to open eligible tickets immediately (the default), after a delay of 1 to 10080 minutes from the alert's creation, or when the alert escalates. Escalation timing requires an escalation time. A delayed or escalation ticket is only attempted while the alert is still open; resolving or acknowledging it first cancels the request. The rule's ticket policy, PSA settings and company mapping are checked when delivery is attempted. Changes to timing apply to new alerts; an existing alert keeps its original trigger and delay.
+
+Ticket delivery runs on the alert monitor interval (five minutes by default), so delayed tickets may open later than their configured time; it pauses while alerts are disabled. Escalation tickets follow the notification's current escalation rules: a held notification must first be sent, while muted alerts can escalate. Removing the escalation time or deleting its rule leaves a waiting escalation ticket failed rather than pending indefinitely. An alert waiting for its trigger shows **Pending** on the Alerts page. A failed or interrupted delivery shows **Failed or unknown**; inspect the PSA before creating another ticket. dotMARC does not automatically retry an uncertain create, even for immediate tickets, because the PSA may have created the ticket even when its response was lost. Subsequent copies of that open alert are also blocked until it is resolved.
+
+An open ticket suppresses another ticket in the same PSA for the same domain and alert type, including across stacked rules and cooldown copies.
 
 ## Quiet hours
 
@@ -72,7 +77,7 @@ The window runs from the start time up to, but not including, the end time, in t
 
 **Critical alerts ignore quiet hours** is on by default, so a Critical alert is sent straight away even inside a window. Turn it off on a rule to hold or mute its Critical alerts like the rest.
 
-Quiet hours affect notifications only. Alerts are still raised and recorded, and tickets still open. A held alert shows "Notification held until the quiet window ends" on the Alerts page, and a muted one shows "Muted by quiet hours". Held notifications go out on the next check after the window ends, so the timing is as precise as the monitor interval (5 minutes by default).
+Quiet hours affect notifications, not the delay timer. Alerts are still raised and recorded. A ticket configured for escalation waits until escalation, which requires the held notification to have been sent. A held alert shows "Notification held until the quiet window ends" on the Alerts page, and a muted one shows "Muted by quiet hours". Held notifications go out on the next check after the window ends, so the timing is as precise as the monitor interval (5 minutes by default).
 
 ## Escalation
 

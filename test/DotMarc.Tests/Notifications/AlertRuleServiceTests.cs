@@ -71,6 +71,33 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
     // ---- Create ----
 
     [Fact]
+    public async Task TicketTimingIsStoredEditedAndReset()
+    {
+        var input = Input() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 30 };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using (var context = CreateContext())
+        {
+            var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+            Assert.Equal(AlertTicketTrigger.Delay, AlertRulePresentation.ToInput(rule).TicketTrigger);
+            Assert.Equal(30, rule.TicketDelayMinutes);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, rule.Id,
+                input with { TicketTrigger = AlertTicketTrigger.Escalation, EscalateAfterMinutes = 5 });
+        }
+        await using (var context = CreateContext())
+        {
+            var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+            Assert.Equal(AlertTicketTrigger.Escalation, rule.TicketTrigger);
+            Assert.Null(rule.TicketDelayMinutes);
+            var defaultRule = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.MissedReport);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, defaultRule.Id,
+                AlertRulePresentation.ToInput(defaultRule) with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 12 });
+            await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, defaultRule.Id);
+        }
+        Assert.Equal(AlertTicketTrigger.Immediate, (await DefaultRuleAsync(AlertTypes.MissedReport)).TicketTrigger);
+        Assert.Null((await DefaultRuleAsync(AlertTypes.MissedReport)).TicketDelayMinutes);
+    }
+
+    [Fact]
     public async Task Create_PutsTheRuleFirstInItsKind_AndAuditsIt()
     {
         var created = await CreateRuleAsync(AlertTypes.MissedReport, Input(parameters: new() { [AlertRuleParameterKeys.MissingDays] = "5" }));

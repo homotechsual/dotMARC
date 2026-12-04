@@ -12,7 +12,7 @@ public static class PsaTicketClosure
 {
     public static readonly AuditActor Actor = AuditActor.ForSystem("PSA ticket sync");
 
-    /// <summary>True when an unresolved alert was resolved. The caller saves.</summary>
+    /// <summary>True when an unresolved alert was resolved. The caller saves the ticket closure results.</summary>
     public static async Task<bool> ResolveFromTicketAsync(DotMarcDbContext context, IPsaTicketService ticketService, PsaKind psa, string ticketId, CancellationToken cancellationToken)
     {
         var ticket = await context.AlertTickets.FirstOrDefaultAsync(candidate => candidate.Psa == psa && candidate.TicketId == ticketId && candidate.IsOpen, cancellationToken).ConfigureAwait(false);
@@ -28,11 +28,22 @@ public static class PsaTicketClosure
             return false;
         }
 
-        alert.IsResolved = true;
-        alert.ResolvedUtc = DateTimeOffset.UtcNow;
+        var copies = await context.AlertEvents
+            .Where(candidate => candidate.DomainName == alert.DomainName && candidate.AlertType == alert.AlertType && !candidate.IsResolved)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var resolvedUtc = DateTimeOffset.UtcNow;
+        foreach (var copy in copies)
+        {
+            copy.IsResolved = true;
+            copy.ResolvedUtc = resolvedUtc;
+        }
         await DnsHealthBaselines.AcceptCurrentAsync(context, alert, cancellationToken).ConfigureAwait(false);
         AuditLog.Record(context, Actor, AuditActions.AlertResolvedByTicket, AuditTarget.For(alert), $"Resolved \"{alert.Title}\" for {alert.DomainName}: ticket {ticketId} was closed in {psa.DisplayName()}");
-        await ticketService.CloseTicketsAsync(context, alert, cancellationToken).ConfigureAwait(false);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var copy in copies)
+        {
+            await ticketService.CloseTicketsAsync(context, copy, cancellationToken).ConfigureAwait(false);
+        }
         return true;
     }
 }

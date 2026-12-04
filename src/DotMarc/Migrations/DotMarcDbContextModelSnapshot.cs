@@ -1485,6 +1485,9 @@ namespace DotMarc.Migrations
                     b.Property<bool>("StopProcessing")
                         .HasColumnType("boolean");
 
+                    b.Property<int?>("TicketDelayMinutes")
+                        .HasColumnType("integer");
+
                     b.Property<string>("TicketMode")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1504,6 +1507,13 @@ namespace DotMarc.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("All");
+
+                    b.Property<string>("TicketTrigger")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Immediate");
 
                     b.HasKey("Id");
 
@@ -1590,6 +1600,35 @@ namespace DotMarc.Migrations
                         .IsUnique();
 
                     b.ToTable("AlertRuleScopeEntries");
+                });
+
+            modelBuilder.Entity("DotMarc.Notifications.AlertTicketDelivery", b =>
+                {
+                    b.Property<int>("AlertEventId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("DueUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Failure")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("AlertEventId");
+
+                    b.HasIndex("State");
+
+                    b.ToTable("AlertTicketDeliveries");
                 });
 
             modelBuilder.Entity("DotMarc.Notifications.AlertTicketRule", b =>
@@ -2895,6 +2934,15 @@ namespace DotMarc.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DotMarc.Notifications.AlertTicketDelivery", b =>
+                {
+                    b.HasOne("DotMarc.Notifications.AlertEvent", null)
+                        .WithOne("TicketDelivery")
+                        .HasForeignKey("DotMarc.Notifications.AlertTicketDelivery", "AlertEventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DotMarc.Notifications.AlertTicketRule", b =>
                 {
                     b.HasOne("DotMarc.Notifications.AlertRule", null)
@@ -3022,6 +3070,8 @@ namespace DotMarc.Migrations
 
             modelBuilder.Entity("DotMarc.Notifications.AlertEvent", b =>
                 {
+                    b.Navigation("TicketDelivery");
+
                     b.Navigation("Tickets");
                 });
 

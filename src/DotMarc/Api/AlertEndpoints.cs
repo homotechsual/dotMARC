@@ -96,7 +96,7 @@ public static class AlertEndpoints
 
         var scope = ApiScope.From(user);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var query = context.AlertEvents.AsNoTracking();
+        IQueryable<AlertEvent> query = context.AlertEvents.AsNoTracking().Include(alert => alert.TicketDelivery);
         query = status switch
         {
             "open" => query.Where(alert => !alert.IsResolved),
@@ -214,7 +214,11 @@ public static class AlertEndpoints
                 alert.ResolvedUtc,
                 !alert.IsResolved && AlertAcknowledgement.IsAcknowledgeable(alert.AlertType),
                 tickets[alert.Id].Select(ticket => new ApiAlertTicket(ticket.Psa.ToString(), ticket.TicketId, ticket.IsOpen, ticket.CreatedUtc, ticket.LastCheckedUtc)).ToList(),
-                alert.AlertRuleId is { } ruleId && ruleNames.TryGetValue(ruleId, out var ruleName) ? new ApiNamedRef(ruleId, ruleName) : null))
+                alert.AlertRuleId is { } ruleId && ruleNames.TryGetValue(ruleId, out var ruleName) ? new ApiNamedRef(ruleId, ruleName) : null,
+                alert.TicketDelivery is { } delivery ? new ApiTicketDelivery(
+                    alert.IsResolved && delivery.State == AlertTicketDeliveryState.Pending ? "Cancelled"
+                        : delivery.State == AlertTicketDeliveryState.Attempting ? "Unknown" : delivery.State.ToString(),
+                    delivery.Trigger.ToString(), delivery.DueUtc, delivery.Failure) : null))
             .ToList();
         return TypedResults.Ok(new ApiPage<ApiAlert>(items, pageNumber, size, totalCount));
     }

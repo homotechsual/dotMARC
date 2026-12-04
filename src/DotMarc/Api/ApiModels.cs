@@ -123,7 +123,9 @@ public sealed record ApiImportResponse(
 public sealed record ApiAlert(
     int Id, string Type, string TypeName, string Subject, ApiNamedRef? Domain, string Severity, string Title, string Message,
     DateTimeOffset RaisedUtc, bool Resolved, DateTimeOffset? ResolvedUtc, bool Acknowledgeable, IReadOnlyList<ApiAlertTicket> Tickets,
-    ApiNamedRef? Rule = null);
+    ApiNamedRef? Rule = null, ApiTicketDelivery? TicketDelivery = null);
+
+public sealed record ApiTicketDelivery(string State, string Trigger, DateTimeOffset? DueUtc, string? Failure);
 
 /// <summary>An alert rule as the API shows it. Times of day are "HH:mm" in the time zone set on the Settings tab of Alerts &amp; PSA. DestinationMode is All or
 /// Selected (Destinations is only meaningful for Selected). TicketMode is FollowRules, Never or Always. A destination's URL is never included.</summary>
@@ -133,7 +135,8 @@ public sealed record ApiAlertRule(
     string TicketPsaMode, IReadOnlyList<string> TicketPsas,
     ApiQuietHours QuietHours, ApiEscalation Escalation, string AppliesTo, IReadOnlyList<ApiRuleScopeEntry> Scope,
     DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
-    DotMarc.Notifications.AlertTicketPolicyOverrides? TicketPolicy = null);
+    DotMarc.Notifications.AlertTicketPolicyOverrides? TicketPolicy = null,
+    string TicketTrigger = "Immediate", int? TicketDelayMinutes = null);
 
 /// <summary>Mode is Off, Hold or Mute. Start and End are null when there is no window.</summary>
 public sealed record ApiQuietHours(string Mode, string? Start, string? End, bool IgnoredForCritical);

@@ -36,6 +36,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<IpInfo> IpInfos => Set<IpInfo>();
     public DbSet<IpRange> IpRanges => Set<IpRange>();
     public DbSet<AlertEvent> AlertEvents => Set<AlertEvent>();
+    public DbSet<AlertTicketDelivery> AlertTicketDeliveries => Set<AlertTicketDelivery>();
     public DbSet<AlertTicketRule> AlertTicketRules => Set<AlertTicketRule>();
     public DbSet<AlertRule> AlertRules => Set<AlertRule>();
     public DbSet<AlertRuleScopeEntry> AlertRuleScopeEntries => Set<AlertRuleScopeEntry>();
@@ -378,6 +379,16 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.HasIndex(e => new { e.DomainName, e.AlertType, e.AlertRuleId });
             // Deleting a rule keeps the alerts it raised: they are history.
             entity.HasOne<AlertRule>().WithMany().HasForeignKey(e => e.AlertRuleId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(e => e.TicketDelivery).WithOne().HasForeignKey<AlertTicketDelivery>(delivery => delivery.AlertEventId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AlertTicketDelivery>(entity =>
+        {
+            entity.HasKey(delivery => delivery.AlertEventId);
+            entity.Property(delivery => delivery.Trigger).HasConversion<string>().HasMaxLength(20);
+            entity.Property(delivery => delivery.State).HasConversion<string>().HasMaxLength(20);
+            entity.Property(delivery => delivery.Failure).HasMaxLength(500);
+            entity.HasIndex(delivery => delivery.State);
         });
 
         modelBuilder.Entity<AlertRule>(entity =>
@@ -393,6 +404,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(rule => rule.DestinationMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertDestinationMode.All);
             entity.Property(rule => rule.TicketMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketMode.FollowRules);
             entity.Property(rule => rule.TicketPsaMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketPsaMode.All);
+            entity.Property(rule => rule.TicketTrigger).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketTrigger.Immediate);
             entity.HasMany(rule => rule.Destinations).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
             entity.HasMany(rule => rule.TicketPsas).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
             entity.Property(rule => rule.QuietMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertQuietMode.Off);

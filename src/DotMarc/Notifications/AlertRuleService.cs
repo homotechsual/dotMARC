@@ -49,6 +49,8 @@ public static class AlertRuleService
             TicketMode = input.TicketMode,
             Destinations = [.. WantedDestinationIds(input).Select(id => new AlertRuleDestination { AlertDestinationId = id })],
             TicketPsaMode = input.TicketPsaMode,
+            TicketTrigger = input.TicketTrigger,
+            TicketDelayMinutes = input.TicketTrigger == AlertTicketTrigger.Delay ? input.TicketDelayMinutes : null,
             TicketPsas = [.. WantedTicketPsas(input).Select(psa => new AlertRulePsa { Psa = psa })],
             TicketOverridesJson = input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides),
             TicketPolicyJson = input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy),
@@ -92,6 +94,8 @@ public static class AlertRuleService
             .Field("Close after (days)", rule.AutoCloseDays, input.AutoCloseDays)
             .Field("Ticket mode", rule.TicketMode.ToString(), input.TicketMode.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), input.TicketPsaMode.ToString())
+            .Field("Ticket timing", rule.TicketTrigger.ToString(), input.TicketTrigger.ToString())
+            .Field("Ticket delay (minutes)", rule.TicketDelayMinutes, input.TicketTrigger == AlertTicketTrigger.Delay ? input.TicketDelayMinutes : null)
             .Field("Ticket provider overrides", rule.TicketOverridesJson, input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides))
             .Field("Ticket policy overrides", rule.TicketPolicyJson, input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy))
             .Field("Quiet mode", rule.QuietMode.ToString(), input.QuietMode.ToString())
@@ -139,6 +143,8 @@ public static class AlertRuleService
         rule.ParametersJson = JsonSerializer.Serialize(newParameters);
         rule.TicketMode = input.TicketMode;
         rule.TicketPsaMode = input.TicketPsaMode;
+        rule.TicketTrigger = input.TicketTrigger;
+        rule.TicketDelayMinutes = input.TicketTrigger == AlertTicketTrigger.Delay ? input.TicketDelayMinutes : null;
         rule.TicketOverridesJson = input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides);
         rule.TicketPolicyJson = input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy);
         rule.DestinationMode = input.DestinationMode;
@@ -227,6 +233,8 @@ public static class AlertRuleService
             .Field("Close after (days)", rule.AutoCloseDays, shipped.AutoCloseDays)
             .Field("Ticket mode", rule.TicketMode.ToString(), AlertTicketMode.FollowRules.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), AlertTicketPsaMode.All.ToString())
+            .Field("Ticket timing", rule.TicketTrigger.ToString(), AlertTicketTrigger.Immediate.ToString())
+            .Field("Ticket delay (minutes)", rule.TicketDelayMinutes, (int?)null)
             .Field("Ticket provider overrides", rule.TicketOverridesJson, (string?)null)
             .Field("Ticket policy overrides", rule.TicketPolicyJson, (string?)null)
             .Set("Destinations", DestinationLabels(rule.DestinationMode, oldDestinationIds, resetNames), DestinationLabels(AlertDestinationMode.All, [], resetNames))
@@ -251,6 +259,8 @@ public static class AlertRuleService
         rule.ParametersJson = JsonSerializer.Serialize(shipped.Parameters);
         rule.TicketMode = AlertTicketMode.FollowRules;
         rule.TicketPsaMode = AlertTicketPsaMode.All;
+        rule.TicketTrigger = AlertTicketTrigger.Immediate;
+        rule.TicketDelayMinutes = null;
         rule.TicketOverridesJson = null;
         rule.TicketPolicyJson = null;
         rule.DestinationMode = AlertDestinationMode.All;

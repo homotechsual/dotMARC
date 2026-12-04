@@ -82,6 +82,15 @@ public static class AlertRulePresentation
             sentences.Add(rule.TicketMode == AlertTicketMode.Always ? "Always opens a ticket." : "Never opens a ticket.");
         }
 
+        if (rule.TicketTrigger == AlertTicketTrigger.Delay)
+        {
+            sentences.Add($"Opens eligible tickets after {rule.TicketDelayMinutes} minutes.");
+        }
+        else if (rule.TicketTrigger == AlertTicketTrigger.Escalation)
+        {
+            sentences.Add("Opens eligible tickets on escalation.");
+        }
+
         if (rule.QuietMode != AlertQuietMode.Off && rule.QuietStartMinutes is { } start && rule.QuietEndMinutes is { } end)
         {
             sentences.Add($"Quiet {ClockTime(start)} to {ClockTime(end)} ({(rule.QuietMode == AlertQuietMode.Hold ? "held" : "muted")}).");
@@ -138,7 +147,8 @@ public static class AlertRulePresentation
             [.. rule.EscalationDestinations.Select(link => link.AlertDestinationId)],
             rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)],
             rule.TicketOverridesJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<DotMarc.Psa.PsaTicketOverrides>(rule.TicketOverridesJson),
-            rule.TicketPolicyJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(rule.TicketPolicyJson));
+            rule.TicketPolicyJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(rule.TicketPolicyJson),
+            rule.TicketTrigger, rule.TicketDelayMinutes);
     }
 
     public static bool IsDeadTarget(AlertRuleScopeEntry entry, AlertScopeNames names) => entry.Target switch

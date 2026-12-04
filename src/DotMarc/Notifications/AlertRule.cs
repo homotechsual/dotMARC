@@ -60,6 +60,8 @@ public sealed class AlertRule
     public AlertDestinationMode DestinationMode { get; set; } = AlertDestinationMode.All;
     public AlertTicketMode TicketMode { get; set; } = AlertTicketMode.FollowRules;
     public AlertTicketPsaMode TicketPsaMode { get; set; } = AlertTicketPsaMode.All;
+    public AlertTicketTrigger TicketTrigger { get; set; } = AlertTicketTrigger.Immediate;
+    public int? TicketDelayMinutes { get; set; }
     public List<AlertRulePsa> TicketPsas { get; set; } = [];
     public string? TicketOverridesJson { get; set; }
     public string? TicketPolicyJson { get; set; }

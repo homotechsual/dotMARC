@@ -185,6 +185,17 @@
                         <MudSelectItem T="AlertTicketMode" Value="AlertTicketMode.Always">Always open a ticket</MudSelectItem>
                     </MudSelect>
                 </FieldWithHelp>
+                <FieldWithHelp Topic="Ticket timing" Help="Delayed tickets wait from when the alert was raised. Escalation tickets wait until the alert escalates. An alert resolved or acknowledged before then never opens a ticket.">
+                    <MudSelect T="AlertTicketTrigger" Label="Ticket timing" @bind-Value="_ticketTrigger" Variant="Variant.Outlined" Class="mt-3">
+                        <MudSelectItem T="AlertTicketTrigger" Value="AlertTicketTrigger.Immediate">Immediately</MudSelectItem>
+                        <MudSelectItem T="AlertTicketTrigger" Value="AlertTicketTrigger.Delay">After a delay</MudSelectItem>
+                        <MudSelectItem T="AlertTicketTrigger" Value="AlertTicketTrigger.Escalation">On escalation</MudSelectItem>
+                    </MudSelect>
+                </FieldWithHelp>
+                @if (_ticketTrigger == AlertTicketTrigger.Delay)
+                {
+                    <MudNumericField T="int?" Label="Ticket delay (minutes)" @bind-Value="_ticketDelayMinutes" Min="1" Max="@AlertRuleValidator.MaxCooldownMinutes" Variant="Variant.Outlined" Class="mt-2" />
+                }
                 @if (_ticketMode == AlertTicketMode.FollowRules)
                 {
                     <MudText Typo="Typo.subtitle2" Class="mt-3">Rule-specific ticket decisions</MudText>
@@ -293,7 +304,7 @@
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Quiet hours</MudText>
             <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
-                Keeps this rule's notifications back during a daily window. The alert is still raised and recorded, and any ticket still opens. The time zone is set on
+                Keeps this rule's notifications back during a daily window. The alert is still recorded; tickets follow their configured timing. The time zone is set on
                 the <MudLink Href="/alerts/settings">Settings tab</MudLink>.
             </MudText>
             <MudGrid>
@@ -323,7 +334,7 @@
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Escalation</MudText>
             <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
-                If an alert is still open this long after it was notified, also tell the destinations chosen here, once. Quiet hours don't delay an escalation.
+                If an alert is still open this long after it was notified, also tell the destinations chosen here, once. Escalation ignores quiet hours, but waits for a held notification.
             </MudText>
             <MudGrid>
                 <MudItem xs="12" sm="6">
@@ -397,6 +408,8 @@
     private AlertDestinationMode _destinationMode = AlertDestinationMode.All;
     private readonly HashSet<int> _selectedDestinations = [];
     private AlertTicketMode _ticketMode = AlertTicketMode.FollowRules;
+    private AlertTicketTrigger _ticketTrigger = AlertTicketTrigger.Immediate;
+    private int? _ticketDelayMinutes;
     private AlertTicketPsaMode _ticketPsaMode = AlertTicketPsaMode.All;
     private readonly HashSet<PsaKind> _selectedTicketPsas = [];
     private int _ticketDefaultChoice;
@@ -467,6 +480,7 @@
             (_name, _enabled, _severity, _stop, _cooldown, _autoCloseDays) = (input.Name, input.Enabled, input.Severity, input.StopProcessing, input.CooldownMinutes, input.AutoCloseDays);
             _parameters = input.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value);
             (_destinationMode, _ticketMode) = (input.DestinationMode, input.TicketMode);
+            (_ticketTrigger, _ticketDelayMinutes) = (input.TicketTrigger, input.TicketDelayMinutes);
             _selectedDestinations.UnionWith(input.DestinationIds ?? []);
             _ticketPsaMode = input.TicketPsaMode;
             _selectedTicketPsas.UnionWith(input.TicketPsaIds ?? []);
@@ -656,7 +670,9 @@
                 _kind.HasDomainScope ? _ticketPsaMode : AlertTicketPsaMode.All,
                 _kind.HasDomainScope ? [.. _selectedTicketPsas] : [],
                 _kind.HasDomainScope ? TicketOverrides() : null,
-                _kind.HasDomainScope ? TicketPolicy() : null);
+                _kind.HasDomainScope ? TicketPolicy() : null,
+                _kind.HasDomainScope ? _ticketTrigger : AlertTicketTrigger.Immediate,
+                _kind.HasDomainScope ? _ticketDelayMinutes : null);
             await using var db = await DbFactory.CreateDbContextAsync();
             var problems = AlertRuleValidator.Problems(Kind, input);
             if (problems.Count > 0) throw new AlertRuleValidationException(problems);

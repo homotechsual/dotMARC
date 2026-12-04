@@ -15,7 +15,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
 
     private readonly IReadOnlyList<IPsaProvider> _providers = providers.ToList();
 
-    public async Task CreateTicketsAsync(DotMarcDbContext context, AlertEvent alert, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<PsaKind>> CreateTicketsAsync(DotMarcDbContext context, AlertEvent alert, CancellationToken cancellationToken = default)
     {
         var domain = await PsaCompanyResolver.IncludeLinks(context.Domains)
             .AsNoTracking()
@@ -23,7 +23,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
             .ConfigureAwait(false);
         if (domain is null)
         {
-            return;
+            return [];
         }
 
         // The rule that raised the alert may override the ticket rules. An alert whose rule was deleted follows them.
@@ -39,6 +39,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
         var ticketOverrides = ruleSettings?.TicketOverridesJson is { } json ? JsonSerializer.Deserialize<PsaTicketOverrides>(json) : null;
         var ticketPolicy = ruleSettings?.TicketPolicyJson is { } policyJson ? JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(policyJson) : null;
 
+        var failed = new List<PsaKind>();
         foreach (var provider in _providers)
         {
             if (psaMode == AlertTicketPsaMode.Selected && selectedPsas?.Contains(provider.Kind) != true)
@@ -52,8 +53,10 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 logger.LogWarning(exception, "Failed to raise a {Psa} ticket for {DomainName} alert {AlertType}.", provider.Kind.DisplayName(), alert.DomainName, alert.AlertType);
+                failed.Add(provider.Kind);
             }
         }
+        return failed;
     }
 
     private static async Task CreateTicketAsync(DotMarcDbContext context, IPsaProvider provider, Domain domain, AlertEvent alert, AlertTicketMode mode, AlertTicketPolicyOverrides? ticketPolicy, PsaTicketOverrides? ticketOverrides, CancellationToken cancellationToken)
@@ -84,7 +87,7 @@ public sealed class PsaTicketService(IEnumerable<IPsaProvider> providers, ILogge
         // resolving the earlier one. If an earlier unresolved copy already has an open ticket in this PSA, don't raise
         // another there; the alert row itself is still recorded.
         var ticketAlreadyOpen = await context.AlertTickets.AnyAsync(ticket =>
-                ticket.Psa == provider.Kind && ticket.IsOpen && ticket.AlertEventId != alert.Id
+                ticket.Psa == provider.Kind && ticket.IsOpen
                 && context.AlertEvents.Any(other => other.Id == ticket.AlertEventId && other.DomainName == alert.DomainName && other.AlertType == alert.AlertType && !other.IsResolved),
                 cancellationToken)
             .ConfigureAwait(false);

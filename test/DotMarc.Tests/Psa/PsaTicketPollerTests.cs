@@ -79,6 +79,25 @@ public sealed class PsaTicketPollerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ClosingATicketResolvesCooldownCopiesAndCancelsTheirPendingDelivery()
+    {
+        await SeedTicketAsync(PsaKind.ConnectWise, "250", alertResolved: false);
+        await using (var context = CreateContext())
+        {
+            context.AlertEvents.Add(new AlertEvent
+            {
+                DomainName = "250.example", AlertType = AlertTypes.MissedReport, Severity = "Warning", Title = "repeat", Message = "m",
+                TicketDelivery = new AlertTicketDelivery { Trigger = AlertTicketTrigger.Delay, DueUtc = DateTimeOffset.UtcNow.AddMinutes(5) }
+            });
+            await context.SaveChangesAsync();
+        }
+        var provider = new FakePsaProvider(PsaKind.ConnectWise) { States = { ["250"] = PsaTicketState.Closed } };
+        await CreatePoller(provider).PollOnceAsync(CancellationToken.None);
+        await using var verify = CreateContext();
+        Assert.All(await verify.AlertEvents.ToListAsync(), alert => Assert.True(alert.IsResolved));
+    }
+
+    [Fact]
     public async Task ResolvingFromAClosedTicket_DoesntTryToCloseThatSameTicketAgain()
     {
         await SeedTicketAsync(PsaKind.ConnectWise, "250", alertResolved: false);

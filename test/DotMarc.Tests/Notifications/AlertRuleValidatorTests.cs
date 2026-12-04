@@ -23,6 +23,16 @@ public sealed class AlertRuleValidatorTests
     }
 
     [Fact]
+    public void TicketTimingRequiresValidDelayOrEscalation()
+    {
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Delay }), problem => problem.Contains("Ticket delay"));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 10081 }), problem => problem.Contains("Ticket delay"));
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 1 }));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Escalation }), problem => problem.Contains("escalation time"));
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Escalation, EscalateAfterMinutes = 5 }));
+    }
+
+    [Fact]
     public void AMissingParameter_IsAllowed_BecauseItFallsBackToTheDefault()
     {
         Assert.Empty(Problems(AlertTypes.MissedReport, Valid()));

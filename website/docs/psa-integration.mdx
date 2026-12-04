@@ -43,11 +43,11 @@ A Group can override this for its own domains. On **Manage > Groups**, a Group l
 - For each PSA, the rules of the Group whose company the ticket goes to apply. Other Groups' rules are ignored for that PSA.
 - A domain with its own company set on **Manage > Domains** follows the Settings tab of Alerts & PSA for that PSA.
 
-Changing a rule affects alerts raised from then on. It doesn't create tickets for alerts that are already open, and it doesn't stop an existing ticket from closing when its alert resolves.
+Changing ticket timing affects alerts raised from then on. For a ticket already waiting, the ticket policy, PSA settings and company mapping are checked when delivery is attempted. Changes don't stop an existing ticket from closing when its alert resolves.
 
 ## What syncs, and what doesn't
 
-- **Alert fires:** a ticket is created in each PSA the domain is linked in (unless its alert type is turned off), using the alert's title and message, with the ticket settings you chose for that PSA.
+- **Alert fires:** eligible tickets are created immediately by default, or after the rule's delay or escalation. Each uses the alert's title and message and the ticket settings for that PSA.
 - **Alert resolves in dotMARC:** each of its open tickets is closed. If a PSA can't be reached, dotMARC keeps trying at each regular check until it succeeds.
 - **Ticket closed in the PSA:** the alert resolves in dotMARC. dotMARC checks its open tickets every few minutes (every 5 by default, set with the `Psa:PollIntervalMinutes` setting), and HaloPSA can also tell dotMARC straight away through its webhook. A policy or nameserver alert closed this way accepts the change, the same as acknowledging it.
 - **Ticket deleted in the PSA:** dotMARC stops checking it and leaves the alert open.
@@ -57,4 +57,4 @@ If the underlying problem is still there after a ticket is closed early, the nex
 
 Each PSA's settings are read once per ticket polling cycle and reused for that cycle's ticket checks and closures. Settings changes take effect on the next cycle; ticket polling frequency and HaloPSA webhook handling are unchanged.
 
-The **Alerts** page shows each alert's tickets: a filled chip is open, an outlined chip is closed, and where dotMARC knows the PSA's web address the chip links to the ticket.
+The **Alerts** page shows each alert's tickets: a filled chip is open, an outlined chip is closed, and where dotMARC knows the PSA's web address the chip links to the ticket. It also shows pending and failed or uncertain ticket deliveries. Check the PSA before creating another ticket after a failure; dotMARC does not automatically retry an uncertain create.
