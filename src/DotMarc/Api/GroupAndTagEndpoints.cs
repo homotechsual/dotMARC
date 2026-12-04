@@ -54,11 +54,11 @@ public static class GroupAndTagEndpoints
 
         var tags = await allTags
             .OrderBy(tag => tag.Name)
-            .Select(tag => new { tag.Id, tag.Name, tag.Color, DomainIds = tag.Domains.Select(domain => domain.Id).ToList() })
+            .Select(tag => new { tag.Id, tag.Name, tag.Color, tag.SystemIntentProfile, DomainIds = tag.Domains.Select(domain => domain.Id).ToList() })
             .ToListAsync(cancellationToken);
         var visibleDomainIds = (await scope.Domains(context.Domains.AsNoTracking()).Select(domain => domain.Id).ToListAsync(cancellationToken)).ToHashSet();
         return TypedResults.Ok(tags
-            .Select(tag => new ApiTag(tag.Id, tag.Name, tag.Color.ToString(), tag.DomainIds.Count(visibleDomainIds.Contains)))
+            .Select(tag => new ApiTag(tag.Id, tag.Name, tag.Color.ToString(), tag.DomainIds.Count(visibleDomainIds.Contains), tag.SystemIntentProfile?.ToString()))
             .ToList());
     }
 }

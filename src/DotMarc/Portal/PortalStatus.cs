@@ -1,4 +1,5 @@
 using System.Globalization;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Reporting;
@@ -15,6 +16,7 @@ public static class PortalStatus
 {
     public const string MonitoringOnlyReason = "The DMARC policy only monitors, so mail spoofing this domain isn't blocked yet.";
     public const string NoReportsYetReason = "No DMARC reports have arrived yet. They usually start within a few days.";
+    public const string NoReportsExpectedReason = "No DMARC reports have arrived yet. Regular reports are not expected for this domain.";
 
     public static PortalDomainStatus For(Domain domain, bool hasReports, IReadOnlyList<AlertEvent> openAlerts)
     {
@@ -26,7 +28,8 @@ public static class PortalStatus
 
         if (!hasReports && domain.IsMonitored)
         {
-            return new PortalDomainStatus(PortalHealth.NoReportsYet, [NoReportsYetReason]);
+            var reason = DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports ? NoReportsYetReason : NoReportsExpectedReason;
+            return new PortalDomainStatus(PortalHealth.NoReportsYet, [reason]);
         }
 
         return domain.DmarcPolicy is DmarcPolicyLevel.Quarantine or DmarcPolicyLevel.Reject

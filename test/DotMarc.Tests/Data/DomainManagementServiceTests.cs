@@ -1,4 +1,5 @@
 using DotMarc.Audit;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Psa;
 using DotMarc.Tests.Internal;
@@ -76,6 +77,61 @@ public sealed class DomainManagementServiceTests : IAsyncLifetime
         Assert.Null(saved.DmarcCheckedUtc);
         Assert.Equal(SpfCheckStatus.NullSpf, saved.SpfCheckStatus);
         Assert.Contains(await verify.AuditEntries.ToListAsync(), entry => entry.Action == AuditActions.DomainMailExpectationsChanged);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task MailExpectationsPreserveReportOverrideWhenUpdateIsNotRequested(bool? existingOverride)
+    {
+        await using var db = CreateContext();
+        var domain = new Domain { Name = "preserve.example", IntentProfile = DomainIntentProfile.Parked,
+            IsMonitored = true, ExpectRegularReportsOverride = existingOverride };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+
+        await DomainManagementService.SetMailExpectationsAsync(db, TestActors.Admin, domain.Id, false, false, true, false,
+            expectRegularReportsOverride: existingOverride == true ? false : true);
+
+        await db.Entry(domain).ReloadAsync();
+        Assert.Equal(existingOverride, domain.ExpectRegularReportsOverride);
+        Assert.Equal(DomainIntentProfile.Parked, domain.IntentProfile);
+        Assert.False(domain.IsMonitored);
+        var entry = await db.AuditEntries.SingleAsync();
+        Assert.Contains(new AuditFieldChange("Monitoring enabled", "Yes", "No"), entry.Changes);
+        Assert.DoesNotContain(entry.Changes, change => change.Field == "Regular reports override");
+    }
+
+    [Theory]
+    [InlineData(null, true, true, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, null, false, true)]
+    public async Task MailExpectationsExplicitlySetAndClearReportOverrideWithAnIndependentAudit(
+        bool? existingOverride, bool? updatedOverride, bool wasMonitored, bool monitored)
+    {
+        await using var db = CreateContext();
+        var checkedUtc = DateTimeOffset.UtcNow;
+        var domain = new Domain { Name = "override.example", IntentProfile = DomainIntentProfile.Alias,
+            IsMonitored = wasMonitored, ExpectRegularReportsOverride = existingOverride,
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = checkedUtc };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+
+        await DomainManagementService.SetMailExpectationsAsync(db, TestActors.Admin, domain.Id, false, false,
+            domain.RequireDmarcReporting, monitored,
+            updateExpectRegularReportsOverride: true, expectRegularReportsOverride: updatedOverride);
+
+        await db.Entry(domain).ReloadAsync();
+        Assert.Equal(updatedOverride, domain.ExpectRegularReportsOverride);
+        Assert.Equal(monitored, domain.IsMonitored);
+        Assert.Equal(DomainIntentProfile.Alias, domain.IntentProfile);
+        Assert.Equal(DmarcCheckStatus.Ok, domain.DmarcCheckStatus);
+        Assert.Equal(checkedUtc.ToUnixTimeMilliseconds(), domain.DmarcCheckedUtc!.Value.ToUnixTimeMilliseconds());
+        var changes = (await db.AuditEntries.SingleAsync()).Changes;
+        Assert.Contains(new AuditFieldChange("Regular reports override", existingOverride?.ToString() ?? "inherit",
+            updatedOverride?.ToString() ?? "inherit"), changes);
+        Assert.Equal(wasMonitored != monitored, changes.Any(change => change.Field == "Monitoring enabled"));
     }
 
     [Fact]

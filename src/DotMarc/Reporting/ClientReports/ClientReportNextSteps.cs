@@ -1,4 +1,5 @@
 using System.Globalization;
+using DotMarc.Baselines;
 using DotMarc.Data;
 
 namespace DotMarc.Reporting.ClientReports;
@@ -49,7 +50,7 @@ public static class ClientReportNextSteps
             }
         }
 
-        foreach (var domain in domains.Where(domain => domain.IsMonitored && (!rows.TryGetValue(domain.Name, out var row) || row.Messages == 0)))
+        foreach (var domain in domains.Where(domain => DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports && (!rows.TryGetValue(domain.Name, out var row) || row.Messages == 0)))
         {
             steps.Add($"No DMARC reports arrived for {domain.Name}. Check its DMARC record's reporting address.");
         }

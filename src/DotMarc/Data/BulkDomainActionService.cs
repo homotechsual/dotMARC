@@ -73,7 +73,8 @@ public sealed class BulkDomainActionService(
                     if (request.MailExpectations is not { } expectations)
                         return new(domainId, DomainActionOutcome.Skipped, "Mail expectations are required.");
                     await DomainManagementService.SetMailExpectationsAsync(db, actor, domainId, expectations.SendingProhibited,
-                        expectations.ReceivingProhibited, expectations.RequireDmarcReporting, expectations.ExpectRegularReports, cancellationToken);
+                        expectations.ReceivingProhibited, expectations.RequireDmarcReporting, expectations.ExpectRegularReports, cancellationToken,
+                        expectations.UpdateExpectRegularReportsOverride, expectations.ExpectRegularReportsOverride);
                     return new(domainId, DomainActionOutcome.Succeeded, "Mail expectations saved. DNS was not changed.");
                 case BulkDomainAction.Remove:
                     await DomainManagementService.RemoveDomainAsync(db, actor, domainId, cancellationToken);
@@ -94,9 +95,9 @@ public sealed class BulkDomainActionService(
                     break;
                 case BulkDomainAction.AddTags:
                 case BulkDomainAction.RemoveTags:
-                    if (assignments.Length == 0 || await db.Tags.CountAsync(tag => assignments.Contains(tag.Id), cancellationToken) != assignments.Length)
+                    if (assignments.Length == 0 || await db.Tags.CountAsync(tag => tag.SystemIntentProfile == null && assignments.Contains(tag.Id), cancellationToken) != assignments.Length)
                         return new(domainId, DomainActionOutcome.Skipped, "Choose existing tags.");
-                    var tags = domain.Tags.Select(tag => tag.Id);
+                    var tags = domain.Tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => tag.Id);
                     var requestedTags = request.Action == BulkDomainAction.AddTags ? tags.Union(assignments) : tags.Except(assignments);
                     await TagManagementService.SetDomainTagsAsync(db, actor, domainId, requestedTags.ToArray(), cancellationToken);
                     break;

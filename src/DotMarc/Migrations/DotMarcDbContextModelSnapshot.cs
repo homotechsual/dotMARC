@@ -307,8 +307,15 @@ namespace DotMarc.Migrations
                     b.Property<string>("DnsZone")
                         .HasColumnType("text");
 
+                    b.Property<bool?>("ExpectRegularReportsOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("FirstSeenUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.Property<bool>("IsMonitored")
                         .HasColumnType("boolean");
@@ -488,6 +495,10 @@ namespace DotMarc.Migrations
                     b.Property<string>("AdditionalRuaAddress")
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
+
+                    b.Property<string>("IntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -997,10 +1008,19 @@ namespace DotMarc.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("SystemIntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("\"SystemIntentProfile\" IS NULL");
+
+                    b.HasIndex("SystemIntentProfile")
+                        .IsUnique()
+                        .HasFilter("\"SystemIntentProfile\" IS NOT NULL");
 
                     b.ToTable("Tags");
                 });
@@ -2603,13 +2623,13 @@ namespace DotMarc.Migrations
                     b.HasOne("DotMarc.Data.Domain", null)
                         .WithMany()
                         .HasForeignKey("DomainsId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.ClientNoAction)
                         .IsRequired();
 
                     b.HasOne("DotMarc.Data.Tag", null)
                         .WithMany()
                         .HasForeignKey("TagsId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.ClientNoAction)
                         .IsRequired();
                 });
 

@@ -16,14 +16,20 @@ public static class DomainManagementService
 
     public static async Task SetMailExpectationsAsync(DotMarcDbContext context, AuditActor actor, int domainId,
         bool sendingProhibited, bool receivingProhibited, bool requireDmarcReporting, bool expectRegularReports,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool updateExpectRegularReportsOverride = false, bool? expectRegularReportsOverride = null)
     {
         var domain = await context.Domains.SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
         var changes = new AuditChanges()
             .Field("No sending", domain.SendingProhibited, sendingProhibited)
             .Field("No receiving", domain.ReceivingProhibited, receivingProhibited)
             .Field("Require DMARC reporting destination", domain.RequireDmarcReporting, requireDmarcReporting)
-            .Field("Expect regular reports", domain.IsMonitored, expectRegularReports);
+            .Field("Monitoring enabled", domain.IsMonitored, expectRegularReports);
+        if (updateExpectRegularReportsOverride)
+        {
+            changes.Field("Regular reports override", domain.ExpectRegularReportsOverride?.ToString() ?? "inherit",
+                expectRegularReportsOverride?.ToString() ?? "inherit");
+        }
         if (!changes.Any) return;
         var sendingChanged = domain.SendingProhibited != sendingProhibited;
         var reportingChanged = domain.RequireDmarcReporting != requireDmarcReporting;
@@ -31,6 +37,10 @@ public static class DomainManagementService
         domain.ReceivingProhibited = receivingProhibited;
         domain.RequireDmarcReporting = requireDmarcReporting;
         domain.IsMonitored = expectRegularReports;
+        if (updateExpectRegularReportsOverride)
+        {
+            domain.ExpectRegularReportsOverride = expectRegularReportsOverride;
+        }
         if (sendingChanged)
         {
             domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;

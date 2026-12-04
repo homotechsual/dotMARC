@@ -88,6 +88,7 @@
                             <td>
                                 <MudText Typo="Typo.body2">@(group.Target is null ? "Inherits system default" : DmarcTargetText.Stored(group.Target))</MudText>
                                 <MudText Typo="Typo.caption" Class="mud-text-secondary">@(group.Target is null ? _summary.System is null ? "No system-wide target" : DmarcTargetText.Stored(_summary.System) : "Group override") · domain and other group targets may take precedence</MudText>
+                                <DomainIntentProfileAssignment GroupId="group.Id" GroupProfile="@_groupProfiles.GetValueOrDefault(group.Id)" Name="@group.Name" Saved="ReloadAsync" />
                             </td>
                             <td>
                                 <details class="mb-2"><summary>Report destinations</summary><DmarcReportAddresses GroupId="group.Id" /></details>
@@ -154,6 +155,7 @@
     private bool? _groupOverrideFilter;
     private IReadOnlyList<TabbedPageTab> _tabs = [];
     private DmarcTargetSummary? _summary;
+    private Dictionary<int, DomainIntentProfile?> _groupProfiles = [];
     private ClaimsPrincipal _user = new();
     private bool _mayChangeSystem;
 
@@ -169,6 +171,9 @@
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         _summary = await DmarcTargetSummary.LoadAsync(db, _user);
+        var groupIds = _summary.Groups.Select(group => group.Id).ToList();
+        _groupProfiles = await db.Groups.AsNoTracking().Where(group => groupIds.Contains(group.Id))
+            .ToDictionaryAsync(group => group.Id, group => group.IntentProfile);
     }
 
     private async Task<DmarcTargetDialog.DmarcTargetDialogResult?> AskAsync(string heading, DmarcTarget? current, string unsetLabel, string scopeDescription)

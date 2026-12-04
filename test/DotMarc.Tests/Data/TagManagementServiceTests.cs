@@ -43,7 +43,7 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
 
         Assert.Equal(TagManagementService.AddTagResult.Added, result);
         using var verify = CreateContext();
-        var tag = verify.Tags.Single();
+        var tag = verify.Tags.Single(t => t.SystemIntentProfile == null);
         Assert.Equal("primary", tag.Name);
         Assert.Equal(Color.Info, tag.Color);
     }
@@ -56,7 +56,7 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
         var result = await TagManagementService.AddTagAsync(context, TestActors.Admin, "   ", Color.Primary, CancellationToken.None);
 
         Assert.Equal(TagManagementService.AddTagResult.InvalidName, result);
-        Assert.Empty(context.Tags);
+        Assert.Empty(context.Tags.Where(t => t.SystemIntentProfile == null));
     }
 
     [Fact]
@@ -78,7 +78,7 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
         var result = await TagManagementService.AddTagAsync(context, TestActors.Admin, "primary", Color.Success, CancellationToken.None);
 
         Assert.Equal(TagManagementService.AddTagResult.InvalidColor, result);
-        Assert.Empty(context.Tags);
+        Assert.Empty(context.Tags.Where(t => t.SystemIntentProfile == null));
     }
 
     [Theory]
@@ -104,13 +104,13 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
     {
         using var context = CreateContext();
         await TagManagementService.AddTagAsync(context, TestActors.Admin, "primary", Color.Primary, CancellationToken.None);
-        var tagId = context.Tags.Single().Id;
+        var tagId = context.Tags.Single(t => t.SystemIntentProfile == null).Id;
 
         var result = await TagManagementService.UpdateTagAsync(context, TestActors.Admin, tagId, "primary", Color.Warning, CancellationToken.None);
 
         Assert.Equal(TagManagementService.AddTagResult.InvalidColor, result);
         using var verify = CreateContext();
-        Assert.Equal(Color.Primary, verify.Tags.Single().Color);
+        Assert.Equal(Color.Primary, verify.Tags.Single(t => t.SystemIntentProfile == null).Color);
     }
 
     [Fact]
@@ -118,13 +118,13 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
     {
         using var context = CreateContext();
         await TagManagementService.AddTagAsync(context, TestActors.Admin, "primary", Color.Primary, CancellationToken.None);
-        var tagId = context.Tags.Single().Id;
+        var tagId = context.Tags.Single(t => t.SystemIntentProfile == null).Id;
 
         var result = await TagManagementService.UpdateTagAsync(context, TestActors.Admin, tagId, "renamed", Color.Dark, CancellationToken.None);
 
         Assert.Equal(TagManagementService.AddTagResult.Added, result);
         using var verify = CreateContext();
-        var tag = verify.Tags.Single();
+        var tag = verify.Tags.Single(t => t.SystemIntentProfile == null);
         Assert.Equal("renamed", tag.Name);
         Assert.Equal(Color.Dark, tag.Color);
     }
@@ -149,13 +149,13 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
         await DomainManagementService.AddDomainAsync(context, TestActors.Admin, "contoso.io", CancellationToken.None);
         await TagManagementService.AddTagAsync(context, TestActors.Admin, "primary", Color.Primary, CancellationToken.None);
         var domainId = context.Domains.Single().Id;
-        var tagId = context.Tags.Single().Id;
+        var tagId = context.Tags.Single(t => t.SystemIntentProfile == null).Id;
         await TagManagementService.SetDomainTagsAsync(context, TestActors.Admin, domainId, [tagId], CancellationToken.None);
 
         await TagManagementService.RemoveTagAsync(context, TestActors.Admin, tagId, CancellationToken.None);
 
         using var verify = CreateContext();
-        Assert.Empty(verify.Tags);
+        Assert.Empty(verify.Tags.Where(t => t.SystemIntentProfile == null));
         Assert.NotNull(verify.Domains.SingleOrDefault(d => d.Id == domainId));
     }
 
@@ -190,7 +190,7 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
         await using (var context = CreateContext())
         {
             await TagManagementService.AddTagAsync(context, TestActors.Admin, "primary", Color.Primary);
-            var tagId = (await context.Tags.SingleAsync()).Id;
+            var tagId = (await context.Tags.SingleAsync(t => t.SystemIntentProfile == null)).Id;
             await TagManagementService.UpdateTagAsync(context, TestActors.Admin, tagId, "main", Color.Info);
         }
 
@@ -219,7 +219,7 @@ public sealed class TagManagementServiceTests : IAsyncLifetime
         await using (var context = CreateContext())
         {
             await TagManagementService.AddTagAsync(context, TestActors.Admin, "primary", Color.Primary);
-            var tagId = (await context.Tags.SingleAsync()).Id;
+            var tagId = (await context.Tags.SingleAsync(t => t.SystemIntentProfile == null)).Id;
             await TagManagementService.RemoveTagAsync(context, TestActors.Admin, tagId);
         }
 

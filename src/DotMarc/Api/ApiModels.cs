@@ -10,7 +10,7 @@ public sealed record ApiPage<T>(IReadOnlyList<T> Items, int Page, int PageSize, 
 
 public sealed record ApiGroup(int Id, string Name, int DomainCount);
 
-public sealed record ApiTag(int Id, string Name, string Color, int DomainCount);
+public sealed record ApiTag(int Id, string Name, string Color, int DomainCount, string? IntentProfile);
 
 /// <summary>The DMARC policy a domain should reach, where it comes from (domain, group or system) and whether the domain
 /// meets it (meets, below or checking, meaning not yet checked). All lower case.</summary>
@@ -53,10 +53,22 @@ public sealed record ApiDomain(
         domain.Tags.OrderBy(tag => tag.Name).Select(tag => new ApiNamedRef(tag.Id, tag.Name)).ToList(),
         domain.LastReportReceivedUtc,
         passRate,
-        dmarcTarget, new(domain.SendingProhibited, domain.ReceivingProhibited, domain.RequireDmarcReporting));
+        dmarcTarget, ApiMailExpectations.From(domain));
 }
 
-public sealed record ApiMailExpectations(bool SendingProhibited, bool ReceivingProhibited, bool RequireDmarcReporting);
+public sealed record ApiMailExpectations(
+    bool SendingProhibited, bool ReceivingProhibited, bool RequireDmarcReporting, bool ExpectRegularReports,
+    string? IntentProfile, string IntentProfileSource, bool? ExpectRegularReportsOverride)
+{
+    public static ApiMailExpectations From(Domain domain)
+    {
+        var effective = DomainIntentProfileResolver.Resolve(domain);
+        var source = effective.Conflict ? "conflict" : domain.IntentProfile is not null ? "domain"
+            : effective.Profile is not null ? "group" : "unassigned";
+        return new(domain.SendingProhibited, domain.ReceivingProhibited, domain.RequireDmarcReporting,
+            effective.ExpectRegularReports, effective.Profile?.ToString(), source, domain.ExpectRegularReportsOverride);
+    }
+}
 
 public sealed record ApiCheck(string Status, DateTimeOffset? CheckedUtc, string? Detail);
 

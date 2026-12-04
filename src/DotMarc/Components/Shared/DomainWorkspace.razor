@@ -214,7 +214,10 @@ else
                 </div>
                 <div>
                     <AuthorizeView Policy="DomainsEdit" Context="tagEdit">
-                        <Authorized><SearchableMultiSelect TValue="int" Label="@($"Tags for {row.Name}")" Options="@(_tags.Select(tag => new SelectOption<int>(tag.Id, tag.Name)).ToList())" SelectedValues="@(domain.Tags.Select(tag => tag.Id).ToList())" SelectedValuesChanged="@(ids => SetTagsAsync(row.Id, ids))" /></Authorized>
+                        <Authorized>
+                            <SearchableMultiSelect TValue="int" Label="@($"Tags for {row.Name}")" Options="@(_tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => new SelectOption<int>(tag.Id, tag.Name)).ToList())" SelectedValues="@(domain.Tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => tag.Id).ToList())" SelectedValuesChanged="@(ids => SetTagsAsync(row.Id, ids))" />
+                            @foreach (var tag in domain.Tags.Where(tag => tag.SystemIntentProfile is not null)) { <MudChip T="string" Color="tag.Color">@tag.Name (intent)</MudChip> }
+                        </Authorized>
                         <NotAuthorized>@string.Join(", ", domain.Tags.Select(tag => tag.Name))</NotAuthorized>
                     </AuthorizeView>
                 </div>

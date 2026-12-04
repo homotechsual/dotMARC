@@ -222,6 +222,7 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
         await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
         var domain = new Domain { Name = "preset.example", IsMonitored = true, RequireDmarcReporting = false,
+            IntentProfile = DomainIntentProfile.Parked, ExpectRegularReportsOverride = true,
             SpfCheckStatus = SpfCheckStatus.NullSpf, MxCheckStatus = MxCheckStatus.Ok };
         db.Domains.Add(domain);
         await db.SaveChangesAsync();
@@ -243,7 +244,68 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         Assert.True(domain.ReceivingProhibited);
         Assert.False(domain.IsMonitored);
         Assert.False(domain.RequireDmarcReporting);
+        Assert.True(domain.ExpectRegularReportsOverride);
+        Assert.Equal(DomainIntentProfile.Parked, domain.IntentProfile);
         Assert.True(await db.AuditEntries.AnyAsync(entry => entry.ActorName == "Preset test"));
+    }
+
+    [Theory]
+    [InlineData(DomainIntentProfile.Parked)]
+    [InlineData(DomainIntentProfile.Alias)]
+    public async Task MailReportOverridesRequireOnlyDomainsEditAndPreserveProfileAndScope(DomainIntentProfile profile)
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var group = new Group { Name = "Report override scope" };
+        var domain = new Domain { Name = "report-override.example", IntentProfile = profile,
+            IsMonitored = true, Groups = [group], DmarcCheckStatus = DmarcCheckStatus.Ok };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        var actor = AuditActor.ForSystem("Report override test");
+        var editor = BulkUser([Permission.DomainsView, Permission.DomainsEdit], [group.Id]);
+        var request = new BulkDomainActionRequest(BulkDomainAction.SetMailExpectations, [],
+            MailExpectations: new(false, false, domain.RequireDmarcReporting, true,
+                UpdateExpectRegularReportsOverride: true, ExpectRegularReportsOverride: true));
+
+        foreach (var denied in new[]
+        {
+            BulkUser([Permission.DomainsView], [group.Id]),
+            BulkUser([Permission.DomainsView, Permission.BaselinesManage], [group.Id]),
+            BulkUser([Permission.DomainsView, Permission.DomainsEdit], [int.MaxValue]),
+            BulkUser([Permission.DomainsView, Permission.DomainsEdit], [group.Id], portal: true)
+        })
+        {
+            Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, denied, actor)).Outcome);
+        }
+        await db.Entry(domain).ReloadAsync();
+        Assert.Null(domain.ExpectRegularReportsOverride);
+
+        foreach (bool? reportOverride in new bool?[] { true, false, null })
+        {
+            request = request with { MailExpectations = request.MailExpectations! with { ExpectRegularReportsOverride = reportOverride } };
+            Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+            await db.Entry(domain).ReloadAsync();
+            Assert.Equal(reportOverride, domain.ExpectRegularReportsOverride);
+            Assert.True(domain.IsMonitored);
+            Assert.Equal(reportOverride == true, DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports);
+            Assert.Equal(profile, domain.IntentProfile);
+            Assert.Equal(DmarcCheckStatus.Ok, domain.DmarcCheckStatus);
+        }
+
+        request = request with { MailExpectations = request.MailExpectations! with { ExpectRegularReportsOverride = true, ExpectRegularReports = false } };
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        request = request with { MailExpectations = new(false, false, domain.RequireDmarcReporting, true) };
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.True(domain.ExpectRegularReportsOverride);
+        Assert.True(DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports);
+        var changes = (await db.AuditEntries.Where(entry => entry.ActorName == "Report override test").ToListAsync())
+            .SelectMany(entry => entry.Changes).ToList();
+        Assert.Contains(changes, change => change.Field == "Monitoring enabled");
+        Assert.Contains(new AuditFieldChange("Regular reports override", "False", "inherit"), changes);
+        Assert.DoesNotContain(changes, change => change.Field == "Intent profile");
+        Assert.DoesNotContain(domain.Name, _bulkDmarc.CheckedDomains);
     }
 
     [Fact]

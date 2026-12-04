@@ -25,6 +25,20 @@ Decisions change dotMARC's labels and alerts, not DNS or receiver enforcement. T
 
 The Domain tab sets a **target DMARC policy**: the policy a domain should publish. dotMARC then shows which domains fall short, raises an alert for them, and can raise their records for you with the [DNS provider push](./dns-provider-push.mdx#dmarc-policy-and-your-target). Nothing changes until a target is set: with no target at any level there are no new alerts, no below-target counts, and pushes behave exactly as before.
 
+### Intent profiles
+
+Use **Edit intent profile** in a group's Baselines section or its Domain baseline row to assign **Active**, **Parked** or **Alias**. On a domain's Overview, **Domain intent** shows the assignment, effective profile, source and any conflict. Active expects regular DMARC reports by default; Parked and Alias do not. A domain can override its profile's report expectation. Monitoring must also be enabled for missing-report alerts: a profile does not turn monitoring on or off.
+
+A domain assignment wins over every group assignment. Otherwise, assigned groups must agree. If they disagree, dotMARC shows a conflict and retains the domain's existing report expectation until an individual assignment resolves it. An unassigned domain also retains its existing setting, so an upgrade does not automatically classify domains or change missing-report alerts.
+
+Intent profiles do not establish that sending or receiving is prohibited; those are separate explicit mail expectations. They do not change DNS or publish records. Existing DMARC targets continue to resolve independently.
+
+System-owned Active, Parked and Alias intent tags follow the effective profile automatically and can be used in filters and alert-rule scopes. They cannot be edited or assigned manually. A user tag with the same name remains separate; tags never determine intent.
+
+The Mail expectations presets do not assign intent profiles; the No sending preset disables monitoring. Profile changes require `BaselinesManage` and the same group scope as DMARC targets, and are audited.
+
+The intent-profile migration cannot be downgraded without losing assignments. To roll back, restore the older application and a database backup from before the upgrade.
+
 The page follows **Set the defaults → Add exceptions only where needed → Review and resolve gaps**:
 
 1. Set or edit the system-wide default. Saving sets dotMARC's expectation; it does not publish DNS.

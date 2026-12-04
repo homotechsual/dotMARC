@@ -460,7 +460,7 @@
         _rulesOfKind = await db.AlertRules.AsNoTracking().Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).Include(rule => rule.TicketPsas).AsSplitQuery().Where(rule => rule.Kind == Kind).ToListAsync();
         _destinations = await AlertDestinationService.ListSummariesAsync(db);
         _groups = await db.Groups.AsNoTracking().ToDictionaryAsync(group => group.Id, group => group.Name);
-        _tags = await db.Tags.AsNoTracking().ToDictionaryAsync(tag => tag.Id, tag => tag.Name);
+        _tags = await db.Tags.AsNoTracking().ToDictionaryAsync(tag => tag.Id, tag => tag.Name + (tag.SystemIntentProfile == null ? "" : " (intent)"));
         _domains = await db.Domains.AsNoTracking().ToDictionaryAsync(domain => domain.Id, domain => domain.Name);
         _names = new AlertScopeNames(_groups, _tags, _domains);
         var monitored = await db.Domains.AsNoTracking().Where(domain => domain.IsMonitored).Include(domain => domain.Groups).Include(domain => domain.Tags).AsSplitQuery().ToListAsync();

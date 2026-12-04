@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Notifications;
 using DotMarc.Psa;
 using DotMarc.Tests.Internal;
@@ -109,6 +110,29 @@ public sealed class AlertRuleAlertingTests : IAsyncLifetime
     }
 
     private static AlertRuleScopeEntry InGroup(int groupId) => new() { Target = AlertRuleScopeTarget.Group, TargetId = groupId };
+
+    [Fact]
+    public async Task IntentTagScopeTracksGroupProfileChangesInAlertCycle()
+    {
+        var (_, groupId) = await SeedDomainAsync("intent-rule.test", lastReportDaysAgo: 3, groupName: "Intent rule");
+        int activeTagId;
+        await using (var context = CreateContext())
+        {
+            activeTagId = await context.Tags.Where(tag => tag.SystemIntentProfile == DomainIntentProfile.Active).Select(tag => tag.Id).SingleAsync();
+            await DomainIntentProfileService.SetGroupAsync(context, TestActors.Admin, groupId, DomainIntentProfile.Active);
+        }
+        await AddRuleAsync(AlertTypes.MissedReport, position: -10, parametersJson: "{\"days\":\"5\"}",
+            scope: new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Tag, TargetId = activeTagId });
+
+        await RunCycleAsync();
+        Assert.Empty(await AlertsAsync(AlertTypes.MissedReport, "intent-rule.test"));
+
+        await using (var context = CreateContext())
+            await DomainIntentProfileService.SetGroupAsync(context, TestActors.Admin, groupId, null);
+        await RunCycleAsync();
+        var alert = Assert.Single(await AlertsAsync(AlertTypes.MissedReport, "intent-rule.test"));
+        Assert.Equal(await DefaultRuleIdAsync(AlertTypes.MissedReport), alert.AlertRuleId);
+    }
 
     [Fact]
     public async Task ARuleScopedToAGroup_WithAHigherThreshold_ReplacesTheDefaultForThatGroupOnly()

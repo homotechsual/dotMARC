@@ -59,6 +59,7 @@ public static class AuditActions
     public const string GoogleCloudDnsSettingsSaved = "settings.google_cloud_dns.saved";
     public const string DnsRecordSettingsSaved = "settings.dns_records.saved";
     public const string DmarcTargetSaved = "baseline.dmarc_target_saved";
+    public const string DomainIntentProfileSaved = "baseline.intent_profile_saved";
     public const string AuditSettingsSaved = "settings.audit.saved";
     public const string DnsPushed = "dns.pushed";
     public const string DnsPushFailed = "dns.push_failed";
@@ -89,6 +90,7 @@ public static class AuditActions
         (DomainAdded, "Domain added"),
         (DomainRemoved, "Domain removed"),
         (DomainMonitoringChanged, "Domain monitoring changed"),
+        (DomainIntentProfileSaved, "Domain intent profile saved"),
         (DomainHaloClientChanged, "Domain Halo client changed"),
         (DomainPsaCompanyChanged, "Domain PSA company changed"),
         (DomainMtaStsChanged, "Domain MTA-STS changed"),

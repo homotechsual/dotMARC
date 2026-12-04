@@ -1,5 +1,6 @@
 using DotMarc.Tests.Internal;
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Portal;
 using DotMarc.Notifications;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -69,6 +70,31 @@ public sealed class StaticPagesTests : IAsyncLifetime
         var html = await client.GetStringAsync("/dashboard");
 
         Assert.Contains(InteractiveServerMarker, html);
+    }
+
+    [Theory]
+    [InlineData(DomainIntentProfile.Active, true, null, "enabled", "expected")]
+    [InlineData(DomainIntentProfile.Parked, true, null, "enabled", "not expected")]
+    [InlineData(DomainIntentProfile.Alias, true, true, "enabled", "expected")]
+    [InlineData(DomainIntentProfile.Active, false, true, "disabled", "not expected")]
+    public async Task DomainOverview_DistinguishesMonitoringFromEffectiveReportExpectation(
+        DomainIntentProfile profile, bool monitored, bool? reportOverride, string monitoringLabel, string reportsLabel)
+    {
+        using var client = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await client.PostAsync("/demo/sign-in/admin", content: null);
+        var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var domain = await db.Domains.SingleAsync(candidate => candidate.Name == "aurora-retail.example");
+        domain.IntentProfile = profile;
+        domain.IsMonitored = monitored;
+        domain.ExpectRegularReportsOverride = reportOverride;
+        await db.SaveChangesAsync();
+
+        var html = await client.GetStringAsync("/domains/aurora-retail.example");
+
+        Assert.Contains($"Monitoring: {monitoringLabel}. Regular reports: {reportsLabel}.", html);
+        Assert.Contains($"Effective profile: {profile}", html);
+        Assert.Contains("Edit intent profile", html);
     }
 
     [Theory]

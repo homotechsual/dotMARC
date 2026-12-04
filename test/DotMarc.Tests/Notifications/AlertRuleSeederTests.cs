@@ -70,14 +70,29 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
         {
             await before.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery");
             await AlertRuleSeeder.EnsureDefaultPackAsync(before, CancellationToken.None);
-            var haloGroup = new Group { Name = "Halo group", PsaCompanyLinks = [Link(PsaKind.HaloPsa, "7")] };
-            var cwGroup = new Group { Name = "ConnectWise group", PsaCompanyLinks = [Link(PsaKind.ConnectWise, "250")] };
-            before.Domains.AddRange(
-                new Domain { Name = "multi.example", FirstSeenUtc = DateTimeOffset.UtcNow, Groups = [haloGroup, cwGroup] },
-                new Domain { Name = "direct.example", FirstSeenUtc = DateTimeOffset.UtcNow, Groups = [cwGroup], PsaCompanyLinks = [Link(PsaKind.HaloPsa, "99")] },
-                new Domain { Name = "ungrouped.example", FirstSeenUtc = DateTimeOffset.UtcNow, PsaCompanyLinks = [Link(PsaKind.HaloPsa, "100")] });
-            await before.SaveChangesAsync();
-            haloGroupId = haloGroup.Id;
+            await before.Database.ExecuteSqlRawAsync("""
+                INSERT INTO "Groups" ("Name") VALUES ('Halo group'), ('ConnectWise group');
+                INSERT INTO "Domains" (
+                    "Name", "IsMonitored", "SortOrder", "FirstSeenUtc", "DmarcCheckStatus", "DkimCheckStatus", "DkimSelectors",
+                    "DmarcAuthorizationCheckStatus", "DnsProvider", "DnsNameservers", "MtaStsEnabled", "MtaStsMaxAgeSeconds",
+                    "MtaStsMode", "MtaStsMxHosts", "MtaStsStatus", "MxCheckStatus", "SpfCheckStatus", "TlsrptCheckStatus")
+                SELECT name, false, 0, CURRENT_TIMESTAMP, 'NotChecked', 'NotConfigured', ARRAY[]::text[],
+                    'NotChecked', 'Unknown', ARRAY[]::text[], false, 604800, 'Testing', ARRAY[]::text[],
+                    'NotConfigured', 'NotChecked', 'NotChecked', 'NotChecked'
+                FROM (VALUES ('multi.example'), ('direct.example'), ('ungrouped.example')) AS domains(name);
+                INSERT INTO "DomainGroup" ("DomainsId", "GroupsId")
+                SELECT d."Id", g."Id" FROM "Domains" d CROSS JOIN "Groups" g
+                WHERE (d."Name" = 'multi.example' AND g."Name" IN ('Halo group', 'ConnectWise group'))
+                   OR (d."Name" = 'direct.example' AND g."Name" = 'ConnectWise group');
+                INSERT INTO "PsaCompanyLinks" ("Psa", "GroupId", "CompanyId", "CompanyName")
+                SELECT 'HaloPsa', "Id", '7', 'Company 7' FROM "Groups" WHERE "Name" = 'Halo group'
+                UNION ALL SELECT 'ConnectWise', "Id", '250', 'Company 250' FROM "Groups" WHERE "Name" = 'ConnectWise group';
+                INSERT INTO "PsaCompanyLinks" ("Psa", "DomainId", "CompanyId", "CompanyName")
+                SELECT 'HaloPsa', "Id", '99', 'Company 99' FROM "Domains" WHERE "Name" = 'direct.example'
+                UNION ALL SELECT 'HaloPsa', "Id", '100', 'Company 100' FROM "Domains" WHERE "Name" = 'ungrouped.example';
+                """);
+            haloGroupId = await before.Database.SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "Groups" WHERE "Name" = 'Halo group'""").SingleAsync();
+            var cwGroupId = await before.Database.SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "Groups" WHERE "Name" = 'ConnectWise group'""").SingleAsync();
 
             var customRule = new AlertRule
             {
@@ -85,7 +100,7 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
                 TicketMode = AlertTicketMode.FollowRules, CooldownMinutes = 45, ParametersJson = """{"days":"5"}""",
                 QuietMode = AlertQuietMode.Hold, QuietStartMinutes = 60, QuietEndMinutes = 120,
                 EscalateAfterMinutes = 90,
-                Scope = [new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Group, TargetId = haloGroup.Id }]
+                Scope = [new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Group, TargetId = haloGroupId }]
             };
             before.AlertRules.Add(customRule);
             (await before.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport)).TicketMode = AlertTicketMode.Always;
@@ -94,10 +109,10 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
             never.TicketMode = AlertTicketMode.Never;
             before.AlertTicketRules.AddRange(
                 new AlertTicketRule { AlertType = AlertTypes.MissedReport, CreateTicket = false },
-                new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = haloGroup.Id, CreateTicket = false },
-                new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = cwGroup.Id, CreateTicket = true },
+                new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = haloGroupId, CreateTicket = false },
+                new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = cwGroupId, CreateTicket = true },
                 new AlertTicketRule { AlertType = AlertTypes.SpfRecordBroken, CreateTicket = false },
-                new AlertTicketRule { AlertType = AlertTypes.SpfRecordBroken, GroupId = cwGroup.Id, CreateTicket = true },
+                new AlertTicketRule { AlertType = AlertTypes.SpfRecordBroken, GroupId = cwGroupId, CreateTicket = true },
                 new AlertTicketRule { AlertType = AlertTypes.NameserversChanged, CreateTicket = true },
                 new AlertTicketRule { AlertType = "RetiredType", CreateTicket = false });
             await before.SaveChangesAsync();
@@ -218,9 +233,6 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
 
         await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
     }
-
-    private static PsaCompanyLink Link(PsaKind psa, string companyId) =>
-        new() { Psa = psa, CompanyId = companyId, CompanyName = $"Company {companyId}" };
 
     [Fact]
     public async Task Seeding_IsIdempotent()

@@ -82,6 +82,7 @@ public sealed class PortalData(IDbContextFactory<DotMarcDbContext> dbFactory, Ti
         var cutoff = DomainStatistics.GetWindowCutoffUtc(timeProvider.GetUtcNow());
         return context.Domains.AsNoTracking()
             .Where(domain => domain.IsMonitored && domain.Groups.Any(group => groupIds.Contains(group.Id)))
+            .Include(domain => domain.Groups)
             .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.OverrideReasons)
             .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.AuthDetails)
             .AsSplitQuery();

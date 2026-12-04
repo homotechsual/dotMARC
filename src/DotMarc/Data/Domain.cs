@@ -1,14 +1,15 @@
 namespace DotMarc.Data;
 
 /// <summary>A monitored domain. Rows are created automatically the first time a report arrives
-/// for a domain (auto-discovery); <see cref="IsMonitored"/> is set explicitly via the dashboard
-/// and only affects whether a missing-report warning is shown for that domain - it does not
-/// change ingestion behavior.</summary>
+/// for a domain (auto-discovery). <see cref="IsMonitored"/> controls monitoring and eligibility
+/// for missing-report alerts; it does not change ingestion behavior.</summary>
 public sealed class Domain
 {
     public int Id { get; set; }
     public required string Name { get; set; }
     public bool IsMonitored { get; set; }
+    public DotMarc.Baselines.DomainIntentProfile? IntentProfile { get; set; }
+    public bool? ExpectRegularReportsOverride { get; set; }
     public bool SendingProhibited { get; set; }
     public bool ReceivingProhibited { get; set; }
     public bool RequireDmarcReporting { get; set; } = true;

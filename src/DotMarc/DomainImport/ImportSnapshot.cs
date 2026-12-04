@@ -64,7 +64,7 @@ public static class ImportSnapshotLoader
                 sameDomain => ToExisting(sameDomain.FirstOrDefault(domain => domain.Name == sameDomain.Key) ?? sameDomain.First()));
 
         var groupNames = await context.Groups.AsNoTracking().OrderBy(group => group.Name).Select(group => group.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var tagNames = await context.Tags.AsNoTracking().OrderBy(tag => tag.Name).Select(tag => tag.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var tagNames = await context.Tags.AsNoTracking().Where(tag => tag.SystemIntentProfile == null).OrderBy(tag => tag.Name).Select(tag => tag.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
 
         var lookedUp = await LookUpMxHostsAsync(table, domainsByName, mxHostsLookup, cancellationToken).ConfigureAwait(false);
         return new ImportSnapshot(domainsByName, groupNames, tagNames, psaCompanies.ToDictionary(list => list.Psa), lookedUp);
@@ -75,7 +75,7 @@ public static class ImportSnapshotLoader
     private static ExistingDomain ToExisting(Domain domain) =>
         new(domain.Id, domain.Name,
             domain.Groups.Select(group => group.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList(),
-            domain.Tags.Select(tag => tag.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList(),
+            domain.Tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => tag.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList(),
             domain.PsaCompanyLinks.ToDictionary(link => link.Psa, link => link.CompanyId), domain.IsMonitored, domain.DkimSelectors, domain.MtaStsEnabled, domain.MtaStsMode,
             domain.MtaStsMxHosts, domain.MtaStsMaxAgeSeconds);
 

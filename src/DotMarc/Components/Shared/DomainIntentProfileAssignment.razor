@@ -1,0 +1,130 @@
+@using DotMarc.Baselines
+@using DotMarc.Components.Dialogs
+@using DotMarc.Data
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@inject AuthenticationStateProvider Authentication
+@inject IAuthorizationService Authorization
+@inject IDbContextFactory<DotMarcDbContext> DbFactory
+@inject AuditActorAccessor Actor
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject ILogger<DomainIntentProfileAssignment> Logger
+
+@if (Domain is { } domain)
+{
+    var effective = DomainIntentProfileResolver.Resolve(domain);
+    <MudText Typo="Typo.subtitle2">Domain intent</MudText>
+    <MudText Typo="Typo.body2">Assignment: @(domain.IntentProfile?.ToString() ?? "Inherit from groups"). Effective profile: @(effective.Profile?.ToString() ?? "Not set") · @effective.Source</MudText>
+    <MudText Typo="Typo.body2">Regular reports: @(effective.ExpectRegularReports ? "expected" : "not expected") (@(domain.ExpectRegularReportsOverride is null ? "inherited default" : "domain report override")).</MudText>
+    @if (!domain.IsMonitored)
+    {
+        <MudText Typo="Typo.caption" Class="d-block">Monitoring is disabled, so regular reports are not expected regardless of profile or report override.</MudText>
+    }
+    @if (effective.Conflict)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2">Group intent profiles conflict. Set an explicit domain profile or align the group profiles.</MudAlert>
+    }
+}
+else
+{
+    <MudText Typo="Typo.caption" Class="d-block mb-2">Intent profile: @(GroupProfile?.ToString() ?? "Not set (inherit existing expectations)")</MudText>
+}
+<AuthorizeView Policy="@nameof(Permission.BaselinesManage)">
+    @if (Domain is { } editableDomain
+        ? BaselineAccess.MayChangeDomain(context.User, editableDomain.Groups.Select(group => group.Id).ToList())
+        : BaselineAccess.MayChangeGroup(context.User, GroupId))
+    {
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="my-2" Disabled="@(_busy || !RendererInfo.IsInteractive)"
+                   aria-label="@($"Edit intent profile for {Name}")" OnClick="EditAsync">Edit intent profile</MudButton>
+    }
+</AuthorizeView>
+
+@code {
+    [Parameter] public Domain? Domain { get; set; }
+    [Parameter] public int GroupId { get; set; }
+    [Parameter] public DomainIntentProfile? GroupProfile { get; set; }
+    [Parameter] public string Name { get; set; } = "";
+    [Parameter] public EventCallback Saved { get; set; }
+    private bool _busy;
+
+    private async Task<bool> MayChangeAsync(DotMarcDbContext db)
+    {
+        var user = (await Authentication.GetAuthenticationStateAsync()).User;
+        var allowed = Domain is { } domain
+            ? await BaselineAccess.MayChangeDomainAsync(user, Authorization,
+                await db.Domains.Where(candidate => candidate.Id == domain.Id).SelectMany(candidate => candidate.Groups.Select(group => group.Id)).ToListAsync())
+            : await BaselineAccess.MayChangeGroupAsync(user, Authorization, GroupId);
+        if (!allowed)
+        {
+            Snackbar.Add("You no longer have access to change this intent profile.", Severity.Warning);
+        }
+        return allowed;
+    }
+
+    private async Task EditAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (!await MayChangeAsync(db)) return;
+            DomainIntentProfile? current;
+            bool? reportOverride = null;
+            if (Domain is { } domain)
+            {
+                var stored = await db.Domains.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == domain.Id);
+                if (stored is null)
+                {
+                    Snackbar.Add("This domain no longer exists.", Severity.Error);
+                    return;
+                }
+                current = stored.IntentProfile;
+                reportOverride = stored.ExpectRegularReportsOverride;
+            }
+            else
+            {
+                var stored = await db.Groups.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == GroupId);
+                if (stored is null)
+                {
+                    Snackbar.Add("This group no longer exists.", Severity.Error);
+                    return;
+                }
+                current = stored.IntentProfile;
+            }
+
+            var heading = $"Intent profile for {Name}";
+            var parameters = new DialogParameters<DomainIntentProfileDialog>
+            {
+                { dialog => dialog.Heading, heading },
+                { dialog => dialog.IsDomain, Domain is not null },
+                { dialog => dialog.Current, current },
+                { dialog => dialog.ExpectRegularReportsOverride, reportOverride }
+            };
+            var dialog = await Dialogs.ShowAsync<DomainIntentProfileDialog>(heading, parameters,
+                new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+            var result = await dialog.Result;
+            if (result is null || result.Canceled) return;
+
+            // Both permissions and current domain membership may change while the dialog is open.
+            await using var save = await DbFactory.CreateDbContextAsync();
+            if (!await MayChangeAsync(save)) return;
+            var choice = (DomainIntentProfileDialog.Choice)result.Data!;
+            var actor = await Actor.GetAsync();
+            var saved = Domain is { } selectedDomain
+                ? await DomainIntentProfileService.SetDomainAsync(save, actor, selectedDomain.Id, choice.Profile, choice.ExpectRegularReportsOverride)
+                : await DomainIntentProfileService.SetGroupAsync(save, actor, GroupId, choice.Profile);
+            Snackbar.Add(saved ? $"Saved the intent profile for {Name}." : "This domain or group no longer exists.",
+                saved ? Severity.Success : Severity.Error);
+            if (saved) await Saved.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException)
+        {
+            Logger.LogWarning(ex, "Saving the intent profile for {Name} failed.", Name);
+            Snackbar.Add("Could not save the intent profile. Try again.", Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+}

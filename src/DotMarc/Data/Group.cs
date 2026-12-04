@@ -8,6 +8,7 @@ public sealed class Group
 {
     public int Id { get; set; }
     public required string Name { get; set; }
+    public DotMarc.Baselines.DomainIntentProfile? IntentProfile { get; set; }
 
     /// <summary>The DMARC policy this group should reach. Null when none is set.</summary>
     public DmarcPolicyLevel? TargetDmarcPolicy { get; set; }

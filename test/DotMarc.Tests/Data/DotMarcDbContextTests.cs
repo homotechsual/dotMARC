@@ -430,7 +430,7 @@ public sealed class DotMarcDbContextTests : IAsyncLifetime
         }
 
         using var verify = CreateContext();
-        var savedTag = verify.Tags.Include(t => t.Domains).Single();
+        var savedTag = verify.Tags.Include(t => t.Domains).Single(t => t.Name == "primary" && t.SystemIntentProfile == null);
         Assert.Equal("primary", savedTag.Name);
         Assert.Equal(Color.Info, savedTag.Color);
         Assert.Single(savedTag.Domains);

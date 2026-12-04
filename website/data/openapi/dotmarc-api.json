@@ -734,6 +734,10 @@
           "id": 42,
           "lastReportReceivedUtc": "2026-10-01T09:30:00+00:00",
           "mailExpectations": {
+            "expectRegularReports": true,
+            "expectRegularReportsOverride": null,
+            "intentProfile": "Active",
+            "intentProfileSource": "domain",
             "receivingProhibited": false,
             "requireDmarcReporting": true,
             "sendingProhibited": false
@@ -1160,6 +1164,20 @@
       },
       "ApiMailExpectations": {
         "properties": {
+          "expectRegularReports": {
+            "type": "boolean"
+          },
+          "expectRegularReportsOverride": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "intentProfile": {
+            "nullable": true,
+            "type": "string"
+          },
+          "intentProfileSource": {
+            "type": "string"
+          },
           "receivingProhibited": {
             "type": "boolean"
           },
@@ -1173,7 +1191,11 @@
         "required": [
           "sendingProhibited",
           "receivingProhibited",
-          "requireDmarcReporting"
+          "requireDmarcReporting",
+          "expectRegularReports",
+          "intentProfile",
+          "intentProfileSource",
+          "expectRegularReportsOverride"
         ],
         "type": "object"
       },
@@ -2070,6 +2092,7 @@
           "color": "Primary",
           "domainCount": 30,
           "id": 7,
+          "intentProfile": null,
           "name": "Microsoft 365"
         },
         "properties": {
@@ -2084,6 +2107,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "intentProfile": {
+            "nullable": true,
+            "type": "string"
+          },
           "name": {
             "type": "string"
           }
@@ -2092,7 +2119,8 @@
           "id",
           "name",
           "color",
-          "domainCount"
+          "domainCount",
+          "intentProfile"
         ],
         "type": "object"
       },
@@ -3148,6 +3176,7 @@
                   "domain.added",
                   "domain.removed",
                   "domain.monitoring_changed",
+                  "baseline.intent_profile_saved",
                   "domain.halo_client_changed",
                   "domain.psa_company_changed",
                   "domain.mta_sts_changed",

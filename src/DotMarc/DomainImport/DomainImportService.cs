@@ -28,7 +28,7 @@ public static class DomainImportService
         }
 
         var groupIds = await context.Groups.ToDictionaryAsync(group => group.Name, group => group.Id, StringComparer.OrdinalIgnoreCase, cancellationToken).ConfigureAwait(false);
-        var tagIds = await context.Tags.ToDictionaryAsync(tag => tag.Name, tag => tag.Id, StringComparer.OrdinalIgnoreCase, cancellationToken).ConfigureAwait(false);
+        var tagIds = await context.Tags.Where(tag => tag.SystemIntentProfile == null).ToDictionaryAsync(tag => tag.Name, tag => tag.Id, StringComparer.OrdinalIgnoreCase, cancellationToken).ConfigureAwait(false);
 
         var outcomes = new List<ImportRowOutcome>();
         var (added, updated, unchanged, skipped) = (0, 0, 0, 0);
@@ -112,7 +112,7 @@ public static class DomainImportService
 
         if (target.Tags is { } tagChange)
         {
-            var current = await context.Domains.Where(domain => domain.Id == domainId).SelectMany(domain => domain.Tags.Select(tag => tag.Name)).ToListAsync(cancellationToken).ConfigureAwait(false);
+            var current = await context.Domains.Where(domain => domain.Id == domainId).SelectMany(domain => domain.Tags.Where(tag => tag.SystemIntentProfile == null).Select(tag => tag.Name)).ToListAsync(cancellationToken).ConfigureAwait(false);
             var ids = tagChange.ApplyTo(current).Select(name => tagIds[name]).ToList();
             await TagManagementService.SetDomainTagsAsync(context, actor, domainId, ids, cancellationToken).ConfigureAwait(false);
         }

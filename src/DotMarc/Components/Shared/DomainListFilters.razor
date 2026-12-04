@@ -50,7 +50,7 @@
                 @if (ScopedGroupIds.Count > 0) { <MudText Typo="Typo.caption">Limited to your authorised groups</MudText> }
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
-                <SearchableSelect TValue="int?" Label="Tag" Options="@(Tags.Select(tag => new SelectOption<int?>(tag.Id, tag.Name)).ToList())"
+                <SearchableSelect TValue="int?" Label="Tag" Options="@(Tags.Select(tag => new SelectOption<int?>(tag.Id, tag.Name + (tag.SystemIntentProfile is null ? "" : " (intent)"))).ToList())"
                                   Value="State.TagId" ValueChanged="@(value => Update(State with { TagId = value }))" Clearable="true" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
@@ -144,7 +144,7 @@
     private string Describe(string label)
     {
         if (label == "Group") return $"Group: {Groups.FirstOrDefault(group => group.Id == State.GroupId)?.Name}";
-        if (label == "Tag") return $"Tag: {Tags.FirstOrDefault(tag => tag.Id == State.TagId)?.Name}";
+        if (label == "Tag") { var tag = Tags.FirstOrDefault(tag => tag.Id == State.TagId); return $"Tag: {tag?.Name}{(tag?.SystemIntentProfile is null ? "" : " (intent)")}"; }
         foreach (var (psa, company) in State.Companies ?? [])
         {
             if (label == $"{psa.DisplayName()} company: {company}")

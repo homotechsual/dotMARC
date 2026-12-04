@@ -47,11 +47,12 @@ public static class DemoDataSeeder
         context.Database.ExecuteSqlRawAsync(
             """
             TRUNCATE TABLE
-                "Domains", "Reports", "ReportRecords", "Groups", "Tags", "Roles", "UserAccesses",
+                "Domains", "Reports", "ReportRecords", "Groups", "Roles", "UserAccesses",
                 "PollCycles", "PollCycleDailySummaries", "ParseFailures", "ProcessedMessages",
-                "UserAccessScopedGroups", "ApiKeys", "ApiKeyScopedGroups", "DomainGroup", "DomainTag", "AlertEvents", "AlertTickets", "DomainAlertStates", "DomainDkimRecords",
+                "UserAccessScopedGroups", "ApiKeys", "ApiKeyScopedGroups", "DomainGroup", "DomainTagManual", "AlertEvents", "AlertTickets", "DomainAlertStates", "DomainDkimRecords",
                 "TlsrptReports", "TlsrptReportPolicies", "TlsrptFailureDetails", "AuditEntries", "BrandingImages", "GroupBrandings", "GroupReportSchedules", "ClientReportDeliveries", "UserDashboardPreferences", "SenderDecisions", "AlertRules", "AlertRuleScopeEntries", "AlertDestinations", "AlertRuleDestinations", "AlertRuleEscalationDestinations"
-            RESTART IDENTITY CASCADE
+            RESTART IDENTITY CASCADE;
+            DELETE FROM "Tags" WHERE "SystemIntentProfile" IS NULL;
             """,
             cancellationToken);
 

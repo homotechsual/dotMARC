@@ -83,6 +83,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
         modelBuilder.Entity<Domain>(entity =>
         {
             entity.HasIndex(d => d.Name).IsUnique();
+            entity.Property(d => d.IntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.Property(d => d.DmarcCheckStatus).HasConversion<string>();
             entity.Property(d => d.TlsrptCheckStatus).HasConversion<string>();
             entity.Property(d => d.MtaStsStatus).HasConversion<string>();
@@ -259,6 +260,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
 
         modelBuilder.Entity<Group>(entity =>
         {
+            entity.Property(g => g.IntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.HasIndex(g => g.Name).IsUnique();
             entity.Property(g => g.TargetDmarcPolicy).HasConversion<string>();
             entity.Property(g => g.AdditionalRuaAddress).HasMaxLength(DotMarc.Notifications.DnsRecordSettings.MaxAdditionalRuaAddressLength);
@@ -267,9 +269,18 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
 
         modelBuilder.Entity<Tag>(entity =>
         {
-            entity.HasIndex(t => t.Name).IsUnique();
+            entity.HasIndex(t => t.Name).IsUnique().HasFilter("\"SystemIntentProfile\" IS NULL");
+            entity.HasIndex(t => t.SystemIntentProfile).IsUnique().HasFilter("\"SystemIntentProfile\" IS NOT NULL");
+            entity.Property(t => t.SystemIntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.Property(t => t.Color).HasConversion<string>();
         });
+
+        // The join is a view: database cascades remove only manual memberships from its backing
+        // table, while derived memberships disappear automatically with their domain.
+        modelBuilder.Entity<Domain>().HasMany(domain => domain.Tags).WithMany(tag => tag.Domains)
+            .UsingEntity<Dictionary<string, object>>("DomainTag",
+                right => right.HasOne<Tag>().WithMany().HasForeignKey("TagsId").OnDelete(DeleteBehavior.ClientNoAction),
+                left => left.HasOne<Domain>().WithMany().HasForeignKey("DomainsId").OnDelete(DeleteBehavior.ClientNoAction));
 
         modelBuilder.Entity<Role>(entity =>
         {

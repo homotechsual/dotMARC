@@ -159,7 +159,7 @@
                 .ToDictionaryAsync(domain => domain.Id, domain => domain.Name);
             _groups = await db.Groups.Where(group => scope.Count == 0 || scope.Contains(group.Id)).OrderBy(group => group.Name)
                 .Select(group => new SelectOption<int>(group.Id, group.Name)).ToListAsync();
-            _tags = await db.Tags.OrderBy(tag => tag.Name).Select(tag => new SelectOption<int>(tag.Id, tag.Name)).ToListAsync();
+            _tags = await db.Tags.Where(tag => tag.SystemIntentProfile == null).OrderBy(tag => tag.Name).Select(tag => new SelectOption<int>(tag.Id, tag.Name)).ToListAsync();
             _loaded = true;
         }
         catch (Exception exception) when (exception is InvalidOperationException or Npgsql.NpgsqlException)

@@ -80,6 +80,9 @@ else
     }
     <MudTabs ActivePanelIndex="_activeTabIndex" ActivePanelIndexChanged="OnActiveTabIndexChangedAsync">
         <MudTabPanel Text="Overview">
+            <MudPaper Outlined="true" Class="pa-3 my-3">
+                <DomainIntentProfileAssignment Domain="_domain" Name="@_domain.Name" Saved="@(() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true))" />
+            </MudPaper>
             <DomainMailExpectationsEditor Domain="_domain" CanEdit="_canEditGroups" Saved="@(() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true))" />
             <DomainReturnPaths Domain="_domain" CanEdit="_canEditGroups" />
             <MudGrid Class="my-2">

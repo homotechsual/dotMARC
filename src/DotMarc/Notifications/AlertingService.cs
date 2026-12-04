@@ -105,7 +105,7 @@ public sealed class AlertingService : IAlertingService
             {
                 await ResolveAlertAsync(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, cancellationToken).ConfigureAwait(false);
             }
-            if (!domain.IsMonitored || missedRules.Count == 0)
+            if (!DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports || missedRules.Count == 0)
             {
                 // No rule applies to this domain, so nothing may stay open for it.
                 if (openAlerts.HasAny(domain.Name, AlertTypes.MissedReport))

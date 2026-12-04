@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Notifications;
 using DotMarc.Reporting;
 using DotMarc.Tests.Internal;
@@ -114,6 +115,39 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         domain.Reports.Add(report);
         context.Domains.Add(domain);
         await context.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task ChangingGroupProfileResolvesMissingReportWithoutUnmonitoringTheDomain()
+    {
+        await SeedSettingsAsync();
+        int groupId;
+        await using (var setup = CreateContext())
+        {
+            var group = new Group { Name = "Example", IntentProfile = DomainIntentProfile.Active };
+            setup.Domains.Add(new Domain
+            {
+                Name = "profile.example", IsMonitored = true, FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
+                Groups = [group], SpfCheckStatus = SpfCheckStatus.NullSpf
+            });
+            await setup.SaveChangesAsync();
+            groupId = group.Id;
+        }
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(), CreateNoOpPsaTicketService(), NullLogger<AlertingService>.Instance);
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+            Assert.False((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.MissedReport)).IsResolved);
+
+        await using (var update = CreateContext())
+            Assert.True(await DomainIntentProfileService.SetGroupAsync(update, TestActors.Admin, groupId, DomainIntentProfile.Parked));
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+        {
+            Assert.True((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.MissedReport)).IsResolved);
+            var domain = await verify.Domains.SingleAsync();
+            Assert.True(domain.IsMonitored);
+            Assert.Equal(SpfCheckStatus.NullSpf, domain.SpfCheckStatus);
+        }
     }
 
     [Fact]

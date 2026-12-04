@@ -501,9 +501,9 @@ public static class AlertRuleService
             names[(AlertRuleScopeTarget.Group, group.Id)] = group.Name;
         }
 
-        foreach (var tag in await context.Tags.AsNoTracking().Where(tag => tagIds.Contains(tag.Id)).Select(tag => new { tag.Id, tag.Name }).ToListAsync(cancellationToken).ConfigureAwait(false))
+        foreach (var tag in await context.Tags.AsNoTracking().Where(tag => tagIds.Contains(tag.Id)).Select(tag => new { tag.Id, tag.Name, tag.SystemIntentProfile }).ToListAsync(cancellationToken).ConfigureAwait(false))
         {
-            names[(AlertRuleScopeTarget.Tag, tag.Id)] = tag.Name;
+            names[(AlertRuleScopeTarget.Tag, tag.Id)] = tag.Name + (tag.SystemIntentProfile is null ? "" : " (intent)");
         }
 
         foreach (var domain in await context.Domains.AsNoTracking().Where(domain => domainIds.Contains(domain.Id)).Select(domain => new { domain.Id, domain.Name }).ToListAsync(cancellationToken).ConfigureAwait(false))

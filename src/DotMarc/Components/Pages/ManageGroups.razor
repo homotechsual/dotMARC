@@ -203,6 +203,7 @@
                         <section class="group-card-section">
                             <MudText Typo="Typo.subtitle2">Baselines</MudText>
                             <MudText Typo="Typo.caption" Class="d-block mb-2">DMARC policy target: @GroupPolicyLabel(group)</MudText>
+                            <DomainIntentProfileAssignment GroupId="group.Id" GroupProfile="group.IntentProfile" Name="@group.Name" Saved="LoadAsync" />
                             <MudText Typo="Typo.body2" Class="mud-text-secondary">Group DMARC target and inherited sender decisions.</MudText>
                             <div class="group-card-actions">
                                 <AuthorizeView Policy="@nameof(Permission.BaselinesManage)" Context="baselineState">
@@ -387,7 +388,7 @@
         _groups = await db.Groups
             .AsNoTracking()
             .OrderBy(g => g.Name)
-            .Select(g => new GroupRow(g.Id, g.Name, g.Domains.Count, g.PsaCompanyLinks.ToList(), g.DmarcTarget))
+            .Select(g => new GroupRow(g.Id, g.Name, g.Domains.Count, g.PsaCompanyLinks.ToList(), g.DmarcTarget, g.IntentProfile))
             .ToListAsync();
         _systemTarget = (await DnsRecordSettingsService.GetAsync(db)).DmarcTarget;
         _ticketRuleOverrideCounts = await AlertTicketRuleService.CountOverridesByGroupAsync(db);
@@ -779,5 +780,5 @@
         }
     }
 
-    private sealed record GroupRow(int Id, string Name, int DomainCount, List<PsaCompanyLink> Links, DmarcTarget? Target);
+    private sealed record GroupRow(int Id, string Name, int DomainCount, List<PsaCompanyLink> Links, DmarcTarget? Target, DomainIntentProfile? IntentProfile);
 }

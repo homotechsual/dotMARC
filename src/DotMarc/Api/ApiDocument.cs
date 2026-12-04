@@ -165,9 +165,9 @@ internal static class ApiExamples
 
     private static readonly Dictionary<Type, object> Samples = new()
     {
-        [typeof(ApiDomain)] = new ApiDomain(42, "contoso.example", true, [new ApiNamedRef(3, "Contoso")], [new ApiNamedRef(7, "Microsoft 365")], ExampleTime, 0.987, new ApiDmarcTarget("reject", "reject", "group", "below"), new(false, false, true)),
+        [typeof(ApiDomain)] = new ApiDomain(42, "contoso.example", true, [new ApiNamedRef(3, "Contoso")], [new ApiNamedRef(7, "Microsoft 365")], ExampleTime, 0.987, new ApiDmarcTarget("reject", "reject", "group", "below"), new(false, false, true, true, "Active", "domain", null)),
         [typeof(ApiGroup)] = new ApiGroup(3, "Contoso", 12),
-        [typeof(ApiTag)] = new ApiTag(7, "Microsoft 365", "Primary", 30),
+        [typeof(ApiTag)] = new ApiTag(7, "Microsoft 365", "Primary", 30, null),
         [typeof(ApiCheck)] = new ApiCheck("Ok", ExampleTime, null),
         [typeof(ApiSource)] = new ApiSource("203.0.113.25", 1480, "Pass", "Pass", "None"),
         [typeof(ApiAlert)] = new ApiAlert(901, "SpfRecordBroken", "SPF record broken", "contoso.example", new ApiNamedRef(42, "contoso.example"), "Warning",
