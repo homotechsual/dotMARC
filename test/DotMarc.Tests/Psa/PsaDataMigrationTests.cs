@@ -77,20 +77,23 @@ public sealed class PsaDataMigrationTests(PostgresContainerFixture fixture)
         await using (cleanup)
         {
             await using var context = CreateContext(connectionString);
-            await context.Database.MigrateAsync();
-            var group = new Group { Name = "Client A", PsaCompanyLinks = [new PsaCompanyLink { Psa = PsaKind.HaloPsa, CompanyId = "7", CompanyName = "Contoso" }, new PsaCompanyLink { Psa = PsaKind.ConnectWise, CompanyId = "250", CompanyName = "Contoso Ltd" }] };
-            var alert = new AlertEvent
-            {
-                DomainName = "contoso.io", AlertType = "MissedReport", Severity = "Warning", Title = "t", Message = "m",
-                Tickets = [new AlertTicket { Psa = PsaKind.HaloPsa, TicketId = "100", IsOpen = true }],
-            };
-            context.AddRange(group, alert);
-            await context.SaveChangesAsync();
+            await context.GetService<IMigrator>().MigrateAsync("20261006155634_RemoveHaloColumns");
+            await context.Database.ExecuteSqlRawAsync("""
+                INSERT INTO "Groups" ("Name") VALUES ('Client A');
+                INSERT INTO "PsaCompanyLinks" ("Psa", "GroupId", "CompanyId", "CompanyName")
+                SELECT 'HaloPsa', "Id", '7', 'Contoso' FROM "Groups" WHERE "Name" = 'Client A'
+                UNION ALL
+                SELECT 'ConnectWise', "Id", '250', 'Contoso Ltd' FROM "Groups" WHERE "Name" = 'Client A';
+                INSERT INTO "AlertEvents" ("DomainName", "AlertType", "Severity", "Title", "Message", "IsResolved", "CreatedUtc")
+                VALUES ('contoso.io', 'MissedReport', 'Warning', 't', 'm', false, NOW());
+                INSERT INTO "AlertTickets" ("AlertEventId", "Psa", "TicketId", "IsOpen", "CreatedUtc")
+                SELECT "Id", 'HaloPsa', '100', true, NOW() FROM "AlertEvents" WHERE "DomainName" = 'contoso.io';
+                """);
 
             await context.GetService<IMigrator>().MigrateAsync("20261006145346_AddPsaCompanyLinksAndAlertTickets");
 
-            var haloClientId = await context.Database.SqlQueryRaw<int?>("SELECT \"HaloClientId\" AS \"Value\" FROM \"Groups\" WHERE \"Id\" = {0}", group.Id).SingleAsync();
-            var ticketId = await context.Database.SqlQueryRaw<string>("SELECT \"ExternalTicketId\" AS \"Value\" FROM \"AlertEvents\" WHERE \"Id\" = {0}", alert.Id).SingleAsync();
+            var haloClientId = await context.Database.SqlQueryRaw<int?>("""SELECT "HaloClientId" AS "Value" FROM "Groups" WHERE "Name" = 'Client A'""").SingleAsync();
+            var ticketId = await context.Database.SqlQueryRaw<string>("""SELECT "ExternalTicketId" AS "Value" FROM "AlertEvents" WHERE "DomainName" = 'contoso.io'""").SingleAsync();
             Assert.Equal((7, "100"), (haloClientId, ticketId));
         }
     }

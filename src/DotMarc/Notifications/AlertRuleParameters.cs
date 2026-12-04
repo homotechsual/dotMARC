@@ -45,7 +45,7 @@ public static class AlertRuleParameterKeys
 }
 
 /// <summary>A rule's own parameter values. A value the rule does not set, or sets to something unreadable, falls back to the
-/// value the caller passes, which is the global setting. So a rule with no parameters behaves as the settings say.</summary>
+/// value the caller passes, normally the alert kind's default.</summary>
 public sealed class AlertRuleParameters
 {
     private readonly Dictionary<string, string> _values;

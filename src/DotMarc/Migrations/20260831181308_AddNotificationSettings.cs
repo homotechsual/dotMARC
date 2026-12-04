@@ -33,7 +33,7 @@ namespace DotMarc.Migrations
             migrationBuilder.InsertData(
                 table: "NotificationSettings",
                 columns: new[] { "Id", "CooldownMinutes", "DeliveryMode", "Enabled", "GenericWebhookUrl", "MissingReportThresholdDays", "MonitorIntervalSeconds", "TeamsWebhookUrl" },
-                values: new object[] { 1, 180, "Teams", true, null, 2, 300, null });
+                values: new object[] { 1, 180, "Teams", true, null, 3, 300, null });
         }
 
         /// <inheritdoc />

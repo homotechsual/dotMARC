@@ -51,10 +51,10 @@ public sealed class AlertRule
     /// <summary>Null uses the global cooldown.</summary>
     public int? CooldownMinutes { get; set; }
 
-    /// <summary>Null uses the global setting where the kind has one.</summary>
+    /// <summary>Null means the alert does not close automatically.</summary>
     public int? AutoCloseDays { get; set; }
 
-    /// <summary>{"key":"value"} overrides of the kind's parameters. Null means every parameter is inherited from the global settings.</summary>
+    /// <summary>{"key":"value"} overrides of the kind's parameters. Missing parameters use the kind's defaults.</summary>
     public string? ParametersJson { get; set; }
 
     public AlertDestinationMode DestinationMode { get; set; } = AlertDestinationMode.All;

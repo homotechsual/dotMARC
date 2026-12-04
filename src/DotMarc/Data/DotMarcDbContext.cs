@@ -537,17 +537,6 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(settings => settings.AdditionalRuaAddress).HasMaxLength(DotMarc.Notifications.DnsRecordSettings.MaxAdditionalRuaAddressLength);
         });
 
-        modelBuilder.Entity<NotificationSettings>(entity =>
-        {
-            entity.Property(settings => settings.DmarcAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.DmarcAuthorizationAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.TlsrptAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.SpfAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.MxAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.DkimAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.MtaStsAlertMode).HasConversion<string>().HasMaxLength(20);
-        });
-
         modelBuilder.Entity<EncryptedSecret>(entity =>
         {
             entity.HasKey(s => s.Key);

@@ -62,10 +62,13 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
     [Fact]
     public async Task Upgrade_PreservesAlertRulesAndPerPsaTicketPolicy()
     {
+        var (connectionString, cleanup) = await _fixture.CreateDatabaseAsync();
+        await using var testDatabase = cleanup;
         int customRuleId;
         int haloGroupId;
-        await using (var before = CreateContext())
+        await using (var before = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options))
         {
+            await before.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery");
             await AlertRuleSeeder.EnsureDefaultPackAsync(before, CancellationToken.None);
             var haloGroup = new Group { Name = "Halo group", PsaCompanyLinks = [Link(PsaKind.HaloPsa, "7")] };
             var cwGroup = new Group { Name = "ConnectWise group", PsaCompanyLinks = [Link(PsaKind.ConnectWise, "250")] };
@@ -105,10 +108,9 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
             before.AlertTickets.Add(new AlertTicket { AlertEventId = existing.Id, Psa = PsaKind.HaloPsa, TicketId = "existing", IsOpen = true });
             await before.SaveChangesAsync();
 
-            await before.GetService<IMigrator>().MigrateAsync("20261201130104_AddDomainMailExpectationsAndReturnPaths");
         }
 
-        await using var context = CreateContext();
+        await using var context = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options);
         await context.Database.MigrateAsync();
         var rules = await AlertRuleSet.LoadAsync(context, CancellationToken.None);
         await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
@@ -172,8 +174,8 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
         context.ChangeTracker.Clear();
         await AlertTicketRuleService.SetGlobalAsync(context, AuditActor.ForSystem("Test"), AlertTypes.SpfRecordBroken, true);
         await AlertTicketRuleService.SetForGroupAsync(context, AuditActor.ForSystem("Test"), haloGroupId, AlertTypes.MissedReport, true);
-        await using var firstSeeder = CreateContext();
-        await using var secondSeeder = CreateContext();
+        await using var firstSeeder = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options);
+        await using var secondSeeder = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options);
         await Task.WhenAll(
             AlertRuleSeeder.EnsureDefaultPackAsync(firstSeeder, CancellationToken.None),
             AlertRuleSeeder.EnsureDefaultPackAsync(secondSeeder, CancellationToken.None));
@@ -276,6 +278,7 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
         int otherRuleId;
         await using (var context = CreateContext())
         {
+            context.AlertRules.Remove(await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport));
             var otherRule = new AlertRule { Kind = AlertTypes.MissedReport, Name = "Other", Severity = "Warning" };
             context.AlertRules.Add(otherRule);
             await context.SaveChangesAsync();

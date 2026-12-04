@@ -27,7 +27,7 @@ public sealed class AlertRuleEventAlertingTests : IAsyncLifetime
         await context.Database.MigrateAsync();
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
-            Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook", CooldownMinutes = 180
+            Enabled = true, CooldownMinutes = 180
         });
         await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
     }

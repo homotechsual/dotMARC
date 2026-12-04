@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Notifications;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -25,15 +26,18 @@ public sealed class AlertChannelMigrationTests(PostgresContainerFixture fixture)
             await using (var context = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options))
             {
                 await context.GetService<IMigrator>().MigrateAsync(MigrationBeforeChannelSwitches);
-                await context.Database.ExecuteSqlRawAsync("UPDATE \"NotificationSettings\" SET \"DeliveryMode\" = {0}", deliveryMode);
+                await context.Database.ExecuteSqlRawAsync("""
+                    UPDATE "NotificationSettings" SET "DeliveryMode" = {0},
+                    "TeamsWebhookUrl" = 'https://example.test/teams', "GenericWebhookUrl" = 'https://example.test/generic'
+                    """, deliveryMode);
                 await context.Database.MigrateAsync();
             }
 
             await using var verify = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options);
-            var settings = await verify.NotificationSettings.SingleAsync();
-            Assert.Equal(teams, settings.TeamsEnabled);
-            Assert.Equal(generic, settings.GenericWebhookEnabled);
-            Assert.False(settings.SlackEnabled);
+            var destinations = await verify.AlertDestinations.ToListAsync();
+            Assert.Equal(teams, destinations.Single(destination => destination.Kind == AlertChannel.Teams).Enabled);
+            Assert.Equal(generic, destinations.Single(destination => destination.Kind == AlertChannel.GenericWebhook).Enabled);
+            Assert.DoesNotContain(destinations, destination => destination.Kind == AlertChannel.Slack);
         }
     }
 }

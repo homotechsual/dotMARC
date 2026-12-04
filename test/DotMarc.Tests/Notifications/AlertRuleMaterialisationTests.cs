@@ -5,13 +5,10 @@ using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace DotMarc.Tests.Notifications;
 
-/// <summary>The default pack carries its own values: created from the settings on a new install, and copied once from them into the
-/// rules a Phase 1 install already has. After that the rules decide, and the retired settings are never read.</summary>
 [Collection("Postgres")]
 public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
 {
@@ -21,230 +18,170 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
 
     public AlertRuleMaterialisationTests(PostgresContainerFixture fixture) => _fixture = fixture;
 
-    public async Task InitializeAsync()
-    {
-        (_connectionString, _cleanup) = await _fixture.CreateDatabaseAsync();
-        await using var context = CreateContext();
-        await context.Database.MigrateAsync();
-    }
+    public async Task InitializeAsync() => (_connectionString, _cleanup) = await _fixture.CreateDatabaseAsync();
 
     public async Task DisposeAsync()
     {
         if (_cleanup is not null)
-        {
             await _cleanup.DisposeAsync();
-        }
     }
 
     private DotMarcDbContext CreateContext() =>
         new(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(_connectionString).Options);
 
-    /// <summary>Changes the settings row directly: the Alert settings page stops offering these fields later in this phase, so a
-    /// test that needs old values writes them as an upgraded database would hold them.</summary>
-    private async Task SetSettingsAsync(Action<NotificationSettings> change)
-    {
-        await using var context = CreateContext();
-        var settings = await context.NotificationSettings.SingleAsync();
-        change(settings);
-        await context.SaveChangesAsync();
-    }
-
-    private async Task<Dictionary<string, AlertRule>> DefaultRulesAsync()
-    {
-        await using var context = CreateContext();
-        return await context.AlertRules.AsNoTracking().Where(rule => rule.DefaultKey != null).ToDictionaryAsync(rule => rule.Kind);
-    }
-
     private static Dictionary<string, string> Parameters(AlertRule rule) =>
         JsonSerializer.Deserialize<Dictionary<string, string>>(rule.ParametersJson!)!;
 
-    private async Task EnsureAsync()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public async Task PreRuleUpgrade_MaterialisesSettingsAndDestinationsBeforeDroppingColumns(int missingDays)
     {
         await using var context = CreateContext();
-        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+        await context.GetService<IMigrator>().MigrateAsync("20261118155251_AddSenderAlertSettings");
+        await context.Database.ExecuteSqlRawAsync("""
+            UPDATE "NotificationSettings" SET
+                "MissingReportThresholdDays" = {0}, "SuspiciousRejectMinVolume" = 33,
+                "SuspiciousRejectNonBenignPercent" = 70, "SpfAlertMode" = 'WheneverItFails',
+                "DmarcAlertMode" = 'WheneverItFails', "DmarcAuthorizationAlertMode" = 'Off',
+                "TlsrptAlertMode" = 'WheneverItFails', "MxAlertMode" = 'Off',
+                "DkimAlertMode" = 'Off', "MtaStsAlertMode" = 'WheneverItFails',
+                "DmarcPolicyWeakenedEnabled" = false,
+                "NameserversChangedEnabled" = true, "AcknowledgeableAutoCloseDays" = 9,
+                "NewSenderAlertEnabled" = false, "NewSenderDays" = 3, "NewSenderMinVolume" = 44,
+                "UnauthorisedDeliveredAlertEnabled" = false, "UnauthorisedDeliveredMinVolume" = 55,
+                "TeamsEnabled" = true, "TeamsWebhookUrl" = 'https://example.test/teams',
+                "SlackEnabled" = false, "SlackWebhookUrl" = 'https://example.test/slack',
+                "GenericWebhookEnabled" = true, "GenericWebhookUrl" = 'https://example.test/generic',
+                "Enabled" = false, "CooldownMinutes" = 45, "MonitorIntervalSeconds" = 120
+            WHERE "Id" = 1;
+            INSERT INTO "AlertEvents" ("DomainName", "AlertType", "Severity", "Title", "Message", "IsResolved", "CreatedUtc")
+            VALUES ('legacy.example', 'MissedReport', 'Warning', 'Old alert', 'm', false, CURRENT_TIMESTAMP);
+            INSERT INTO "AlertTicketRules" ("AlertType", "CreateTicket", "GroupId")
+            VALUES ('MissedReport', false, NULL);
+            """, missingDays);
+        await context.Database.MigrateAsync();
+        context.ChangeTracker.Clear();
+
+        var rules = await context.AlertRules.AsNoTracking().ToDictionaryAsync(rule => rule.Kind);
+        Assert.Equal(AlertRuleKinds.All.Count, rules.Count);
+        Assert.Equal(missingDays.ToString(), Parameters(rules[AlertTypes.MissedReport])[AlertRuleParameterKeys.MissingDays]);
+        Assert.Equal(("33", "70"), (Parameters(rules[AlertTypes.SuspiciousRejectActivity])[AlertRuleParameterKeys.MinimumMessages],
+            Parameters(rules[AlertTypes.SuspiciousRejectActivity])[AlertRuleParameterKeys.NonBenignPercent]));
+        Assert.Equal(("WheneverItFails", true), (Parameters(rules[AlertTypes.SpfRecordBroken])[AlertRuleParameterKeys.Mode], rules[AlertTypes.SpfRecordBroken].Enabled));
+        Assert.Equal(("WhenItBreaks", false), (Parameters(rules[AlertTypes.MxRecordBroken])[AlertRuleParameterKeys.Mode], rules[AlertTypes.MxRecordBroken].Enabled));
+        foreach (var kind in new[] { AlertTypes.DmarcRecordBroken, AlertTypes.TlsrptRecordBroken, AlertTypes.MtaStsFailing })
+            Assert.Equal(("WheneverItFails", true), (Parameters(rules[kind])[AlertRuleParameterKeys.Mode], rules[kind].Enabled));
+        foreach (var kind in new[] { AlertTypes.DmarcAuthorizationBroken, AlertTypes.DkimRecordBroken })
+            Assert.Equal(("WhenItBreaks", false), (Parameters(rules[kind])[AlertRuleParameterKeys.Mode], rules[kind].Enabled));
+        Assert.Equal((false, 9), (rules[AlertTypes.DmarcPolicyWeakened].Enabled, rules[AlertTypes.DmarcPolicyWeakened].AutoCloseDays));
+        Assert.Equal((true, 9), (rules[AlertTypes.NameserversChanged].Enabled, rules[AlertTypes.NameserversChanged].AutoCloseDays));
+        Assert.Equal(("3", "44", false), (Parameters(rules[AlertTypes.NewUnreviewedSender])[AlertRuleParameterKeys.NewDays],
+            Parameters(rules[AlertTypes.NewUnreviewedSender])[AlertRuleParameterKeys.MinimumMessages], rules[AlertTypes.NewUnreviewedSender].Enabled));
+        Assert.Equal(("55", false), (Parameters(rules[AlertTypes.UnauthorisedSenderDelivered])[AlertRuleParameterKeys.MinimumMessages],
+            rules[AlertTypes.UnauthorisedSenderDelivered].Enabled));
+        var settings = await context.NotificationSettings.SingleAsync();
+        Assert.Equal((false, 45, 120), (settings.Enabled, settings.CooldownMinutes, settings.MonitorIntervalSeconds));
+        var destinations = await context.AlertDestinations.OrderBy(destination => destination.Name).ToListAsync();
+        Assert.Collection(destinations,
+            generic => Assert.Equal(("Generic webhook", "https://example.test/generic", true), (generic.Name, generic.Url, generic.Enabled)),
+            slack => Assert.Equal(("Slack", "https://example.test/slack", false), (slack.Name, slack.Url, slack.Enabled)),
+            teams => Assert.Equal(("Teams", "https://example.test/teams", true), (teams.Name, teams.Url, teams.Enabled)));
+        Assert.Equal(rules[AlertTypes.MissedReport].Id, (await context.AlertEvents.SingleAsync()).AlertRuleId);
+        Assert.Equal(rules[AlertTypes.MissedReport].Id, (await context.AlertTicketRules.SingleAsync()).AlertRuleId);
+        Assert.False((await context.AlertTicketRules.SingleAsync()).CreateTicket);
+        var columns = await context.Database.SqlQueryRaw<string>("""
+            SELECT column_name AS "Value" FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'NotificationSettings'
+            """).ToListAsync();
+        Assert.Equal(new[] { "CooldownMinutes", "Enabled", "Id", "MonitorIntervalSeconds", "TimeZoneId" }, columns.Order());
     }
 
     [Fact]
-    public async Task CadenceUpgrade_PreservesSavedAndLegacyRules_AndCustomLegacyThresholds()
+    public async Task PhaseOneUpgrade_MaterialisesOnlyUnmaterialisedRulesAndPreservesCustomRules()
     {
         await using var context = CreateContext();
         await context.GetService<IMigrator>().MigrateAsync("20261126115002_AddDnsPushBatchDomainReview");
-        var settings = await context.NotificationSettings.SingleAsync();
-        settings.MissingReportThresholdDays = 7;
-        await context.SaveChangesAsync();
-        await context.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO "AlertRules" ("Kind", "DefaultKey", "Name", "Severity", "Enabled", "Position", "StopProcessing", "ParametersJson")
-            VALUES ({AlertTypes.MissedReport}, {AlertTypes.MissedReport}, 'Legacy default', 'Warning', FALSE, 0, TRUE, NULL),
-                   ({AlertTypes.MissedReport}, NULL, 'Explicit two days', 'Warning', TRUE, 0, TRUE, { "{\"days\":\"2\"}" });
+        await context.Database.ExecuteSqlRawAsync("""
+            UPDATE "NotificationSettings" SET "MissingReportThresholdDays" = 7, "NewSenderAlertEnabled" = false,
+                "AcknowledgeableAutoCloseDays" = 4 WHERE "Id" = 1;
+            INSERT INTO "AlertRules" ("Kind", "DefaultKey", "Name", "Severity", "Enabled", "Position", "StopProcessing", "ParametersJson", "AutoCloseDays")
+            VALUES ('MissedReport', 'MissedReport', 'Legacy default', 'Warning', false, 0, true, NULL, NULL),
+                   ('MissedReport', NULL, 'Custom', 'Warning', true, -1, true, '{{"days":"2"}}', NULL),
+                   ('NewUnreviewedSender', 'NewUnreviewedSender', 'Edited', 'Warning', true, 170, true, '{{"newDays":"11"}}', NULL),
+                   ('NameserversChanged', 'NameserversChanged', 'Disabled', 'Info', false, 130, true, NULL, 8);
             INSERT INTO "AlertEvents" ("DomainName", "AlertType", "Severity", "Title", "Message", "IsResolved", "CreatedUtc", "NotifiedUtc")
-            VALUES ('legacy.example', {AlertTypes.MissedReport}, 'Warning', 'Old alert', 'm', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+            VALUES ('legacy.example', 'MissedReport', 'Warning', 'Old alert', 'm', false, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
             """);
         await context.Database.MigrateAsync();
         context.ChangeTracker.Clear();
-        var rules = await context.AlertRules.ToListAsync();
-        Assert.Equal("2", Parameters(rules.Single(rule => rule.Name == "Explicit two days"))[AlertRuleParameterKeys.MissingDays]);
-        var legacy = rules.Single(rule => rule.DefaultKey == AlertTypes.MissedReport);
-        Assert.Equal("7", Parameters(legacy)[AlertRuleParameterKeys.MissingDays]);
-        Assert.False(legacy.Enabled);
-        Assert.All(rules, rule =>
-        {
-            Assert.Equal(AlertTicketTrigger.Immediate, rule.TicketTrigger);
-            Assert.Null(rule.TicketDelayMinutes);
-        });
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+        var rules = await context.AlertRules.AsNoTracking().ToListAsync();
+        Assert.Equal("2", Parameters(rules.Single(rule => rule.Name == "Custom"))["days"]);
+        var missed = rules.Single(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        Assert.Equal("7", Parameters(missed)["days"]);
+        Assert.False(missed.Enabled);
+        var edited = rules.Single(rule => rule.DefaultKey == AlertTypes.NewUnreviewedSender);
+        Assert.True(edited.Enabled);
+        Assert.Equal("11", Parameters(edited)["newDays"]);
+        var nameservers = rules.Single(rule => rule.DefaultKey == AlertTypes.NameserversChanged);
+        Assert.False(nameservers.Enabled);
+        Assert.Equal(8, nameservers.AutoCloseDays);
         var oldAlert = await context.AlertEvents.Include(alert => alert.TicketDelivery).SingleAsync();
+        Assert.Equal(missed.Id, oldAlert.AlertRuleId);
         Assert.Null(oldAlert.TicketDelivery);
-        Assert.Equal(7, (await context.NotificationSettings.SingleAsync()).MissingReportThresholdDays);
     }
 
     [Fact]
-    public async Task ANewInstall_CreatesDefaultRulesWithExplicitDefaultValues()
+    public async Task FreshInstall_DefaultRulesMatchCurrentDefinitions()
     {
-        await EnsureAsync();
-
-        var rules = await DefaultRulesAsync();
-        foreach (var kind in AlertRuleKinds.All)
+        await using var context = CreateContext();
+        await context.Database.MigrateAsync();
+        await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
+        var rules = await context.AlertRules.AsNoTracking().ToDictionaryAsync(rule => rule.Kind);
+        foreach (var expected in AlertRuleSeeder.DefaultPack())
         {
-            var rule = rules[kind.Key];
-            Assert.NotNull(rule.ParametersJson);
-            var stored = Parameters(rule);
-            Assert.Equal(kind.Parameters.Select(parameter => parameter.Key).Order(), stored.Keys.Order());
-            Assert.All(kind.Parameters, parameter => Assert.Equal(parameter.Default, stored[parameter.Key]));
-            Assert.Equal(kind.EnabledByDefault, rule.Enabled);
-            Assert.Null(rule.AutoCloseDays);
+            var actual = rules[expected.Kind];
+            Assert.Equal((expected.Name, expected.Severity, expected.Enabled, expected.Position, expected.AutoCloseDays),
+                (actual.Name, actual.Severity, actual.Enabled, actual.Position, actual.AutoCloseDays));
+            Assert.Equal(Parameters(expected), Parameters(actual));
         }
     }
 
     [Fact]
-    public async Task CustomisedSettings_AreCopiedIntoTheRulesOnCreation()
+    public async Task InvalidLegacyMode_FailsWithoutDroppingSettings()
     {
-        await SetSettingsAsync(settings =>
-        {
-            settings.MissingReportThresholdDays = 5;
-            settings.SuspiciousRejectMinVolume = 33;
-            settings.SuspiciousRejectNonBenignPercent = 70;
-            settings.NewSenderDays = 3;
-            settings.NewSenderMinVolume = 44;
-            settings.UnauthorisedDeliveredMinVolume = 55;
-            settings.SpfAlertMode = DnsHealthAlertMode.WheneverItFails;
-            settings.MxAlertMode = DnsHealthAlertMode.Off;
-            settings.NewSenderAlertEnabled = false;
-            settings.UnauthorisedDeliveredAlertEnabled = false;
-            settings.DmarcPolicyWeakenedEnabled = false;
-            settings.AcknowledgeableAutoCloseDays = 9;
-        });
-
-        await EnsureAsync();
-
-        var rules = await DefaultRulesAsync();
-        Assert.Equal("5", Parameters(rules[AlertTypes.MissedReport])[AlertRuleParameterKeys.MissingDays]);
-        Assert.Equal(("33", "70"), (Parameters(rules[AlertTypes.SuspiciousRejectActivity])[AlertRuleParameterKeys.MinimumMessages], Parameters(rules[AlertTypes.SuspiciousRejectActivity])[AlertRuleParameterKeys.NonBenignPercent]));
-        var newSender = rules[AlertTypes.NewUnreviewedSender];
-        Assert.Equal(("3", "44", false), (Parameters(newSender)[AlertRuleParameterKeys.NewDays], Parameters(newSender)[AlertRuleParameterKeys.MinimumMessages], newSender.Enabled));
-        Assert.Equal(("55", false), (Parameters(rules[AlertTypes.UnauthorisedSenderDelivered])[AlertRuleParameterKeys.MinimumMessages], rules[AlertTypes.UnauthorisedSenderDelivered].Enabled));
-        Assert.Equal("WheneverItFails", Parameters(rules[AlertTypes.SpfRecordBroken])[AlertRuleParameterKeys.Mode]);
-        // Off becomes a switched off rule, with the ordinary default mode kept for when it is switched on.
-        Assert.Equal((false, "WhenItBreaks"), (rules[AlertTypes.MxRecordBroken].Enabled, Parameters(rules[AlertTypes.MxRecordBroken])[AlertRuleParameterKeys.Mode]));
-        Assert.Equal((false, 9), (rules[AlertTypes.DmarcPolicyWeakened].Enabled, rules[AlertTypes.DmarcPolicyWeakened].AutoCloseDays));
-        Assert.Equal((true, 9), (rules[AlertTypes.NameserversChanged].Enabled, rules[AlertTypes.NameserversChanged].AutoCloseDays));
+        await using var context = CreateContext();
+        await context.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery");
+        await context.Database.ExecuteSqlRawAsync("""UPDATE "NotificationSettings" SET "SpfAlertMode" = 'invalid' WHERE "Id" = 1""");
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => context.Database.MigrateAsync());
+        Assert.Contains("old DNS alert mode is invalid", error.Message);
+        Assert.Equal("invalid", await context.Database.SqlQueryRaw<string>("""SELECT "SpfAlertMode" AS "Value" FROM "NotificationSettings" WHERE "Id" = 1""").SingleAsync());
     }
 
     [Fact]
-    public async Task ZeroAutoCloseDays_IsStoredAsNoAutoClose()
+    public async Task InvalidDefaultKey_FailsRatherThanApplyingAnotherKindsSettings()
     {
-        await SetSettingsAsync(settings => settings.AcknowledgeableAutoCloseDays = 0);
-
-        await EnsureAsync();
-
-        Assert.Null((await DefaultRulesAsync())[AlertTypes.DmarcPolicyWeakened].AutoCloseDays);
+        await using var context = CreateContext();
+        await context.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery");
+        await context.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "AlertRules" ("Kind", "DefaultKey", "Name", "Severity", "Enabled", "Position", "StopProcessing")
+            VALUES ('SpfRecordBroken', 'MissedReport', 'Invalid', 'Warning', true, 0, true)
+            """);
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => context.Database.MigrateAsync());
+        Assert.Contains("default rule does not match its kind", error.Message);
+        Assert.Equal(1, await context.Database.SqlQueryRaw<int>("""SELECT count(*)::int AS "Value" FROM "AlertRules" WHERE "Name" = 'Invalid'""").SingleAsync());
     }
 
     [Fact]
-    public async Task APhaseOneInstall_GetsItsValuesCopiedOnce()
+    public async Task Downgrade_RequiresRestoringABackup()
     {
-        // What Phase 1 left behind: default rules with no parameters of their own.
-        await using (var context = CreateContext())
-        {
-            var phaseOnePack = AlertRuleSeeder.DefaultPack();
-            Assert.All(phaseOnePack, rule => rule.ParametersJson = null);
-            context.AlertRules.AddRange(phaseOnePack);
-            await context.SaveChangesAsync();
-        }
-
-        await SetSettingsAsync(settings =>
-        {
-            settings.MissingReportThresholdDays = 6;
-            settings.NewSenderAlertEnabled = false;
-            settings.NameserversChangedEnabled = true;
-            settings.AcknowledgeableAutoCloseDays = 4;
-        });
-
-        await EnsureAsync();
-
-        var rules = await DefaultRulesAsync();
-        Assert.Equal("6", Parameters(rules[AlertTypes.MissedReport])[AlertRuleParameterKeys.MissingDays]);
-        Assert.False(rules[AlertTypes.NewUnreviewedSender].Enabled);
-        Assert.Equal(4, rules[AlertTypes.NameserversChanged].AutoCloseDays);
-        Assert.All(rules.Values, rule => Assert.NotNull(rule.ParametersJson));
-    }
-
-    [Fact]
-    public async Task ALaterEditToARule_IsNeverOverwrittenByTheSettings()
-    {
-        await EnsureAsync();
-        await using (var context = CreateContext())
-        {
-            var rule = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.MissedReport);
-            rule.ParametersJson = "{\"days\":\"9\"}";
-            await context.SaveChangesAsync();
-        }
-
-        await SetSettingsAsync(settings => settings.MissingReportThresholdDays = 4);
-        await EnsureAsync();
-        await EnsureAsync();
-
-        Assert.Equal("9", Parameters((await DefaultRulesAsync())[AlertTypes.MissedReport])[AlertRuleParameterKeys.MissingDays]);
-    }
-
-    [Fact]
-    public async Task ADisabledPhaseOneRule_StaysDisabled_WhenItsSettingIsOn()
-    {
-        await using (var context = CreateContext())
-        {
-            var phaseOnePack = AlertRuleSeeder.DefaultPack();
-            Assert.All(phaseOnePack, rule => rule.ParametersJson = null);
-            phaseOnePack.Single(rule => rule.Kind == AlertTypes.NewUnreviewedSender).Enabled = false;
-            context.AlertRules.AddRange(phaseOnePack);
-            await context.SaveChangesAsync();
-        }
-
-        await SetSettingsAsync(settings => settings.NewSenderAlertEnabled = true);
-        await EnsureAsync();
-
-        Assert.False((await DefaultRulesAsync())[AlertTypes.NewUnreviewedSender].Enabled);
-    }
-
-    [Fact]
-    public async Task TheEngine_NoLongerReadsTheRetiredSettings()
-    {
-        await EnsureAsync();
-        await SetSettingsAsync(settings =>
-        {
-            settings.Enabled = true;
-            settings.TeamsEnabled = true;
-            settings.TeamsWebhookUrl = "https://example.test/webhook";
-            settings.MissingReportThresholdDays = 30;
-        });
-        await using (var context = CreateContext())
-        {
-            context.Domains.Add(new Domain { Name = "stale.test", IsMonitored = true, FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-30), LastReportReceivedUtc = DateTimeOffset.UtcNow.AddDays(-3) });
-            await context.SaveChangesAsync();
-        }
-
-        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(), PsaTestSupport.ForHalo(new NoOpHaloPsaClient()), NullLogger<AlertingService>.Instance);
-        await service.CheckPinnedDomainsAsync();
-
-        // The rule says 2 days. The setting says 30, which would have kept this quiet before.
-        await using var verify = CreateContext();
-        Assert.Single(await verify.AlertEvents.Where(alert => alert.AlertType == AlertTypes.MissedReport).ToListAsync());
+        await using var context = CreateContext();
+        await context.Database.MigrateAsync();
+        var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+            context.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery"));
+        Assert.Contains("restore a pre-upgrade backup", error.Message);
+        Assert.Empty(await context.Database.GetPendingMigrationsAsync());
     }
 }

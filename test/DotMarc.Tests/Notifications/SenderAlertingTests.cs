@@ -53,7 +53,7 @@ public sealed class SenderAlertingTests : IAsyncLifetime
         {
             await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
             {
-                Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook",
+                Enabled = true,
             });
         }
 

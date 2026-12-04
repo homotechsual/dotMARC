@@ -52,12 +52,9 @@ public sealed class AlertRuleSet
     }
 
     /// <summary>The default pack in memory, with ids 1 and up by position. For tests and callers with no database.</summary>
-    public static AlertRuleSet Defaults() => Defaults(new NotificationSettings());
-
-    /// <summary>The default pack as it would be created for an install that held these settings, with ids 1 and up by position.</summary>
-    public static AlertRuleSet Defaults(NotificationSettings settings)
+    public static AlertRuleSet Defaults()
     {
-        var pack = AlertRuleSeeder.DefaultPack(settings);
+        var pack = AlertRuleSeeder.DefaultPack();
         for (var index = 0; index < pack.Count; index++)
         {
             pack[index].Id = index + 1;

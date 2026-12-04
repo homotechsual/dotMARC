@@ -40,12 +40,14 @@ public sealed class DnsHealthAlertingTests : IAsyncLifetime
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
             Enabled = enabled,
-            TeamsEnabled = true,
-            TeamsWebhookUrl = "https://example.test/webhook",
-            MissingReportThresholdDays = missingReportThresholdDays,
-            CooldownMinutes = cooldownMinutes,
-            SuspiciousRejectMinVolume = suspiciousRejectMinVolume,
-            SuspiciousRejectNonBenignPercent = suspiciousRejectNonBenignPercent
+            CooldownMinutes = cooldownMinutes
+        });
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.MissedReport,
+            rule => AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.MissingDays, missingReportThresholdDays.ToString()));
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.SuspiciousRejectActivity, rule =>
+        {
+            AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.MinimumMessages, suspiciousRejectMinVolume.ToString());
+            AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.NonBenignPercent, suspiciousRejectNonBenignPercent.ToString());
         });
     }
 
@@ -115,7 +117,6 @@ public sealed class DnsHealthAlertingTests : IAsyncLifetime
         await using var context = CreateContext();
         var settings = await context.NotificationSettings.AsNoTracking().SingleAsync();
         settings.Enabled = true;
-        settings.TeamsWebhookUrl = "https://example.test/webhook";
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, settings);
     }
 

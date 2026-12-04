@@ -13,7 +13,7 @@ public enum DnsCheckHealth
 }
 
 /// <summary>One of the seven DNS health checks, as the alerts see it: which status passes or fails, when it last
-/// ran, and which setting controls it.</summary>
+/// ran.</summary>
 public sealed record DnsHealthCheck(
     string Item,
     string AlertType,
@@ -21,8 +21,7 @@ public sealed record DnsHealthCheck(
     Func<Domain, DnsCheckHealth> Health,
     Func<Domain, DateTimeOffset?> CheckedUtc,
     Func<Domain, string> Status,
-    Func<Domain, string?> Detail,
-    Func<NotificationSettings, DnsHealthAlertMode> Mode);
+    Func<Domain, string?> Detail);
 
 public static class DnsHealthChecks
 {
@@ -36,8 +35,7 @@ public static class DnsHealthChecks
                 DmarcCheckStatus.NotChecked => DnsCheckHealth.Ignored,
                 _ => DnsCheckHealth.Failing
             },
-            domain => domain.DmarcCheckedUtc, domain => domain.DmarcCheckStatus.ToString(), domain => domain.DmarcCheckDetail,
-            settings => settings.DmarcAlertMode),
+            domain => domain.DmarcCheckedUtc, domain => domain.DmarcCheckStatus.ToString(), domain => domain.DmarcCheckDetail),
         new(DnsHealthItems.DmarcAuthorization, AlertTypes.DmarcAuthorizationBroken, "DMARC authorization record",
             domain => domain.DmarcAuthorizationCheckStatus switch
             {
@@ -45,8 +43,7 @@ public static class DnsHealthChecks
                 DmarcAuthorizationCheckStatus.Missing => DnsCheckHealth.Failing,
                 _ => DnsCheckHealth.Ignored
             },
-            domain => domain.DmarcAuthorizationCheckedUtc, domain => domain.DmarcAuthorizationCheckStatus.ToString(), domain => domain.DmarcAuthorizationCheckDetail,
-            settings => settings.DmarcAuthorizationAlertMode),
+            domain => domain.DmarcAuthorizationCheckedUtc, domain => domain.DmarcAuthorizationCheckStatus.ToString(), domain => domain.DmarcAuthorizationCheckDetail),
         new(DnsHealthItems.Tlsrpt, AlertTypes.TlsrptRecordBroken, "TLS-RPT record",
             domain => domain.TlsrptCheckStatus switch
             {
@@ -54,8 +51,7 @@ public static class DnsHealthChecks
                 TlsrptCheckStatus.NotChecked => DnsCheckHealth.Ignored,
                 _ => DnsCheckHealth.Failing
             },
-            domain => domain.TlsrptCheckedUtc, domain => domain.TlsrptCheckStatus.ToString(), domain => domain.TlsrptCheckDetail,
-            settings => settings.TlsrptAlertMode),
+            domain => domain.TlsrptCheckedUtc, domain => domain.TlsrptCheckStatus.ToString(), domain => domain.TlsrptCheckDetail),
         new(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken, "SPF record",
             domain => domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok
                 ? DnsCheckHealth.Failing : domain.SpfCheckStatus switch
@@ -67,8 +63,7 @@ public static class DnsHealthChecks
             },
             domain => domain.SpfCheckedUtc, domain => domain.SpfCheckStatus.ToString(),
             domain => domain.SendingProhibited && domain.SpfCheckStatus == SpfCheckStatus.Ok
-                ? "No-sending intent conflicts with SPF authorizations. Review intent and publish null SPF if appropriate." : domain.SpfCheckDetail,
-            settings => settings.SpfAlertMode),
+                ? "No-sending intent conflicts with SPF authorizations. Review intent and publish null SPF if appropriate." : domain.SpfCheckDetail),
         new(DnsHealthItems.Mx, AlertTypes.MxRecordBroken, "MX",
             domain => domain.ReceivingProhibited && domain.MxCheckStatus == MxCheckStatus.Ok
                 ? DnsCheckHealth.Failing : domain.MxCheckStatus switch
@@ -79,8 +74,7 @@ public static class DnsHealthChecks
             },
             domain => domain.MxCheckedUtc, domain => domain.MxCheckStatus.ToString(),
             domain => domain.ReceivingProhibited && domain.MxCheckStatus == MxCheckStatus.Ok
-                ? "No-receiving intent conflicts with receiving MX records. Review intent and use sole null MX (0 .) if appropriate." : domain.MxCheckDetail,
-            settings => settings.MxAlertMode),
+                ? "No-receiving intent conflicts with receiving MX records. Review intent and use sole null MX (0 .) if appropriate." : domain.MxCheckDetail),
         new(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken, "DKIM",
             domain => domain.SendingProhibited && domain.DkimCheckStatus == DkimCheckStatus.Missing
                 ? DnsCheckHealth.Ignored : domain.DkimCheckStatus switch
@@ -90,8 +84,7 @@ public static class DnsHealthChecks
                 DkimCheckStatus.NotConfigured => DnsCheckHealth.Ignored,
                 _ => DnsCheckHealth.Failing
             },
-            domain => domain.DkimCheckedUtc, domain => domain.DkimCheckStatus.ToString(), domain => domain.DkimCheckDetail,
-            settings => settings.DkimAlertMode),
+            domain => domain.DkimCheckedUtc, domain => domain.DkimCheckStatus.ToString(), domain => domain.DkimCheckDetail),
         new(DnsHealthItems.MtaSts, AlertTypes.MtaStsFailing, "MTA-STS",
             domain => !domain.MtaStsEnabled
                 ? DnsCheckHealth.Ignored
@@ -102,8 +95,7 @@ public static class DnsHealthChecks
                     // Still being set up: not a failure yet.
                     _ => DnsCheckHealth.Ignored
                 },
-            domain => domain.MtaStsCheckedUtc, domain => domain.MtaStsStatus.ToString(), domain => domain.MtaStsCheckDetail,
-            settings => settings.MtaStsAlertMode),
+            domain => domain.MtaStsCheckedUtc, domain => domain.MtaStsStatus.ToString(), domain => domain.MtaStsCheckDetail),
     ];
 
     public static DnsHealthCheck For(string item) => All.Single(check => check.Item == item);

@@ -38,7 +38,7 @@ public sealed class QuietHoursMigrationTests(PostgresContainerFixture fixture)
             Assert.Equal(createdUtc, alert.NotifiedUtc);
             Assert.Null(alert.EscalatedUtc);
 
-            var rule = await verify.AlertRules.AsNoTracking().Include(candidate => candidate.EscalationDestinations).SingleAsync();
+            var rule = await verify.AlertRules.AsNoTracking().Include(candidate => candidate.EscalationDestinations).SingleAsync(candidate => candidate.Name == "Before");
             Assert.Equal((AlertQuietMode.Off, true, (int?)null), (rule.QuietMode, rule.QuietIgnoredForCritical, rule.EscalateAfterMinutes));
             Assert.Null(rule.QuietStartMinutes);
             Assert.Null(rule.QuietEndMinutes);

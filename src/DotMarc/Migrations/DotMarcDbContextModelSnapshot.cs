@@ -1876,89 +1876,14 @@ namespace DotMarc.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
-                    b.Property<int>("AcknowledgeableAutoCloseDays")
-                        .HasColumnType("integer");
-
                     b.Property<int>("CooldownMinutes")
                         .HasColumnType("integer");
-
-                    b.Property<string>("DkimAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("DmarcAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("DmarcAuthorizationAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<bool>("DmarcPolicyWeakenedEnabled")
-                        .HasColumnType("boolean");
 
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
-                    b.Property<bool>("GenericWebhookEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("GenericWebhookUrl")
-                        .HasColumnType("text");
-
-                    b.Property<int>("MissingReportThresholdDays")
-                        .HasColumnType("integer");
-
                     b.Property<int>("MonitorIntervalSeconds")
                         .HasColumnType("integer");
-
-                    b.Property<string>("MtaStsAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("MxAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<bool>("NameserversChangedEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("NewSenderAlertEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<int>("NewSenderDays")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("NewSenderMinVolume")
-                        .HasColumnType("integer");
-
-                    b.Property<bool>("SlackEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("SlackWebhookUrl")
-                        .HasColumnType("text");
-
-                    b.Property<string>("SpfAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<int>("SuspiciousRejectMinVolume")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("SuspiciousRejectNonBenignPercent")
-                        .HasColumnType("integer");
-
-                    b.Property<bool>("TeamsEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("TeamsWebhookUrl")
-                        .HasColumnType("text");
 
                     b.Property<string>("TimeZoneId")
                         .IsRequired()
@@ -1966,17 +1891,6 @@ namespace DotMarc.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasDefaultValue("UTC");
-
-                    b.Property<string>("TlsrptAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<bool>("UnauthorisedDeliveredAlertEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<int>("UnauthorisedDeliveredMinVolume")
-                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
@@ -1986,31 +1900,10 @@ namespace DotMarc.Migrations
                         new
                         {
                             Id = 1,
-                            AcknowledgeableAutoCloseDays = 0,
                             CooldownMinutes = 180,
-                            DkimAlertMode = "WhenItBreaks",
-                            DmarcAlertMode = "WhenItBreaks",
-                            DmarcAuthorizationAlertMode = "WhenItBreaks",
-                            DmarcPolicyWeakenedEnabled = true,
                             Enabled = true,
-                            GenericWebhookEnabled = false,
-                            MissingReportThresholdDays = 3,
                             MonitorIntervalSeconds = 300,
-                            MtaStsAlertMode = "WhenItBreaks",
-                            MxAlertMode = "WhenItBreaks",
-                            NameserversChangedEnabled = true,
-                            NewSenderAlertEnabled = true,
-                            NewSenderDays = 7,
-                            NewSenderMinVolume = 20,
-                            SlackEnabled = false,
-                            SpfAlertMode = "WhenItBreaks",
-                            SuspiciousRejectMinVolume = 10,
-                            SuspiciousRejectNonBenignPercent = 50,
-                            TeamsEnabled = true,
-                            TimeZoneId = "UTC",
-                            TlsrptAlertMode = "WhenItBreaks",
-                            UnauthorisedDeliveredAlertEnabled = true,
-                            UnauthorisedDeliveredMinVolume = 10
+                            TimeZoneId = "UTC"
                         });
                 });
 

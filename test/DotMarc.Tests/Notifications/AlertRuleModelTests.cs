@@ -53,7 +53,7 @@ public sealed class AlertRuleModelTests : IAsyncLifetime
         }
 
         await using var readContext = CreateContext();
-        var rule = await readContext.AlertRules.Include(candidate => candidate.Scope).SingleAsync();
+        var rule = await readContext.AlertRules.Include(candidate => candidate.Scope).SingleAsync(candidate => candidate.Name == "Missing report for Aurora");
 
         Assert.True(rule.Enabled);
         Assert.True(rule.StopProcessing);
@@ -67,7 +67,6 @@ public sealed class AlertRuleModelTests : IAsyncLifetime
     {
         await using (var context = CreateContext())
         {
-            context.AlertRules.Add(new AlertRule { Kind = AlertTypes.MissedReport, Name = "A", Severity = "Warning", DefaultKey = AlertTypes.MissedReport });
             context.AlertRules.Add(new AlertRule { Kind = AlertTypes.MissedReport, Name = "B", Severity = "Warning" });
             context.AlertRules.Add(new AlertRule { Kind = AlertTypes.MissedReport, Name = "C", Severity = "Warning" });
             await context.SaveChangesAsync();
@@ -104,7 +103,7 @@ public sealed class AlertRuleModelTests : IAsyncLifetime
 
         await using (var deleteContext = CreateContext())
         {
-            deleteContext.AlertRules.Remove(await deleteContext.AlertRules.SingleAsync());
+            deleteContext.AlertRules.Remove(await deleteContext.AlertRules.SingleAsync(rule => rule.Id == ruleId));
             await deleteContext.SaveChangesAsync();
         }
 

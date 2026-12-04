@@ -41,8 +41,6 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
             Enabled = enabled,
-            TeamsEnabled = true,
-            TeamsWebhookUrl = "https://example.test/webhook",
             CooldownMinutes = cooldownMinutes
         });
 

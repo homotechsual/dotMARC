@@ -45,6 +45,14 @@ Existing saved rules keep their thresholds on upgrade, including an intentional 
 
 A default rule can be switched off, edited and moved, but not deleted. **Reset to default values** in its dialog restores its name, severity, settings and scope. If a rule's scope names a group, tag or domain that has since been deleted, the page says so and offers **Clean up**, which removes those entries. A scope limited to something that is gone applies to nothing.
 
+### Upgrading older alert settings
+
+On upgrade, legacy alert thresholds, DNS alert modes, switches and auto-close settings are copied into default rules before the old settings columns are removed. Existing configured rules are not overwritten. Legacy webhook channels become destinations, and global and group ticket decisions remain in place. The master alert switch, cooldown, monitor interval and time zone remain on the Settings tab.
+
+A direct upgrade from before alert rules preserves the saved missing-report threshold, including 2 days. If an earlier upgrade already changed that setting from 2 to 3, this migration cannot recover the former value; review the rule or your pre-upgrade backup if needed.
+
+Back up the database before upgrading. An older version cannot use the new schema, and this migration cannot be reversed safely: to roll back, restore a database backup from before the upgrade as well as the older application.
+
 ## Tickets
 
 Each rule has a **Ticket mode** (for the kinds of alert that are about a domain):

@@ -101,21 +101,6 @@ public sealed class AlertRuleParameterDefinitionTests
     }
 
     [Fact]
-    public void TheDefinitionDefaults_MatchTheNotificationSettingsDefaults()
-    {
-        var settings = new NotificationSettings();
-
-        Assert.Equal(settings.MissingReportThresholdDays, AlertRuleKinds.DefaultInt(AlertTypes.MissedReport, AlertRuleParameterKeys.MissingDays));
-        Assert.Equal(settings.SuspiciousRejectMinVolume, AlertRuleKinds.DefaultInt(AlertTypes.SuspiciousRejectActivity, AlertRuleParameterKeys.MinimumMessages));
-        Assert.Equal(settings.SuspiciousRejectNonBenignPercent, AlertRuleKinds.DefaultInt(AlertTypes.SuspiciousRejectActivity, AlertRuleParameterKeys.NonBenignPercent));
-        Assert.Equal(settings.NewSenderDays, AlertRuleKinds.DefaultInt(AlertTypes.NewUnreviewedSender, AlertRuleParameterKeys.NewDays));
-        Assert.Equal(settings.NewSenderMinVolume, AlertRuleKinds.DefaultInt(AlertTypes.NewUnreviewedSender, AlertRuleParameterKeys.MinimumMessages));
-        Assert.Equal(settings.UnauthorisedDeliveredMinVolume, AlertRuleKinds.DefaultInt(AlertTypes.UnauthorisedSenderDelivered, AlertRuleParameterKeys.MinimumMessages));
-        Assert.All(DnsHealthChecks.All, check =>
-            Assert.Equal(check.Mode(settings).ToString(), AlertRuleKinds.DefaultOf(check.AlertType, AlertRuleParameterKeys.Mode)));
-    }
-
-    [Fact]
     public void Severities_AreInfoWarningCritical()
     {
         Assert.Equal(["Info", "Warning", "Critical"], AlertSeverities.All);

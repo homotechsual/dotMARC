@@ -1,6 +1,7 @@
 using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Notifications;
+using DotMarc.Tests.Internal;
 using Xunit;
 
 namespace DotMarc.Tests.Notifications;
@@ -26,8 +27,25 @@ public sealed class DnsHealthAlertEvaluatorTests
         DnsNameservers = ["ns1.example.net", "ns2.example.net"], DnsProviderCheckedUtc = Now.AddHours(-1),
     };
 
-    private static List<DnsHealthAlertAction> Run(Domain domain, List<DomainAlertState> states, NotificationSettings? settings = null, DateTimeOffset? now = null) =>
-        DnsHealthAlertEvaluator.Evaluate(domain, states, AlertRuleSet.Defaults(settings ?? new NotificationSettings()), now ?? Now).ToList();
+    private static List<DnsHealthAlertAction> Run(Domain domain, List<DomainAlertState> states, AlertRuleSet? rules = null, DateTimeOffset? now = null) =>
+        DnsHealthAlertEvaluator.Evaluate(domain, states, rules ?? AlertRuleSet.Defaults(), now ?? Now).ToList();
+
+    private static AlertRuleSet Rules(params (string Kind, DnsHealthAlertMode Mode)[] changes)
+    {
+        var pack = AlertRuleSeeder.DefaultPack();
+        for (var index = 0; index < pack.Count; index++)
+        {
+            pack[index].Id = index + 1;
+        }
+        foreach (var (kind, mode) in changes)
+        {
+            var rule = pack.Single(candidate => candidate.Kind == kind);
+            rule.Enabled = mode != DnsHealthAlertMode.Off;
+            if (mode != DnsHealthAlertMode.Off)
+                AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.Mode, mode.ToString());
+        }
+        return new AlertRuleSet(pack);
+    }
 
     private static IEnumerable<string> Raised(IEnumerable<DnsHealthAlertAction> actions) =>
         actions.Where(action => action.Kind == DnsHealthActionKind.Raise).Select(action => action.AlertType);
@@ -118,7 +136,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         domain.DmarcRecords = ["v=DMARC1; p=reject"];
         domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotApplicable;
         var states = new List<DomainAlertState>();
-        var actions = Run(domain, states, new NotificationSettings { DmarcAlertMode = DnsHealthAlertMode.WheneverItFails, DkimAlertMode = DnsHealthAlertMode.WheneverItFails }, Now);
+        var actions = Run(domain, states, Rules((AlertTypes.DmarcRecordBroken, DnsHealthAlertMode.WheneverItFails), (AlertTypes.DkimRecordBroken, DnsHealthAlertMode.WheneverItFails)), Now);
         domain.DmarcCheckedUtc = domain.DkimCheckedUtc = Now.AddMinutes(16);
         Assert.Empty(Raised(actions.Concat(Run(domain, states, now: Now.AddMinutes(20)))));
         Assert.True(State(states, DnsHealthItems.Dkim).HasPassed);
@@ -325,7 +343,7 @@ public sealed class DnsHealthAlertEvaluatorTests
     [Fact]
     public void WheneverItFails_AlertsOnACheckThatHasNeverPassed()
     {
-        var settings = new NotificationSettings { DkimAlertMode = DnsHealthAlertMode.WheneverItFails };
+        var settings = Rules((AlertTypes.DkimRecordBroken, DnsHealthAlertMode.WheneverItFails));
         var states = new List<DomainAlertState>();
         var domain = WithStatus(DnsHealthItems.Dkim, "Missing");
         domain.DkimCheckedUtc = Now;
@@ -345,7 +363,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         // Whenever it fails raised alerts for a domain that was never set up; switching back must quiet them.
         var states = new List<DomainAlertState>();
         var domain = WithStatus(DnsHealthItems.Spf, "MissingRecord");
-        Run(domain, states, new NotificationSettings { SpfAlertMode = DnsHealthAlertMode.WheneverItFails });
+        Run(domain, states, Rules((AlertTypes.SpfRecordBroken, DnsHealthAlertMode.WheneverItFails)));
 
         var actions = Run(domain, states, now: Now.AddMinutes(20));
 
@@ -361,7 +379,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         var domain = WithStatus(DnsHealthItems.Dmarc, "MissingOwnRecord");
         Run(domain, states);
 
-        var actions = Run(domain, states, new NotificationSettings { DmarcAlertMode = DnsHealthAlertMode.Off }, Now.AddMinutes(20));
+        var actions = Run(domain, states, Rules((AlertTypes.DmarcRecordBroken, DnsHealthAlertMode.Off)), Now.AddMinutes(20));
 
         Assert.Empty(Raised(actions));
         Assert.True(Resolves(actions, AlertTypes.DmarcRecordBroken));
@@ -434,7 +452,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         var domain = HealthyDomain();
         domain.DmarcPolicy = DmarcPolicyLevel.None;
 
-        var actions = Run(domain, states, new NotificationSettings { DmarcPolicyWeakenedEnabled = false });
+        var actions = Run(domain, states, Rules((AlertTypes.DmarcPolicyWeakened, DnsHealthAlertMode.Off)));
 
         Assert.True(Resolves(actions, AlertTypes.DmarcPolicyWeakened));
         Assert.Empty(Raised(actions));
@@ -503,7 +521,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         new(DmarcPolicyLevel.Reject, DmarcPolicyLevel.Reject, DmarcTargetSource.Group, ["Contoso"], "Contoso", "Contoso");
 
     private static List<DnsHealthAlertAction> RunWithTarget(Domain domain, List<DomainAlertState> states, EffectiveDmarcTarget? target, DateTimeOffset? now = null) =>
-        DnsHealthAlertEvaluator.Evaluate(domain, states, AlertRuleSet.Defaults(new NotificationSettings()), now ?? Now, target).ToList();
+        DnsHealthAlertEvaluator.Evaluate(domain, states, AlertRuleSet.Defaults(), now ?? Now, target).ToList();
 
     [Fact]
     public void WithNoTarget_TheBelowTargetAlertResolves_AndRaisesNothing()

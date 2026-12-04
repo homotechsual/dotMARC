@@ -41,12 +41,14 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
             Enabled = enabled,
-            TeamsEnabled = true,
-            TeamsWebhookUrl = "https://example.test/webhook",
-            MissingReportThresholdDays = missingReportThresholdDays,
-            CooldownMinutes = cooldownMinutes,
-            SuspiciousRejectMinVolume = suspiciousRejectMinVolume,
-            SuspiciousRejectNonBenignPercent = suspiciousRejectNonBenignPercent
+            CooldownMinutes = cooldownMinutes
+        });
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.MissedReport,
+            rule => AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.MissingDays, missingReportThresholdDays.ToString()));
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.SuspiciousRejectActivity, rule =>
+        {
+            AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.MinimumMessages, suspiciousRejectMinVolume.ToString());
+            AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.NonBenignPercent, suspiciousRejectNonBenignPercent.ToString());
         });
     }
 
@@ -127,11 +129,15 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
             PendingSinceUtc = DateTimeOffset.UtcNow.AddHours(-2), RecheckDueUtc = DateTimeOffset.UtcNow.AddHours(-2).AddMinutes(15),
         });
         context.Domains.Add(domain);
+        var ruleId = await context.AlertRules.Where(rule => rule.DefaultKey == AlertTypes.DmarcPolicyWeakened).Select(rule => rule.Id).SingleAsync();
         var alert = NewPolicyAlert(ticketId);
+        alert.AlertRuleId = ruleId;
         context.AlertEvents.Add(alert);
         if (secondOpenCopy)
         {
-            context.AlertEvents.Add(NewPolicyAlert("778"));
+            var copy = NewPolicyAlert("778");
+            copy.AlertRuleId = ruleId;
+            context.AlertEvents.Add(copy);
         }
 
         await context.SaveChangesAsync();
@@ -176,7 +182,6 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
         await using (var context = CreateContext())
         {
             var settings = await context.NotificationSettings.AsNoTracking().SingleAsync();
-            settings.TeamsWebhookUrl = "https://example.test/webhook";
             await NotificationSettingsService.SaveAsync(context, TestActors.Admin, settings);
             await AlertAcknowledgement.AcknowledgeAsync(context, TestActors.Admin, alertId, PsaTestSupport.ForHalo(new ClosingHaloPsaClient()));
         }
@@ -240,7 +245,6 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
         await using (var context = CreateContext())
         {
             var settings = await context.NotificationSettings.AsNoTracking().SingleAsync();
-            settings.TeamsWebhookUrl = "https://example.test/webhook";
             await NotificationSettingsService.SaveAsync(context, TestActors.Admin, settings);
             await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.DmarcPolicyWeakened, rule => rule.AutoCloseDays = 3);
             (await context.AlertEvents.SingleAsync(alert => alert.Id == alertId)).CreatedUtc = DateTimeOffset.UtcNow.AddDays(-4);
@@ -264,7 +268,6 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
         await using (var context = CreateContext())
         {
             var settings = await context.NotificationSettings.AsNoTracking().SingleAsync();
-            settings.TeamsWebhookUrl = "https://example.test/webhook";
             await NotificationSettingsService.SaveAsync(context, TestActors.Admin, settings);
             await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.DmarcPolicyWeakened, rule => rule.AutoCloseDays = 3);
         }
@@ -310,7 +313,6 @@ public sealed class AlertAcknowledgementTests : IAsyncLifetime
         await using (var context = CreateContext())
         {
             var settings = await context.NotificationSettings.AsNoTracking().SingleAsync();
-            settings.TeamsWebhookUrl = "https://example.test/webhook";
             await NotificationSettingsService.SaveAsync(context, TestActors.Admin, settings);
             context.AlertEvents.RemoveRange(context.AlertEvents);
             (await context.Domains.SingleAsync()).DmarcCheckedUtc = DateTimeOffset.UtcNow;

@@ -41,7 +41,7 @@ public sealed class AlertDestinationMigrationTests(PostgresContainerFixture fixt
                 slack => Assert.Equal(("Slack", AlertChannel.Slack, "https://hooks.slack.com/services/T0/B0/secret", false), (slack.Name, slack.Kind, slack.Url, slack.Enabled)),
                 teams => Assert.Equal(("Teams", AlertChannel.Teams, "https://example.test/teams", true), (teams.Name, teams.Kind, teams.Url, teams.Enabled)));
 
-            var rule = await verify.AlertRules.AsNoTracking().SingleAsync();
+            var rule = await verify.AlertRules.AsNoTracking().SingleAsync(candidate => candidate.Name == "Before");
             Assert.Equal((AlertDestinationMode.All, AlertTicketMode.FollowRules), (rule.DestinationMode, rule.TicketMode));
         }
     }
