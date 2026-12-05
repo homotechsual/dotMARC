@@ -57,10 +57,12 @@ public sealed class Domain
         TargetDmarcPolicy is { } policy ? new(policy, TargetDmarcSubdomainPolicy) : null;
     public TlsrptCheckStatus TlsrptCheckStatus { get; set; }
     public DateTimeOffset? TlsrptCheckedUtc { get; set; }
+    public DateTimeOffset? TlsrptCheckFailedUtc { get; set; }
     public string? TlsrptCheckDetail { get; set; }
 
     public DmarcAuthorizationCheckStatus DmarcAuthorizationCheckStatus { get; set; }
     public DateTimeOffset? DmarcAuthorizationCheckedUtc { get; set; }
+    public DateTimeOffset? DmarcAuthorizationCheckFailedUtc { get; set; }
     public string? DmarcAuthorizationCheckDetail { get; set; }
 
     public SpfCheckStatus SpfCheckStatus { get; set; }
@@ -79,11 +81,13 @@ public sealed class Domain
     public List<string> DkimSelectors { get; set; } = [];
     public DkimCheckStatus DkimCheckStatus { get; set; }
     public DateTimeOffset? DkimCheckedUtc { get; set; }
+    public DateTimeOffset? DkimCheckFailedUtc { get; set; }
     public string? DkimCheckDetail { get; set; }
 
     public bool MtaStsEnabled { get; set; }
     public MtaStsStatus MtaStsStatus { get; set; }
     public DateTimeOffset? MtaStsCheckedUtc { get; set; }
+    public DateTimeOffset? MtaStsCheckFailedUtc { get; set; }
     public string? MtaStsCheckDetail { get; set; }
     public MtaStsMode MtaStsMode { get; set; }
     public int MtaStsMaxAgeSeconds { get; set; } = 604_800;

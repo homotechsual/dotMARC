@@ -1577,6 +1577,7 @@ else
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s DMARC authorization record. Try again.", Severity.Error);
                 return;
             }
@@ -1613,6 +1614,7 @@ else
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s TLS reporting record. Try again.", Severity.Error);
                 return;
             }
@@ -1707,6 +1709,7 @@ else
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s DKIM record. Try again.", Severity.Error);
                 return;
             }
@@ -1802,6 +1805,10 @@ else
 
         _domain.DkimSelectors = dialogResult.Selectors;
         _domain.DkimRecords = await db.DomainDkimRecords.AsNoTracking().Where(record => record.DomainId == _domain.Id).ToListAsync();
+        var savedDomain = db.Domains.Local.Single(domain => domain.Id == _domain.Id);
+        _domain.DkimCheckStatus = savedDomain.DkimCheckStatus;
+        _domain.DkimCheckedUtc = savedDomain.DkimCheckedUtc;
+        _domain.DkimCheckDetail = savedDomain.DkimCheckDetail;
 
         await RecheckDkimAsync();
     }

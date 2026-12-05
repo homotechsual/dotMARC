@@ -145,7 +145,7 @@ public static class BaselineDrift
             ? BaselineDriftState.Meets : BaselineDriftState.Differs;
     }
 
-    private static BaselineDriftCheck Check(string item, string expected, string observed, BaselineDriftState state,
+    internal static BaselineDriftCheck Check(string item, string expected, string observed, BaselineDriftState state,
         DateTimeOffset? checkedUtc, string? detail, string source, DateTimeOffset? failedUtc, DateTimeOffset now)
     {
         if (failedUtc is not null && (checkedUtc is null || failedUtc > checkedUtc))

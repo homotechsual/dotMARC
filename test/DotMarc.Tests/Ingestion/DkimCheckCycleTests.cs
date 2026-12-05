@@ -81,6 +81,7 @@ public sealed class DkimCheckCycleTests : IAsyncLifetime
         var domain = await verify.Domains.SingleAsync();
         Assert.Equal(DkimCheckStatus.UnexpectedSendingKey, domain.DkimCheckStatus);
         Assert.Equal(lastCheck.ToUnixTimeMilliseconds(), domain.DkimCheckedUtc!.Value.ToUnixTimeMilliseconds());
+        Assert.NotNull(domain.DkimCheckFailedUtc);
     }
 
     [Fact]
@@ -121,6 +122,23 @@ public sealed class DkimCheckCycleTests : IAsyncLifetime
 
         Assert.Empty(checker.CheckedDomains);
         Assert.Equal(recentCheck, context.Domains.Single().DkimCheckedUtc);
+    }
+
+    [Fact]
+    public async Task RecentFailedRecheckIsRetriedAndCleared()
+    {
+        await using var context = CreateContext();
+        context.Domains.Add(new Domain
+        {
+            Name = "contoso.io", DkimSelectors = ["selector1"], DkimCheckStatus = DkimCheckStatus.Ok,
+            DkimCheckedUtc = DateTimeOffset.UtcNow.AddHours(-1), DkimCheckFailedUtc = DateTimeOffset.UtcNow.AddMinutes(-1)
+        });
+        await context.SaveChangesAsync();
+        var checker = new FakeDkimDnsChecker();
+        await CreateService(context).RunDkimCheckCycleAsync(context, checker, CancellationToken.None);
+        Assert.Contains("contoso.io", checker.CheckedDomains);
+        await using var verify = CreateContext();
+        Assert.Null((await verify.Domains.SingleAsync()).DkimCheckFailedUtc);
     }
 
     [Fact]

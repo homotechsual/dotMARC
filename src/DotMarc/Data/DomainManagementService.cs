@@ -182,6 +182,11 @@ public static class DomainManagementService
             domain.MtaStsCheckDetail = null;
             domain.MtaStsCheckedUtc = null;
         }
+        else if (enabled)
+        {
+            domain.MtaStsCheckedUtc = null;
+        }
+        domain.MtaStsCheckFailedUtc = null;
 
         domain.MtaStsEnabled = enabled;
         domain.MtaStsMode = mode;
@@ -213,6 +218,10 @@ public static class DomainManagementService
         }
 
         domain.DkimSelectors = selectors;
+        domain.DkimCheckedUtc = null;
+        domain.DkimCheckFailedUtc = null;
+        domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
+        domain.DkimCheckDetail = null;
         AuditLog.Record(context, actor, AuditActions.DomainDkimSelectorsChanged, AuditTarget.For(domain), $"Changed the DKIM selectors for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -266,6 +275,10 @@ public static class DomainManagementService
             return;
         }
 
+        domain.DkimCheckedUtc = null;
+        domain.DkimCheckFailedUtc = null;
+        domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
+        domain.DkimCheckDetail = null;
         AuditLog.Record(context, actor, AuditActions.DomainDkimRecordsChanged, AuditTarget.For(domain), $"Changed the DKIM records for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

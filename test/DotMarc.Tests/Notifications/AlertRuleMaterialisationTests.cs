@@ -178,6 +178,7 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
     [InlineData("20261204094548_AddScheduledTicketDelivery")]
     [InlineData("20261204214721_AssignDomainBaselineDefinitions")]
     [InlineData("20261204224424_AddDnsCheckFailureTimes")]
+    [InlineData("20261205151939_AddBaselineRecommendationReview")]
     public async Task Downgrade_RequiresRestoringABackup(string target)
     {
         await using var context = CreateContext();
@@ -188,7 +189,11 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
             Name = "rollback.example",
             DmarcCheckFailedUtc = failedUtc,
             SpfCheckFailedUtc = failedUtc,
-            MxCheckFailedUtc = failedUtc
+            MxCheckFailedUtc = failedUtc,
+            DkimCheckFailedUtc = failedUtc,
+            DmarcAuthorizationCheckFailedUtc = failedUtc,
+            MtaStsCheckFailedUtc = failedUtc,
+            TlsrptCheckFailedUtc = failedUtc
         });
         await context.SaveChangesAsync();
 
@@ -201,5 +206,9 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
         Assert.Equal(failedUtc, domain.DmarcCheckFailedUtc);
         Assert.Equal(failedUtc, domain.SpfCheckFailedUtc);
         Assert.Equal(failedUtc, domain.MxCheckFailedUtc);
+        Assert.Equal(failedUtc, domain.DkimCheckFailedUtc);
+        Assert.Equal(failedUtc, domain.DmarcAuthorizationCheckFailedUtc);
+        Assert.Equal(failedUtc, domain.MtaStsCheckFailedUtc);
+        Assert.Equal(failedUtc, domain.TlsrptCheckFailedUtc);
     }
 }

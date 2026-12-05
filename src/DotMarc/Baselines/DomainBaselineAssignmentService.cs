@@ -118,6 +118,7 @@ public static class DomainBaselineAssignmentService
             domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
             domain.DkimCheckDetail = null;
             domain.DkimCheckedUtc = null;
+            domain.DkimCheckFailedUtc = null;
         }
         if (before.RequireDmarcReporting.Value != after.RequireDmarcReporting.Value)
         {
@@ -127,6 +128,7 @@ public static class DomainBaselineAssignmentService
             domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotChecked;
             domain.DmarcAuthorizationCheckDetail = null;
             domain.DmarcAuthorizationCheckedUtc = null;
+            domain.DmarcAuthorizationCheckFailedUtc = null;
         }
     }
 }

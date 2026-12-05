@@ -165,7 +165,8 @@ public sealed class BulkDomainActionService(
                         db.ChangeTracker.DetectChanges();
                         foreach (var property in db.Entry(domain).Properties)
                         {
-                            if (property.Metadata.Name is not (nameof(Domain.DmarcCheckFailedUtc) or nameof(Domain.SpfCheckFailedUtc) or nameof(Domain.MxCheckFailedUtc))
+                            if (property.Metadata.Name is not (nameof(Domain.DmarcCheckFailedUtc) or nameof(Domain.SpfCheckFailedUtc) or nameof(Domain.MxCheckFailedUtc)
+                                or nameof(Domain.DmarcAuthorizationCheckFailedUtc) or nameof(Domain.TlsrptCheckFailedUtc) or nameof(Domain.DkimCheckFailedUtc))
                                 || property.CurrentValue is null)
                                 property.IsModified = false;
                         }

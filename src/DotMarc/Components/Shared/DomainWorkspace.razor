@@ -145,6 +145,7 @@ else
     }
     else if (_actionCentre is not null)
     {
+        <BaselineSecurityScoreView Score="@BaselineSecurityScore.Build(_rows.Select(row => _domainsById[row.Id]), _settings, _snapshotUtc, Graph.Value.MailboxAddress)" />
         <DashboardActionCentreView @key="_snapshotUtc" Data="_actionCentre" ParseFailures="_parseFailures" State="_state" Changed="ChangeFiltersAsync" />
     }
 }

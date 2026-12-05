@@ -42,6 +42,35 @@ public sealed class MtaStsCheckCycleTests : IAsyncLifetime
         new(new FakeGraphMailboxClient(), context, NullLogger<PollingService>.Instance);
 
     [Fact]
+    public async Task FailedDnsCheckPreservesObservationAndIsRetried()
+    {
+        await using var context = CreateContext();
+        var old = DateTimeOffset.UtcNow.AddHours(-1);
+        context.Domains.Add(new Domain
+        {
+            Name = "contoso.io", MtaStsEnabled = true, MtaStsStatus = MtaStsStatus.PendingDns,
+            MtaStsCheckedUtc = old, MtaStsCheckDetail = "Previous observation"
+        });
+        await context.SaveChangesAsync();
+        var dns = new FakeMtaStsDnsVerifier { ShouldThrowOnVerify = true };
+        var service = CreateService(context);
+        await service.RunMtaStsCheckCycleAsync(context, dns, new FakeMtaStsServingVerifier(), new FakeMtaStsHostProvisioner(), HostingHostname, default);
+        await using (var verify = CreateContext())
+        {
+            var domain = await verify.Domains.SingleAsync();
+            Assert.Equal(MtaStsStatus.PendingDns, domain.MtaStsStatus);
+            Assert.Equal("Previous observation", domain.MtaStsCheckDetail);
+            Assert.NotNull(domain.MtaStsCheckFailedUtc);
+        }
+        dns.ShouldThrowOnVerify = false;
+        await service.RunMtaStsCheckCycleAsync(context, dns, new FakeMtaStsServingVerifier(), new FakeMtaStsHostProvisioner(), HostingHostname, default);
+        await using var final = CreateContext();
+        var refreshed = await final.Domains.SingleAsync();
+        Assert.Null(refreshed.MtaStsCheckFailedUtc);
+        Assert.Equal(MtaStsStatus.PendingCertificate, refreshed.MtaStsStatus);
+    }
+
+    [Fact]
     public async Task RunMtaStsCheckCycleAsync_MovesPendingDnsToPendingCertificate_WhenCnameResolves()
     {
         using var context = CreateContext();

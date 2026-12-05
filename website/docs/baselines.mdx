@@ -60,7 +60,7 @@ The original Active, Parked and Alias system tags follow those baseline assignme
 
 Baseline assignments and overrides require `BaselinesManage` and the same group scope as DMARC targets; editing shared definitions requires unrestricted baseline access. Domain mail-expectation overrides are also available to users with `DomainsEdit`. Changes are audited. The older Mail expectations presets do not assign baselines; the No sending preset also disables monitoring.
 
-The baseline, DNS check failure and baseline recommendation review migrations cannot be downgraded without losing data. To roll back, restore the older application and a database backup from before the upgrade.
+The baseline, DNS check failure, baseline recommendation review and secure-score check failure migrations cannot be downgraded without losing data. To roll back, restore the older application and a database backup from before the upgrade.
 
 ### Finding baseline drift
 
@@ -69,6 +69,16 @@ On **Domains**, expand **Baseline drift** to compare expectations with the last 
 DMARC policy targets are minimum strengths: a stronger policy meets a weaker target. Missing `sp` follows `p`, missing `np` follows `sp`, and missing `pct` means 100. No-sending intent expects an exact null SPF at the domain name; no-receiving intent expects a sole null MX. Permitting sending or receiving does not require an SPF sender or a mail server. When reporting to dotMARC is required, the observed DMARC record must include the configured primary mailbox; an optional report destination is not a requirement to remove one.
 
 The view distinguishes a valid different value from **Missing**, **Invalid**, **Unknown**, **Stale**, **Lookup failed** and conflicting expectations. Unknown includes checks that have not run, older records without enough retained evidence, and an unconfigured reporting mailbox. DNS observations become stale after 48 hours; checks are normally due every 24 hours, leaving a day for polling and transient outages. A failed DMARC, SPF or MX lookup is recorded separately from the last successful observation and does not erase it. Failures before this feature was installed cannot be reconstructed. Neither a stale result nor an unchecked result proves that a lookup failed or a domain complies.
+
+### Baseline security score
+
+Dashboard scores the monitored domains in the current authorised scope and filters: domains meeting every configured check divided by monitored domains. Unmonitored domains are excluded. A domain with no applicable checks is unassessed, not healthy; unknown, stale, lookup-failed and conflicting checks also prevent a pass. With no monitored domains, no percentage is shown. Domains are counted once even when they belong to multiple groups.
+
+The score uses the same DMARC policy, no-sending SPF, no-receiving MX and required reporting comparisons as baseline drift. It also checks configured DKIM selectors and, when MTA-STS hosting is enabled and receiving is not prohibited, MTA-STS hosting and TLS reporting. No-sending domains check known DKIM selectors for absence or revocation, not a valid sending key. Unconfigured selectors are not assessed: dotMARC cannot prove that other selectors do not exist. Permitting sending or receiving does not by itself require DKIM selectors or MTA-STS. Policy strength is not assessed without a DMARC target; the score shows how many domains lack one.
+
+For required reporting, the saved record must contain the current primary mailbox and its reporting authorization must be checked against the current saved record. An aggregate authorization failure involving several destinations cannot identify which one failed, so it is unverified rather than attributed to the primary mailbox. DNS evidence older than 48 hours is stale. New lookup failures for the scored checks are recorded separately from the last successful observation; older failures cannot be reconstructed. Changing selectors, their expected records or MTA-STS configuration requires a fresh check.
+
+The distribution groups domains by confirmed unmet checks: healthy, one issue, two or more issues, or needs checking with no confirmed issue. The separate unverified count can overlap the issue categories. Select a category to inspect its domains and evidence. Traffic, sender decisions, alert deliveries and missing-report alerts do not affect the score. It describes only configured checks, not complete security or a guarantee of protection.
 
 ### DMARC policy targets
 

@@ -238,6 +238,7 @@
             Domain.MtaStsMaxAgeSeconds = 604_800;
             Domain.MtaStsMxHosts = mxHosts;
             Domain.MtaStsStatus = MtaStsStatus.PendingDns;
+            Domain.MtaStsCheckedUtc = null;
 
             Snackbar.Add($"MTA-STS enabled for {Domain.Name}.", Severity.Success);
             enabledSuccessfully = true;
@@ -271,6 +272,7 @@
             Domain.MtaStsMode = _mode;
             Domain.MtaStsMaxAgeSeconds = _maxAgeSeconds;
             Domain.MtaStsMxHosts = mxHosts;
+            Domain.MtaStsCheckedUtc = db.Domains.Local.Single(domain => domain.Id == Domain.Id).MtaStsCheckedUtc;
             _mxHostsFromDns = false;
             Snackbar.Add($"MTA-STS configuration saved for {Domain.Name}.", Severity.Success);
         }
@@ -367,6 +369,7 @@
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {Domain.Name}'s MTA-STS status. Try again.", Severity.Error);
                 return;
             }

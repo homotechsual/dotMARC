@@ -289,6 +289,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("DkimCheckDetail")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("DkimCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("DkimCheckStatus")
                         .IsRequired()
                         .HasColumnType("text");
@@ -302,6 +305,9 @@ namespace DotMarc.Migrations
 
                     b.Property<string>("DmarcAuthorizationCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("DmarcAuthorizationCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("DmarcAuthorizationCheckStatus")
                         .IsRequired()
@@ -381,6 +387,9 @@ namespace DotMarc.Migrations
 
                     b.Property<string>("MtaStsCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("MtaStsCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("MtaStsCheckedUtc")
                         .HasColumnType("timestamp with time zone");
@@ -468,6 +477,9 @@ namespace DotMarc.Migrations
 
                     b.Property<string>("TlsrptCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("TlsrptCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("TlsrptCheckStatus")
                         .IsRequired()

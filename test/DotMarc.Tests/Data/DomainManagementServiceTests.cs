@@ -430,6 +430,37 @@ public sealed class DomainManagementServiceTests : IAsyncLifetime
         Assert.Equal(["selector1", "selector2"], domain.DkimSelectors);
     }
 
+    [Fact]
+    public async Task ChangingConfiguredChecksInvalidatesPriorEvidence()
+    {
+        await using var context = CreateContext();
+        var domain = new Domain
+        {
+            Name = "contoso.com", DkimSelectors = ["old"], DkimCheckStatus = DkimCheckStatus.Ok,
+            DkimCheckedUtc = DateTimeOffset.UtcNow, MtaStsEnabled = true, MtaStsStatus = MtaStsStatus.Active,
+            MtaStsCheckedUtc = DateTimeOffset.UtcNow, MtaStsMxHosts = ["mail.contoso.com"]
+        };
+        context.Domains.Add(domain);
+        await context.SaveChangesAsync();
+        await DomainManagementService.SetDkimSelectorsAsync(context, TestActors.Admin, domain.Id, ["new"]);
+        await DomainManagementService.SetMtaStsConfigAsync(context, TestActors.Admin, domain.Id, true,
+            MtaStsMode.Enforce, ["backup.contoso.com"], 86400);
+        await using var verify = CreateContext();
+        var updated = await verify.Domains.SingleAsync();
+        Assert.Null(updated.DkimCheckedUtc);
+        Assert.Equal(DkimCheckStatus.NotConfigured, updated.DkimCheckStatus);
+        Assert.Null(updated.MtaStsCheckedUtc);
+        Assert.Equal(MtaStsStatus.Active, updated.MtaStsStatus);
+
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
+        await context.SaveChangesAsync();
+        await DomainManagementService.SetDkimRecordsAsync(context, TestActors.Admin, domain.Id,
+            [new DkimRecordInput("new", DkimRecordType.Txt, "v=DKIM1; p=ABC")]);
+        await using var verifyRecord = CreateContext();
+        Assert.Null((await verifyRecord.Domains.SingleAsync()).DkimCheckedUtc);
+    }
+
     private static async Task<AuditEntry> LatestEntryAsync(DotMarcDbContext context) =>
         await context.AuditEntries.OrderByDescending(entry => entry.Id).FirstAsync();
 
