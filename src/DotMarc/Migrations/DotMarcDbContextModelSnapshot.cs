@@ -183,6 +183,9 @@ namespace DotMarc.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<bool>("NeedsRecommendationReview")
+                        .HasColumnType("boolean");
+
                     b.Property<bool?>("ReceivingProhibited")
                         .HasColumnType("boolean");
 

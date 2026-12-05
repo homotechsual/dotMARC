@@ -177,6 +177,7 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
     [Theory]
     [InlineData("20261204094548_AddScheduledTicketDelivery")]
     [InlineData("20261204214721_AssignDomainBaselineDefinitions")]
+    [InlineData("20261204224424_AddDnsCheckFailureTimes")]
     public async Task Downgrade_RequiresRestoringABackup(string target)
     {
         await using var context = CreateContext();

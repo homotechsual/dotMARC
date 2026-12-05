@@ -40,6 +40,10 @@ namespace DotMarc.Migrations
                 INSERT INTO "DomainBaselines" ("Name", "ExpectRegularReports")
                 VALUES ('Active', TRUE), ('Parked', FALSE), ('Alias', FALSE);
                 UPDATE "DomainBaselines"
+                SET "RequireDmarcReporting" = TRUE
+                WHERE NOT EXISTS (SELECT 1 FROM "Domains")
+                    AND NOT EXISTS (SELECT 1 FROM "Groups");
+                UPDATE "DomainBaselines"
                 SET "SendingProhibited" = TRUE, "ReceivingProhibited" = TRUE,
                     "RequireDmarcReporting" = TRUE, "TargetDmarcPolicy" = 'Reject'
                 WHERE "Name" = 'Parked'

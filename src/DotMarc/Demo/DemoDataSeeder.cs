@@ -54,8 +54,8 @@ public static class DemoDataSeeder
             RESTART IDENTITY CASCADE;
             DELETE FROM "Tags" WHERE "SystemIntentProfile" IS NULL;
             DELETE FROM "DomainBaselines";
-            INSERT INTO "DomainBaselines" ("Name", "SystemIntentProfile", "ExpectRegularReports")
-            VALUES ('Active', 'Active', TRUE), ('Parked', 'Parked', FALSE), ('Alias', 'Alias', FALSE);
+            INSERT INTO "DomainBaselines" ("Name", "SystemIntentProfile", "ExpectRegularReports", "RequireDmarcReporting")
+            VALUES ('Active', 'Active', TRUE, TRUE), ('Parked', 'Parked', FALSE, TRUE), ('Alias', 'Alias', FALSE, TRUE);
             UPDATE "DomainBaselines"
             SET "SendingProhibited" = TRUE, "ReceivingProhibited" = TRUE,
                 "RequireDmarcReporting" = TRUE, "TargetDmarcPolicy" = 'Reject'

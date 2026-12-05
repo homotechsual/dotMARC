@@ -59,6 +59,8 @@ public sealed class DomainBaselineServiceTests(PostgresContainerFixture fixture)
         {
             await using var db = Context(connection);
             await db.Database.MigrateAsync();
+            var definitions = await db.DomainBaselines.AsNoTracking().ToListAsync();
+            Assert.All(definitions, b => { Assert.True(b.RequireDmarcReporting); Assert.False(b.NeedsRecommendationReview); });
             var parked = await db.DomainBaselines.SingleAsync(b => b.SystemIntentProfile == DomainIntentProfile.Parked);
             Assert.True(parked.SendingProhibited);
             Assert.True(parked.ReceivingProhibited);
@@ -98,6 +100,7 @@ public sealed class DomainBaselineServiceTests(PostgresContainerFixture fixture)
             Assert.Null(parked.RequireDmarcReporting);
             Assert.Null(parked.TargetDmarcPolicy);
             Assert.False(parked.ExpectRegularReports);
+            Assert.True(parked.NeedsRecommendationReview);
             Assert.Equal(parked.Id, (await db.Groups.SingleAsync()).DomainBaselineId);
         }
     }
@@ -125,6 +128,73 @@ public sealed class DomainBaselineServiceTests(PostgresContainerFixture fixture)
             Assert.Null(parked.ReceivingProhibited);
             Assert.False(parked.RequireDmarcReporting);
             Assert.Equal(DmarcPolicyLevel.Quarantine, parked.TargetDmarcPolicy);
+            Assert.True(parked.NeedsRecommendationReview);
+        }
+    }
+
+    [Fact]
+    public async Task UpgradePromptsForChangedRecommendationsAndRecordsKeepOrApplyDecisions()
+    {
+        var (connection, cleanup) = await fixture.CreateDatabaseAsync();
+        await using (cleanup)
+        {
+            await using (var before = Context(connection))
+            {
+                await before.GetService<IMigrator>().MigrateAsync("20261204224424_AddDnsCheckFailureTimes");
+                await before.Database.ExecuteSqlRawAsync("""
+                    UPDATE "DomainBaselines" SET "RequireDmarcReporting" = NULL WHERE "SystemIntentProfile" = 'Active';
+                    UPDATE "DomainBaselines" SET "RequireDmarcReporting" = FALSE WHERE "SystemIntentProfile" = 'Alias';
+                    UPDATE "DomainBaselines" SET "SendingProhibited" = NULL, "ReceivingProhibited" = NULL,
+                        "RequireDmarcReporting" = NULL, "TargetDmarcPolicy" = NULL WHERE "SystemIntentProfile" = 'Parked';
+                    """);
+            }
+            await using var db = Context(connection);
+            await db.Database.MigrateAsync();
+            var presets = await db.DomainBaselines.AsNoTracking().ToListAsync();
+            Assert.All(presets, b => Assert.True(b.NeedsRecommendationReview));
+            var active = presets.Single(b => b.SystemIntentProfile == DomainIntentProfile.Active);
+            var alias = presets.Single(b => b.SystemIntentProfile == DomainIntentProfile.Alias);
+            Assert.Null(active.RequireDmarcReporting);
+            Assert.False(alias.RequireDmarcReporting);
+
+            var group = new Group { Name = "Optional reports", DomainBaseline = new DomainBaseline { Name = "Optional", RequireDmarcReporting = false } };
+            db.Domains.AddRange(
+                new Domain { Name = "alias.test", DomainBaselineId = alias.Id, Groups = [group] },
+                new Domain { Name = "override.test", DomainBaselineId = alias.Id, RequireDmarcReportingOverride = false });
+            await db.SaveChangesAsync();
+            var aliasDomain = await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Name == "alias.test");
+            var replacement = new DomainBaseline { Id = alias.Id, Name = alias.Name, RequireDmarcReporting = true };
+            var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+            var impact = DomainBaselineChangePreview.ForDefinition(aliasDomain, replacement, settings);
+            Assert.False(impact.Before.RequireDmarcReporting.Value);
+            Assert.True(impact.After.RequireDmarcReporting.Value);
+
+            var user = new ClaimsPrincipal(new ClaimsIdentity([], "test"));
+            var allowed = new PolicyNamedAuthorizationService(nameof(Permission.BaselinesManage));
+            var denied = new PolicyNamedAuthorizationService();
+            var keep = new DomainBaselineInput(active.Name, active.SendingProhibited, active.ReceivingProhibited,
+                active.RequireDmarcReporting, active.ExpectRegularReports, active.TargetDmarcPolicy, active.TargetDmarcSubdomainPolicy);
+            var oldPreview = DomainBaselineReview.Definition(active, keep, [], settings);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                SaveReviewedAsync(db, user, denied, TestActors.Admin, active.Id, keep));
+            Assert.True((await db.DomainBaselines.AsNoTracking().SingleAsync(b => b.Id == active.Id)).NeedsRecommendationReview);
+            await SaveReviewedAsync(db, user, allowed, TestActors.Admin, active.Id, keep);
+            await Assert.ThrowsAsync<StaleBaselinePreviewException>(() =>
+                DomainBaselineService.SaveAsync(db, user, allowed, TestActors.Admin, active.Id, keep, preview: oldPreview));
+            await SaveReviewedAsync(db, user, allowed, TestActors.Admin, alias.Id,
+                new(alias.Name, alias.SendingProhibited, alias.ReceivingProhibited, true, alias.ExpectRegularReports,
+                    alias.TargetDmarcPolicy, alias.TargetDmarcSubdomainPolicy));
+            var current = await db.DomainBaselines.AsNoTracking().ToListAsync();
+            Assert.False(current.Single(b => b.Id == active.Id).NeedsRecommendationReview);
+            Assert.Null(current.Single(b => b.Id == active.Id).RequireDmarcReporting);
+            Assert.False(current.Single(b => b.Id == alias.Id).NeedsRecommendationReview);
+            Assert.True(current.Single(b => b.Id == alias.Id).RequireDmarcReporting);
+            var updatedAlias = await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Name == "alias.test");
+            var exception = await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Name == "override.test");
+            Assert.True(DomainBaselineResolver.OperationalReportingDestination(updatedAlias));
+            Assert.False(DomainBaselineResolver.OperationalReportingDestination(exception));
+            Assert.True(current.Single(b => b.SystemIntentProfile == DomainIntentProfile.Parked).NeedsRecommendationReview);
+            Assert.Equal(2, await db.AuditEntries.CountAsync(a => a.Action == AuditActions.DomainBaselineSaved));
         }
     }
 
@@ -162,6 +232,7 @@ public sealed class DomainBaselineServiceTests(PostgresContainerFixture fixture)
             var parked = presets.Single(b => b.Name == "Parked");
             Assert.Null(parked.RequireDmarcReporting);
             Assert.Null(parked.TargetDmarcPolicy);
+            Assert.All(presets, b => Assert.True(b.NeedsRecommendationReview));
             var domain = await db.Domains.WithBaselineExpectations().SingleAsync();
             Assert.Equal(DomainIntentProfile.Parked, domain.IntentProfile);
             Assert.True(domain.SendingProhibited);
@@ -191,6 +262,7 @@ public sealed class DomainBaselineServiceTests(PostgresContainerFixture fixture)
             await SaveReviewedAsync(db, new ClaimsPrincipal(new ClaimsIdentity([], "test")),
                 new PolicyNamedAuthorizationService(nameof(Permission.BaselinesManage)), TestActors.Admin, parked.Id, input);
             var updated = await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Name == "old.example");
+            Assert.False((await db.DomainBaselines.AsNoTracking().SingleAsync(b => b.Id == parked.Id)).NeedsRecommendationReview);
             Assert.True(DomainBaselineResolver.OperationalSending(updated));
             Assert.True(DomainBaselineResolver.OperationalReceiving(updated));
             Assert.True(DomainBaselineResolver.OperationalReportingDestination(updated));

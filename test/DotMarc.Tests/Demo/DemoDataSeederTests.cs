@@ -55,6 +55,7 @@ public sealed class DemoDataSeederTests : IAsyncLifetime
         await using var verify = CreateContext();
         var baselines = await verify.DomainBaselines.AsNoTracking().OrderBy(baseline => baseline.Name).ToListAsync();
         Assert.Equal(new[] { "Active", "Alias", "Parked" }, baselines.Select(baseline => baseline.Name));
+        Assert.All(baselines, baseline => { Assert.True(baseline.RequireDmarcReporting); Assert.False(baseline.NeedsRecommendationReview); });
         var restored = baselines.Single(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
         Assert.True(restored.SendingProhibited);
         Assert.True(restored.ReceivingProhibited);

@@ -17,7 +17,7 @@ public static class DomainBaselineReview
 {
     private static object? Baseline(DomainBaseline? b) => b is null ? null : new
     {
-        b.Id, b.Name, b.SystemIntentProfile, b.SendingProhibited, b.ReceivingProhibited,
+        b.Id, b.Name, b.SystemIntentProfile, b.NeedsRecommendationReview, b.SendingProhibited, b.ReceivingProhibited,
         b.RequireDmarcReporting, b.ExpectRegularReports, b.TargetDmarcPolicy, b.TargetDmarcSubdomainPolicy
     };
 

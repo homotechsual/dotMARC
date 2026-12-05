@@ -10,6 +10,11 @@
             <MudText Typo="Typo.body2">For a domain that neither sends nor receives mail, the recommended Parked settings prohibit both, require a DMARC report destination, target reject, and do not expect regular reports. Applying them replaces the settings below; review the impact before saving.</MudText>
             <MudButton Variant="Variant.Outlined" OnClick="UseParkedRecommendation">Use Parked recommendation</MudButton>
         }
+        else if (Current?.SystemIntentProfile is DomainIntentProfile.Active or DomainIntentProfile.Alias)
+        {
+            <MudText Typo="Typo.body2">The recommended setting requires a DMARC report destination. Applying it changes only that setting; review the impact before saving.</MudText>
+            <MudButton Variant="Variant.Outlined" OnClick="UseReportingRecommendation">Require report destination</MudButton>
+        }
         <MudTextField T="string" @bind-Value="_name" Label="Name" Required="true" MaxLength="128" />
         <MudSelect T="bool?" @bind-Value="_sending" Label="Sending">
             <MudSelectItem T="bool?" Value="@((bool?)null)">Unspecified</MudSelectItem>
@@ -82,6 +87,8 @@
         _policy = DmarcPolicyLevel.Reject;
         _subdomain = null;
     }
+
+    private void UseReportingRecommendation() => _destination = true;
 
     private void Save()
     {

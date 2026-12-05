@@ -1,0 +1,63 @@
+@using DotMarc.Baselines
+@using DotMarc.Data
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@implements IDisposable
+@inject IDbContextFactory<DotMarcDbContext> DbFactory
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IAuthorizationService AuthorizationService
+@inject NavigationManager Navigation
+@inject ILogger<DomainBaselineUpgradeNotice> Logger
+
+@if (_pending && !Navigation.ToBaseRelativePath(Navigation.Uri).StartsWith("baselines/domain", StringComparison.OrdinalIgnoreCase))
+{
+    <MudAlert Severity="Severity.Info" Class="mb-4">
+        Updated domain baseline recommendations are ready for review. Your existing settings have not changed.
+        <MudLink Href="/baselines/domain">Review baselines</MudLink>
+    </MudAlert>
+}
+
+@code {
+    private bool _pending;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Navigation.LocationChanged += OnLocationChanged;
+        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        if (user.Identity?.IsAuthenticated != true || !await BaselineAccess.MayChangeSystemAsync(user, AuthorizationService))
+        {
+            _pending = false;
+            return;
+        }
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _pending = await db.DomainBaselines.AsNoTracking().AnyAsync(b => b.NeedsRecommendationReview);
+    }
+
+    private async void OnLocationChanged(object? sender, LocationChangedEventArgs args) => await RefreshFromEventAsync();
+    private async void OnAuthenticationStateChanged(Task<AuthenticationState> state) => await RefreshFromEventAsync();
+
+    private async Task RefreshFromEventAsync()
+    {
+        try
+        {
+            await InvokeAsync(async () => { await RefreshAsync(); StateHasChanged(); });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to refresh the domain baseline upgrade notice.");
+        }
+    }
+
+    public void Dispose()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+    }
+}

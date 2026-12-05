@@ -49,7 +49,8 @@ public static class DomainBaselineService
             .Field("Require DMARC reporting destination", baseline.RequireDmarcReporting, input.RequireDmarcReporting)
             .Field("Regular reports", baseline.ExpectRegularReports, input.ExpectRegularReports)
             .Field("DMARC policy target", baseline.TargetDmarcPolicy, input.TargetDmarcPolicy)
-            .Field("DMARC subdomain target", baseline.TargetDmarcSubdomainPolicy, input.TargetDmarcSubdomainPolicy);
+            .Field("DMARC subdomain target", baseline.TargetDmarcSubdomainPolicy, input.TargetDmarcSubdomainPolicy)
+            .Field("Upgrade recommendation review pending", baseline.NeedsRecommendationReview, false);
         if (!changes.Any) { await transaction.CommitAsync(cancellationToken).ConfigureAwait(false); return baseline.Id; }
 
         var affected = id is null ? [] : await db.Domains
@@ -64,6 +65,7 @@ public static class DomainBaselineService
         baseline.ExpectRegularReports = input.ExpectRegularReports;
         baseline.TargetDmarcPolicy = input.TargetDmarcPolicy;
         baseline.TargetDmarcSubdomainPolicy = input.TargetDmarcSubdomainPolicy;
+        baseline.NeedsRecommendationReview = false;
         foreach (var domain in affected)
             DomainBaselineAssignmentService.Invalidate(domain, before[domain.Id], DomainBaselineResolver.Resolve(domain));
 

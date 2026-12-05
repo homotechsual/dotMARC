@@ -208,6 +208,35 @@ public sealed class DomainBaselineReviewTests(PostgresContainerFixture fixture)
         Assert.Null(type.GetField("_subdomain", flags)!.GetValue(dialog));
     }
 
+    [Theory]
+    [InlineData(DomainIntentProfile.Active)]
+    [InlineData(DomainIntentProfile.Alias)]
+    public void ReportingRecommendationChangesOnlyTheDestination(DomainIntentProfile profile)
+    {
+        var dialog = new DomainBaselineDefinitionDialog();
+        typeof(DomainBaselineDefinitionDialog).GetProperty(nameof(DomainBaselineDefinitionDialog.Current))!
+            .SetValue(dialog, new DomainBaseline
+            {
+                Name = "Renamed", SystemIntentProfile = profile, SendingProhibited = true,
+                ReceivingProhibited = false, RequireDmarcReporting = false, ExpectRegularReports = false,
+                TargetDmarcPolicy = DmarcPolicyLevel.Quarantine, TargetDmarcSubdomainPolicy = DmarcPolicyLevel.None
+            });
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var type = typeof(DomainBaselineDefinitionDialog);
+        type.GetMethod("OnInitialized", flags)!.Invoke(dialog, null);
+        using var builder = new RenderTreeBuilder();
+        type.GetMethod("BuildRenderTree", flags)!.Invoke(dialog, [builder]);
+        Assert.Contains("Require report destination", RenderedText(builder));
+        type.GetMethod("UseReportingRecommendation", flags)!.Invoke(dialog, null);
+        Assert.Equal("Renamed", type.GetField("_name", flags)!.GetValue(dialog));
+        Assert.Equal(true, type.GetField("_sending", flags)!.GetValue(dialog));
+        Assert.Equal(false, type.GetField("_receiving", flags)!.GetValue(dialog));
+        Assert.Equal(true, type.GetField("_destination", flags)!.GetValue(dialog));
+        Assert.Equal(false, type.GetField("_reports", flags)!.GetValue(dialog));
+        Assert.Equal(DmarcPolicyLevel.Quarantine, type.GetField("_policy", flags)!.GetValue(dialog));
+        Assert.Equal(DmarcPolicyLevel.None, type.GetField("_subdomain", flags)!.GetValue(dialog));
+    }
+
 #pragma warning disable BL0006
     private static string RenderedText(RenderTreeBuilder builder)
     {

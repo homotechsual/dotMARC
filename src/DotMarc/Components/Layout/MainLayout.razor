@@ -104,6 +104,7 @@
     </MudAppBar>
     <MudMainContent data-interactive="@RendererInfo.IsInteractive.ToString().ToLowerInvariant()">
         <MudContainer MaxWidth="MaxWidth.Large" Class="my-4">
+            <DomainBaselineUpgradeNotice />
             @Body
         </MudContainer>
         <footer class="dotmarc-footer">

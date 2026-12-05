@@ -8,6 +8,7 @@ public sealed class DomainBaseline
     public int Id { get; set; }
     public required string Name { get; set; }
     public DomainIntentProfile? SystemIntentProfile { get; set; }
+    public bool NeedsRecommendationReview { get; set; }
     public bool? SendingProhibited { get; set; }
     public bool? ReceivingProhibited { get; set; }
     public bool? RequireDmarcReporting { get; set; }

@@ -72,6 +72,46 @@ public sealed class StaticPagesTests : IAsyncLifetime
         Assert.Contains(InteractiveServerMarker, html);
     }
 
+    [Fact]
+    public async Task BaselineUpgradeNoticeIsVisibleOnlyToUnrestrictedManagersWhileReviewIsPending()
+    {
+        using var admin = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await admin.PostAsync("/demo/sign-in/admin", content: null);
+        var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>();
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var baseline = await db.DomainBaselines.SingleAsync(b => b.SystemIntentProfile == DomainIntentProfile.Active);
+            baseline.NeedsRecommendationReview = true;
+            await db.SaveChangesAsync();
+        }
+
+        var dashboard = await admin.GetStringAsync("/dashboard");
+        Assert.Contains("Updated domain baseline recommendations are ready for review", dashboard);
+        var baselines = await admin.GetStringAsync("/baselines/domain");
+        Assert.Contains("Updated baseline recommendations are available", baselines);
+        Assert.Contains("Review", baselines);
+
+        using var viewer = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await viewer.PostAsync("/demo/sign-in/viewer", content: null);
+        Assert.DoesNotContain("Updated domain baseline recommendations are ready for review", await viewer.GetStringAsync("/dashboard"));
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var role = await db.Roles.SingleAsync(r => r.Name == "Viewer");
+            role.Permissions = [.. role.Permissions, Permission.BaselinesManage];
+            await db.SaveChangesAsync();
+        }
+        Assert.True((await viewer.GetAsync("/baselines/domain")).IsSuccessStatusCode);
+        Assert.DoesNotContain("Updated domain baseline recommendations are ready for review", await viewer.GetStringAsync("/dashboard"));
+
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var baseline = await db.DomainBaselines.SingleAsync(b => b.SystemIntentProfile == DomainIntentProfile.Active);
+            baseline.NeedsRecommendationReview = false;
+            await db.SaveChangesAsync();
+        }
+        Assert.DoesNotContain("Updated domain baseline recommendations are ready for review", await admin.GetStringAsync("/dashboard"));
+    }
+
     [Theory]
     [InlineData(DomainIntentProfile.Active, true, null, "enabled", "yes (Domain baseline)", true)]
     [InlineData(DomainIntentProfile.Parked, true, null, "enabled", "no (Domain baseline)", false)]
