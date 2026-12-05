@@ -56,7 +56,7 @@ The original Active, Parked and Alias system tags follow those baseline assignme
 
 Baseline assignments and overrides require `BaselinesManage` and the same group scope as DMARC targets; editing shared definitions requires unrestricted baseline access. Domain mail-expectation overrides are also available to users with `DomainsEdit`. Changes are audited. The older Mail expectations presets do not assign baselines; the No sending preset also disables monitoring.
 
-The baseline migrations cannot be downgraded without losing assignments. To roll back, restore the older application and a database backup from before the upgrade.
+The baseline and DNS check failure migrations cannot be downgraded without losing data. To roll back, restore the older application and a database backup from before the upgrade.
 
 ### Finding baseline drift
 

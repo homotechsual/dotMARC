@@ -174,14 +174,31 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
         Assert.Equal(1, await context.Database.SqlQueryRaw<int>("""SELECT count(*)::int AS "Value" FROM "AlertRules" WHERE "Name" = 'Invalid'""").SingleAsync());
     }
 
-    [Fact]
-    public async Task Downgrade_RequiresRestoringABackup()
+    [Theory]
+    [InlineData("20261204094548_AddScheduledTicketDelivery")]
+    [InlineData("20261204214721_AssignDomainBaselineDefinitions")]
+    public async Task Downgrade_RequiresRestoringABackup(string target)
     {
         await using var context = CreateContext();
         await context.Database.MigrateAsync();
+        var failedUtc = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        context.Domains.Add(new Domain
+        {
+            Name = "rollback.example",
+            DmarcCheckFailedUtc = failedUtc,
+            SpfCheckFailedUtc = failedUtc,
+            MxCheckFailedUtc = failedUtc
+        });
+        await context.SaveChangesAsync();
+
         var error = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
-            context.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery"));
+            context.GetService<IMigrator>().MigrateAsync(target));
         Assert.Contains("restore a pre-upgrade backup", error.Message);
         Assert.Empty(await context.Database.GetPendingMigrationsAsync());
+        context.ChangeTracker.Clear();
+        var domain = await context.Domains.SingleAsync(item => item.Name == "rollback.example");
+        Assert.Equal(failedUtc, domain.DmarcCheckFailedUtc);
+        Assert.Equal(failedUtc, domain.SpfCheckFailedUtc);
+        Assert.Equal(failedUtc, domain.MxCheckFailedUtc);
     }
 }

@@ -33,17 +33,7 @@ namespace DotMarc.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropColumn(
-                name: "DmarcCheckFailedUtc",
-                table: "Domains");
-
-            migrationBuilder.DropColumn(
-                name: "MxCheckFailedUtc",
-                table: "Domains");
-
-            migrationBuilder.DropColumn(
-                name: "SpfCheckFailedUtc",
-                table: "Domains");
+            migrationBuilder.Sql("DO $$ BEGIN RAISE EXCEPTION 'Cannot downgrade DNS check failure observations; restore a pre-upgrade backup instead.'; END $$;");
         }
     }
 }
