@@ -54,6 +54,10 @@
                                   Value="State.TagId" ValueChanged="@(value => Update(State with { TagId = value }))" Clearable="true" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
+                <SearchableSelect TValue="int?" Label="Assigned baseline" Options="@(Baselines.Select(baseline => new SelectOption<int?>(baseline.Id, baseline.Name)).ToList())"
+                                  Value="State.BaselineId" ValueChanged="@(value => Update(State with { BaselineId = value }))" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
                 <SearchableSelect TValue="string" Label="Report status" Options="@(Options(Rows.Select(row => row.Status)))"
                                   Value="State.Status" ValueChanged="@(value => Update(State with { Status = value }))" Clearable="true" />
             </MudItem>
@@ -111,6 +115,7 @@
     [Parameter] public EventCallback<DomainListState> Changed { get; set; }
     [Parameter] public IReadOnlyList<Group> Groups { get; set; } = [];
     [Parameter] public IReadOnlyList<Tag> Tags { get; set; } = [];
+    [Parameter] public IReadOnlyList<DomainBaseline> Baselines { get; set; } = [];
     [Parameter] public IReadOnlyCollection<int> ScopedGroupIds { get; set; } = [];
     [Parameter] public IReadOnlyList<DashboardDomainRow> Rows { get; set; } = [];
     [Parameter] public bool Inventory { get; set; }
@@ -145,6 +150,7 @@
     {
         if (label == "Group") return $"Group: {Groups.FirstOrDefault(group => group.Id == State.GroupId)?.Name}";
         if (label == "Tag") { var tag = Tags.FirstOrDefault(tag => tag.Id == State.TagId); return $"Tag: {tag?.Name}{(tag?.SystemIntentProfile is null ? "" : " (intent)")}"; }
+        if (label == "Baseline") return $"Baseline: {Baselines.FirstOrDefault(baseline => baseline.Id == State.BaselineId)?.Name}";
         foreach (var (psa, company) in State.Companies ?? [])
         {
             if (label == $"{psa.DisplayName()} company: {company}")

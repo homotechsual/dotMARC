@@ -22,7 +22,7 @@
 }
 else
 {
-    <DomainListFilters State="_state" Changed="ChangeFiltersAsync" Groups="_groups" Tags="_tags" Rows="_allRows"
+    <DomainListFilters State="_state" Changed="ChangeFiltersAsync" Groups="_groups" Tags="_tags" Baselines="_baselines" Rows="_allRows"
                        ScopedGroupIds="_scope" Inventory="Inventory" Companies="_companyOptions">
         <Actions>
             <AuthorizeView Policy="DomainsAdd">
@@ -59,6 +59,8 @@ else
     <AddDomainForm GroupId="_state.GroupId" Added="@(_ => LoadAsync())" Collapsed="true" HideToggle="true" Open="_showAddDomain" />
     @if (Inventory)
     {
+        <BaselineDriftView Domains="@_rows.Select(row => _domainsById[row.Id]).ToList()" Settings="_settings"
+                           Now="_snapshotUtc" MailboxAddress="@Graph.Value.MailboxAddress" ScopedGroupIds="_scope" />
         @if (_canSelectDomains)
         {
             <div class="domain-list-toolbar domain-dns-toolbar mb-3">

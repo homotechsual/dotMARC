@@ -149,8 +149,9 @@ public sealed class BulkDomainActionService(
                 case BulkDomainAction.CheckDns:
                     if (string.IsNullOrWhiteSpace(graph.Value.MailboxAddress))
                         return new(domainId, DomainActionOutcome.Skipped, "Configure the reporting mailbox before running DNS checks.");
-                    using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    try
                     {
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         timeout.CancelAfter(TimeSpan.FromMinutes(2));
                         await PollingService.RunSingleSpfCheckAsync(domain, spf, timeout.Token);
                         await PollingService.RunSingleMxCheckAsync(domain, mx, timeout.Token);
@@ -158,6 +159,18 @@ public sealed class BulkDomainActionService(
                         await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, dmarc, graph.Value.MailboxAddress, timeout.Token);
                         await PollingService.RunSingleTlsrptCheckAsync(domain, tlsrpt, graph.Value.MailboxAddress, timeout.Token);
                         await PollingService.RunSingleDkimCheckAsync(domain, dkim, timeout.Token);
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        db.ChangeTracker.DetectChanges();
+                        foreach (var property in db.Entry(domain).Properties)
+                        {
+                            if (property.Metadata.Name is not (nameof(Domain.DmarcCheckFailedUtc) or nameof(Domain.SpfCheckFailedUtc) or nameof(Domain.MxCheckFailedUtc))
+                                || property.CurrentValue is null)
+                                property.IsModified = false;
+                        }
+                        await db.SaveChangesAsync(cancellationToken);
+                        throw;
                     }
                     await db.SaveChangesAsync(cancellationToken);
                     return new(domainId, DomainActionOutcome.Succeeded, "DNS checks completed; review the resulting statuses. No DNS or hosting changes were made.");

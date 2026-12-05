@@ -21,7 +21,7 @@
     <MudText Typo="Typo.body2">No sending: @Describe(effective.SendingProhibited, domain.SendingProhibited); no receiving: @Describe(effective.ReceivingProhibited, domain.ReceivingProhibited); DMARC destination required: @Describe(effective.RequireDmarcReporting, domain.RequireDmarcReporting); regular reports: @Describe(effective.ExpectRegularReports, LegacyReports(domain)).</MudText>
     @if (!domain.IsMonitored)
     {
-        <MudText Typo="Typo.caption" Class="d-block">Monitoring is disabled; it is independent of these expectations.</MudText>
+        <MudText Typo="Typo.caption" Class="d-block">Monitoring is disabled; regular reports are not expected while monitoring is off. The baseline expectation is unchanged.</MudText>
     }
 }
 else if (Domain is null)

@@ -344,9 +344,7 @@ public sealed class PollingService : BackgroundService
     /// <summary>Runs a DMARC DNS status check for every domain whose last check (DmarcCheckedUtc)
     /// is null or more than 24 hours old - independent of, and under a separate advisory lock from,
     /// the mailbox poll cycle above, since the two concerns don't need to share timing or a leader.
-    /// A domain whose check itself fails (network error, Cloudflare unreachable) is left with its
-    /// prior status/timestamp untouched and simply retried next cycle - matching this service's
-    /// existing "leave it, retry later" policy for other kinds of per-item failure.</summary>
+    /// A failed lookup retains its last successful observation and is retried next cycle.</summary>
     internal async Task RunDmarcCheckCycleAsync(DotMarcDbContext context, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
         var connectionString = context.Database.GetConnectionString()
@@ -391,6 +389,7 @@ public sealed class PollingService : BackgroundService
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "DMARC DNS check failed for {Domain}; will retry next cycle.", domain.Name);
+                    if (domain.DmarcCheckFailedUtc is not null) anyUpdated = true;
                 }
             }
 
@@ -469,9 +468,19 @@ public sealed class PollingService : BackgroundService
     /// batch, a manual recheck saves immediately for just the one domain).</summary>
     internal static async Task RunSingleDmarcCheckAsync(Domain domain, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        var result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, DomainBaselineResolver.OperationalReportingDestination(domain)).ConfigureAwait(false);
+        DmarcCheckResult result;
+        try
+        {
+            result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, DomainBaselineResolver.OperationalReportingDestination(domain)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            domain.DmarcCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.DmarcCheckStatus = result.Status;
         domain.DmarcCheckedUtc = DateTimeOffset.UtcNow;
+        domain.DmarcCheckFailedUtc = null;
         domain.DmarcCheckDetail = result.Detail;
         domain.DmarcPolicy = result.Policy?.Policy;
         domain.DmarcSubdomainPolicy = result.Policy?.SubdomainPolicy;
@@ -521,9 +530,19 @@ public sealed class PollingService : BackgroundService
     /// <summary>SPF counterpart to RunSingleDmarcCheckAsync - see its remarks.</summary>
     internal static async Task RunSingleSpfCheckAsync(Domain domain, ISpfDnsChecker spfChecker, CancellationToken cancellationToken)
     {
-        var result = await spfChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        SpfCheckResult result;
+        try
+        {
+            result = await spfChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            domain.SpfCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.SpfCheckStatus = result.Status;
         domain.SpfCheckedUtc = DateTimeOffset.UtcNow;
+        domain.SpfCheckFailedUtc = null;
         domain.SpfCheckDetail = result.Detail;
         if (result.Ranges is { } ranges)
         {
@@ -534,9 +553,19 @@ public sealed class PollingService : BackgroundService
     /// <summary>MX counterpart to RunSingleDmarcCheckAsync - see its remarks.</summary>
     internal static async Task RunSingleMxCheckAsync(Domain domain, IMxDnsChecker mxChecker, CancellationToken cancellationToken)
     {
-        var result = await mxChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        MxCheckResult result;
+        try
+        {
+            result = await mxChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            domain.MxCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.MxCheckStatus = result.Status;
         domain.MxCheckedUtc = DateTimeOffset.UtcNow;
+        domain.MxCheckFailedUtc = null;
         domain.MxCheckDetail = result.Detail;
     }
 
@@ -891,12 +920,13 @@ public sealed class PollingService : BackgroundService
                 try
                 {
                     await RunSingleSpfCheckAsync(domain, spfChecker, cancellationToken).ConfigureAwait(false);
-                    await ReturnPathSpfMonitor.RefreshAsync(context, domain, spfChecker, _logger, cancellationToken).ConfigureAwait(false);
                     anyUpdated = true;
+                    await ReturnPathSpfMonitor.RefreshAsync(context, domain, spfChecker, _logger, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "SPF check failed for {Domain}; will retry next cycle.", domain.Name);
+                    if (domain.SpfCheckFailedUtc is not null) anyUpdated = true;
                 }
             }
 
@@ -956,6 +986,7 @@ public sealed class PollingService : BackgroundService
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "MX check failed for {Domain}; will retry next cycle.", domain.Name);
+                    if (domain.MxCheckFailedUtc is not null) anyUpdated = true;
                 }
             }
 

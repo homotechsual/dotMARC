@@ -57,20 +57,15 @@ public sealed class MxDnsChecker : IMxDnsChecker
         var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        var parsed = JsonSerializer.Deserialize<DnsOverHttpsResponse>(body, JsonOptions)!;
+        var parsed = ParseResponse(body, name, 15);
 
-        // Malformed MX rdata (not "<preference> <exchange>", or a non-numeric preference) is
-        // skipped rather than thrown on - Cloudflare's DoH API is consistent in practice, but
-        // this is untrusted network response data and a thrown exception here would surface as
-        // an opaque warning instead of a clean, diagnosable check result.
         var results = new List<(int Preference, string Exchange)>();
         foreach (var answer in (parsed.Answer ?? []).Where(a => a.Type == 15))
         {
             var parts = answer.Data.Split(' ', 2);
-            if (parts.Length == 2 && int.TryParse(parts[0], out var preference))
-            {
-                results.Add((preference, parts[1]));
-            }
+            if (parts.Length != 2 || !int.TryParse(parts[0], out var preference) || preference is < 0 or > 65535 || string.IsNullOrWhiteSpace(parts[1]))
+                throw new HttpRequestException($"The DNS resolver returned an invalid MX answer for {name}.");
+            results.Add((preference, parts[1]));
         }
         return results;
     }
@@ -82,10 +77,20 @@ public sealed class MxDnsChecker : IMxDnsChecker
         var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        var parsed = JsonSerializer.Deserialize<DnsOverHttpsResponse>(body, JsonOptions)!;
+        var parsed = ParseResponse(body, host, 1);
         return (parsed.Answer ?? []).Any(a => a.Type == 1);
     }
 
-    private sealed record DnsOverHttpsResponse([property: JsonPropertyName("Answer")] List<DnsAnswer>? Answer);
+    private static DnsOverHttpsResponse ParseResponse(string body, string name, int type)
+    {
+        var parsed = JsonSerializer.Deserialize<DnsOverHttpsResponse>(body, JsonOptions);
+        if (parsed is null || parsed.Truncated || parsed.Status is not (0 or 3)
+            || parsed.Answer?.Any(answer => answer.Data is null || parsed.Status == 3 && answer.Type == type) == true)
+            throw new HttpRequestException($"The DNS resolver couldn't look up {name} (status {parsed?.Status}).");
+        return parsed;
+    }
+
+    private sealed record DnsOverHttpsResponse([property: JsonPropertyName("Status")] int? Status,
+        [property: JsonPropertyName("TC")] bool Truncated, [property: JsonPropertyName("Answer")] List<DnsAnswer>? Answer);
     private sealed record DnsAnswer([property: JsonPropertyName("type")] int Type, [property: JsonPropertyName("data")] string Data);
 }

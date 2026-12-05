@@ -310,6 +310,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("DmarcCheckDetail")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("DmarcCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("DmarcCheckStatus")
                         .IsRequired()
                         .HasColumnType("text");
@@ -400,6 +403,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("MxCheckDetail")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("MxCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("MxCheckStatus")
                         .IsRequired()
                         .HasColumnType("text");
@@ -437,6 +443,9 @@ namespace DotMarc.Migrations
 
                     b.Property<string>("SpfCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("SpfCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("SpfCheckStatus")
                         .IsRequired()

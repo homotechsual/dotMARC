@@ -58,6 +58,14 @@ Baseline assignments and overrides require `BaselinesManage` and the same group 
 
 The baseline migrations cannot be downgraded without losing assignments. To roll back, restore the older application and a database backup from before the upgrade.
 
+### Finding baseline drift
+
+On **Domains**, expand **Baseline drift** to compare expectations with the last saved DNS observations for the matching domains. The domain search and group, tag, assigned-baseline and other domain filters apply before counts are calculated. The baseline filter selects assignments on the domain or its accessible groups; individual overrides can still determine the effective expectation. A domain in several groups is counted once per comparison. Expand a count to see the domains, expectation source, observation time and details. Results include monitored and unmonitored domains.
+
+DMARC policy targets are minimum strengths: a stronger policy meets a weaker target. Missing `sp` follows `p`, missing `np` follows `sp`, and missing `pct` means 100. No-sending intent expects an exact null SPF at the domain name; no-receiving intent expects a sole null MX. Permitting sending or receiving does not require an SPF sender or a mail server. When reporting to dotMARC is required, the observed DMARC record must include the configured primary mailbox; an optional report destination is not a requirement to remove one.
+
+The view distinguishes a valid different value from **Missing**, **Invalid**, **Unknown**, **Stale**, **Lookup failed** and conflicting expectations. Unknown includes checks that have not run, older records without enough retained evidence, and an unconfigured reporting mailbox. DNS observations become stale after 48 hours; checks are normally due every 24 hours, leaving a day for polling and transient outages. A failed DMARC, SPF or MX lookup is recorded separately from the last successful observation and does not erase it. Failures before this feature was installed cannot be reconstructed. Neither a stale result nor an unchecked result proves that a lookup failed or a domain complies.
+
 ### DMARC policy targets
 
 The **target DMARC policy** is the policy a domain should publish. dotMARC shows which domains fall short, raises an alert for them, and can raise their records with the [DNS provider push](./dns-provider-push.mdx#dmarc-policy-and-your-target). Saving a baseline or target does not publish DNS. With no target at any level there are no new below-target alerts or counts.

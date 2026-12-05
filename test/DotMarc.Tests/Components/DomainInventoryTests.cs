@@ -114,6 +114,28 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task DriftCountsRespectScopeAndDoNotDiscloseHiddenGroupAssignments()
+    {
+        using var client = await SignInAsync("viewer");
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var visible = await db.Groups.SingleAsync(group => group.Name == "Aurora Retail");
+        var hidden = new Group { Name = "Private drift group", DomainBaseline = new DomainBaseline
+            { Name = "Private drift baseline", TargetDmarcPolicy = DmarcPolicyLevel.Reject } };
+        var domain = new Domain { Name = "scoped-drift.example", Groups = [visible, hidden], RequireDmarcReporting = false,
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = DateTimeOffset.UtcNow, DmarcPolicy = DmarcPolicyLevel.None };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+
+        var html = await client.GetStringAsync("/domains?filters=1&search=scoped-drift.example&group=all");
+        Assert.Contains("Baseline drift for 1 matching domain", html);
+        Assert.Contains("expect p=reject", html);
+        Assert.Contains("observed p=none", html);
+        Assert.Contains("Group targets", html);
+        Assert.DoesNotContain("Private drift group", html);
+        Assert.DoesNotContain("Private drift baseline", html);
+    }
+
+    [Fact]
     public async Task ServerLogsRenderCompleteLongValuesWithResponsiveLabels()
     {
         var store = new InMemoryLogStore(true);
@@ -383,6 +405,7 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         Assert.Equal(DomainActionOutcome.Failed, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.CheckDns, []), user, actor)).Outcome);
         await db.Entry(domain).ReloadAsync();
         Assert.Equal(previousCheck, domain.SpfCheckedUtc);
+        Assert.NotNull(domain.DmarcCheckFailedUtc);
         _bulkDmarc.ShouldThrow = false;
         _bulkProvider.ShouldThrow = true;
         Assert.Equal(DomainActionOutcome.Failed, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RecheckProviders, []), user, actor)).Outcome);

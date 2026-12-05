@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DotMarc.Baselines;
+using DotMarc.Data;
 using DotMarc.Psa;
 using DotMarc.Notifications;
 using Microsoft.AspNetCore.WebUtilities;
@@ -14,6 +15,7 @@ public sealed record DomainListState
     public int? GroupId { get; init; }
     public bool AllMyGroups { get; init; }
     public int? TagId { get; init; }
+    public int? BaselineId { get; init; }
     public string? Search { get; init; }
     public string? Status { get; init; }
     public double? MinPassRatePercent { get; init; }
@@ -40,6 +42,7 @@ public sealed record DomainListState
             if (Queue is not null) labels.Add(Queue == "attention" ? $"Needs attention{(AttentionView is null ? "" : $": {AttentionView}")}" : "Quarantine/reject investigations (7d)");
             if (GroupId is not null) labels.Add("Group");
             if (TagId is not null) labels.Add("Tag");
+            if (BaselineId is not null) labels.Add("Baseline");
             if (!string.IsNullOrWhiteSpace(Search)) labels.Add($"Domain: {Search}");
             if (Status is not null) labels.Add($"Report status: {Status}");
             if (MinPassRatePercent is not null) labels.Add($"Pass rate >= {MinPassRatePercent}%");
@@ -70,6 +73,10 @@ public sealed record DomainListState
         && (MinReportCount is null || reportCount >= MinReportCount)
         && (Companies is null || Companies.All(pair => links.Any(link => link.Psa == pair.Key && link.CompanyId == pair.Value)));
 
+    public bool MatchesBaseline(Domain domain, IReadOnlyCollection<int> scopedGroupIds) =>
+        BaselineId is null || domain.DomainBaselineId == BaselineId
+        || domain.Groups.Any(group => (scopedGroupIds.Count == 0 || scopedGroupIds.Contains(group.Id)) && group.DomainBaselineId == BaselineId);
+
     public IEnumerable<DashboardDomainRow> Order(IEnumerable<DashboardDomainRow> rows, Func<DashboardDomainRow, IComparable>? managementKey = null)
     {
         if (Sort is null) return rows;
@@ -94,7 +101,7 @@ public sealed record DomainListState
 
     public void Validate()
     {
-        if (GroupId is <= 0 || TagId is <= 0 || MinPassRatePercent is < 0 or > 100
+        if (GroupId is <= 0 || TagId is <= 0 || BaselineId is <= 0 || MinPassRatePercent is < 0 or > 100
             || Queue is not null and not ("attention" or "investigate")
             || Queue == "investigate" && AttentionView is not null
             || MinPassRatePercent is { } percent && !double.IsFinite(percent)
@@ -114,7 +121,7 @@ public sealed record DomainListState
         var values = new Dictionary<string, string?> { ["filters"] = "1" };
         void Set(string key, object? value) { if (value is not null) values[key] = Convert.ToString(value, CultureInfo.InvariantCulture); }
         Set("group", AllMyGroups ? "all" : GroupId);
-        Set("tag", TagId); Set("search", Search); Set("status", Status); Set("minPass", MinPassRatePercent);
+        Set("tag", TagId); Set("baseline", BaselineId); Set("search", Search); Set("status", Status); Set("minPass", MinPassRatePercent);
         Set("last", LastReport); Set("monitored", Monitored); Set("target", TargetSlug(Target));
         Set("dmarc", Dmarc); Set("mta", MtaSts); Set("dkim", Dkim); Set("minReports", MinReportCount);
         if (GroupedView) Set("view", "group");
@@ -137,7 +144,7 @@ public sealed record DomainListState
     {
         var query = QueryHelpers.ParseQuery(uri.Query);
         if (query.Count == 0 || query.Keys.All(key => key == "dnsPush")) return null;
-        var allowed = new[] { "filters", "group", "tag", "search", "status", "minPass", "last", "monitored", "target", "dmarc", "mta", "dkim", "minReports", "view", "open", "sort", "desc", "attention", "queue" };
+        var allowed = new[] { "filters", "group", "tag", "baseline", "search", "status", "minPass", "last", "monitored", "target", "dmarc", "mta", "dkim", "minReports", "view", "open", "sort", "desc", "attention", "queue" };
         if (query.Any(pair => pair.Value.Count != 1 || !allowed.Contains(pair.Key) && !pair.Key.StartsWith("company.", StringComparison.Ordinal)))
             throw new FormatException("Unrecognised domain filter.");
         string? Read(string key) => query.TryGetValue(key, out var value) ? value.ToString() : null;
@@ -157,7 +164,7 @@ public sealed record DomainListState
         var result = new DomainListState
         {
             GroupId = Read("group") == "all" ? null : Number("group"), AllMyGroups = Read("group") == "all" || target is not null && !query.ContainsKey("group"),
-            TagId = Number("tag"), Search = Read("search"), Status = Read("status"),
+            TagId = Number("tag"), BaselineId = Number("baseline"), Search = Read("search"), Status = Read("status"),
             MinPassRatePercent = Read("minPass") is { } percent ? double.Parse(percent, CultureInfo.InvariantCulture) : null,
             LastReport = Read("last"), Monitored = Flag("monitored"), Target = target, Dmarc = Read("dmarc"), MtaSts = Read("mta"), Dkim = Read("dkim"),
             MinReportCount = Number("minReports"), GroupedView = Read("view") == "group", ShowFilters = Flag("open") == true,

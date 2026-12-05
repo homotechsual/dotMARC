@@ -73,28 +73,31 @@ public sealed class StaticPagesTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(DomainIntentProfile.Active, true, null, "enabled", "expected")]
-    [InlineData(DomainIntentProfile.Parked, true, null, "enabled", "not expected")]
-    [InlineData(DomainIntentProfile.Alias, true, true, "enabled", "expected")]
-    [InlineData(DomainIntentProfile.Active, false, true, "disabled", "not expected")]
+    [InlineData(DomainIntentProfile.Active, true, null, "enabled", "yes (Domain baseline)", true)]
+    [InlineData(DomainIntentProfile.Parked, true, null, "enabled", "no (Domain baseline)", false)]
+    [InlineData(DomainIntentProfile.Alias, true, true, "enabled", "yes (Domain override)", true)]
+    [InlineData(DomainIntentProfile.Active, false, true, "disabled", "yes (Domain override)", false)]
     public async Task DomainOverview_DistinguishesMonitoringFromEffectiveReportExpectation(
-        DomainIntentProfile profile, bool monitored, bool? reportOverride, string monitoringLabel, string reportsLabel)
+        DomainIntentProfile profile, bool monitored, bool? reportOverride, string monitoringLabel, string reportsLabel, bool reportsExpected)
     {
         using var client = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
         await client.PostAsync("/demo/sign-in/admin", content: null);
         var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync();
-        var domain = await db.Domains.SingleAsync(candidate => candidate.Name == "aurora-retail.example");
-        domain.IntentProfile = profile;
+        var domain = await db.Domains.WithBaselineExpectations().SingleAsync(candidate => candidate.Name == "aurora-retail.example");
+        domain.DomainBaseline = await db.DomainBaselines.SingleAsync(baseline => baseline.SystemIntentProfile == profile);
         domain.IsMonitored = monitored;
         domain.ExpectRegularReportsOverride = reportOverride;
         await db.SaveChangesAsync();
+        Assert.Equal(reportsExpected, DomainBaselineResolver.OperationalExpectRegularReports(domain));
 
         var html = await client.GetStringAsync("/domains/aurora-retail.example");
 
-        Assert.Contains($"Monitoring: {monitoringLabel}. Regular reports: {reportsLabel}.", html);
-        Assert.Contains($"Effective profile: {profile}", html);
-        Assert.Contains("Edit intent profile", html);
+        Assert.Contains($"monitoring: {monitoringLabel}; regular reports: {reportsLabel}", html);
+        Assert.Contains($"Assignment: {profile}", html);
+        Assert.Contains("Edit baseline", html);
+        if (!monitored)
+            Assert.Contains("regular reports are not expected while monitoring is off", html);
     }
 
     [Theory]

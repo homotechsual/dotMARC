@@ -54,7 +54,7 @@ public static class DnsHealthChecks
             },
             domain => domain.TlsrptCheckedUtc, domain => domain.TlsrptCheckStatus.ToString(), domain => domain.TlsrptCheckDetail),
         new(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken, "SPF record",
-            domain => DomainBaselineResolver.OperationalSending(domain) && domain.SpfCheckStatus == SpfCheckStatus.Ok
+            domain => DomainBaselineResolver.OperationalSending(domain) && BaselineDrift.NullSpf(domain.SpfCheckStatus) == BaselineDriftState.Differs
                 ? DnsCheckHealth.Failing : domain.SpfCheckStatus switch
             {
                 // A null SPF record (-all only) is the healthy state for a domain that sends no mail.
@@ -63,10 +63,10 @@ public static class DnsHealthChecks
                 _ => DnsCheckHealth.Failing
             },
             domain => domain.SpfCheckedUtc, domain => domain.SpfCheckStatus.ToString(),
-            domain => DomainBaselineResolver.OperationalSending(domain) && domain.SpfCheckStatus == SpfCheckStatus.Ok
+            domain => DomainBaselineResolver.OperationalSending(domain) && BaselineDrift.NullSpf(domain.SpfCheckStatus) == BaselineDriftState.Differs
                 ? "No-sending intent conflicts with SPF authorizations. Review intent and publish null SPF if appropriate." : domain.SpfCheckDetail),
         new(DnsHealthItems.Mx, AlertTypes.MxRecordBroken, "MX",
-            domain => DomainBaselineResolver.OperationalReceiving(domain) && domain.MxCheckStatus == MxCheckStatus.Ok
+            domain => DomainBaselineResolver.OperationalReceiving(domain) && BaselineDrift.NullMx(domain.MxCheckStatus) == BaselineDriftState.Differs
                 ? DnsCheckHealth.Failing : domain.MxCheckStatus switch
             {
                 MxCheckStatus.Ok or MxCheckStatus.NullMx => DnsCheckHealth.Passing,
@@ -74,7 +74,7 @@ public static class DnsHealthChecks
                 _ => DnsCheckHealth.Failing
             },
             domain => domain.MxCheckedUtc, domain => domain.MxCheckStatus.ToString(),
-            domain => DomainBaselineResolver.OperationalReceiving(domain) && domain.MxCheckStatus == MxCheckStatus.Ok
+            domain => DomainBaselineResolver.OperationalReceiving(domain) && BaselineDrift.NullMx(domain.MxCheckStatus) == BaselineDriftState.Differs
                 ? "No-receiving intent conflicts with receiving MX records. Review intent and use sole null MX (0 .) if appropriate." : domain.MxCheckDetail),
         new(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken, "DKIM",
             domain => DomainBaselineResolver.OperationalSending(domain) && domain.DkimCheckStatus == DkimCheckStatus.Missing

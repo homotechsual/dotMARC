@@ -98,6 +98,7 @@ public sealed class SpfCheckCycleTests : IAsyncLifetime
         var verifyDomain = verify.Domains.Single();
         Assert.Equal(SpfCheckStatus.MissingRecord, verifyDomain.SpfCheckStatus);
         Assert.Null(verifyDomain.SpfCheckedUtc);
+        Assert.NotNull(verifyDomain.SpfCheckFailedUtc);
     }
 
     [Fact]

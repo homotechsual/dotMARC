@@ -148,6 +148,7 @@ public sealed class DmarcCheckCycleTests : IAsyncLifetime
         Assert.Equal(DmarcCheckStatus.MissingOwnRecord, verifyDomain.DmarcCheckStatus);
         Assert.Equal("No TXT record found at _dmarc.contoso.io", verifyDomain.DmarcCheckDetail);
         Assert.Null(verifyDomain.DmarcCheckedUtc);
+        Assert.NotNull(verifyDomain.DmarcCheckFailedUtc);
     }
 
     [Fact]

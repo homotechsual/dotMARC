@@ -3,6 +3,7 @@ using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Dns;
 using DotMarc.DnsPush;
+using DotMarc.Graph;
 using DotMarc.IpEnrichment;
 using DotMarc.Notifications;
 using DotMarc.Portal;
@@ -14,6 +15,7 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.JSInterop;
+using Microsoft.Extensions.Options;
 using MudBlazor;
 
 namespace DotMarc.Components.Shared;
@@ -33,6 +35,7 @@ public partial class DomainWorkspace : IAsyncDisposable
     [Inject] private IJSRuntime JS { get; set; } = null!;
     [Inject] private TimeProvider Clock { get; set; } = null!;
     [Inject] private DnsProviderCheckService ProviderChecks { get; set; } = null!;
+    [Inject] private IOptions<GraphOptions> Graph { get; set; } = null!;
 
     private DomainListState _state = new();
     private string? _userKey, _error;
@@ -77,6 +80,7 @@ public partial class DomainWorkspace : IAsyncDisposable
     private IReadOnlyCollection<int> _scope = [];
     private List<Group> _groups = [];
     private List<Tag> _tags = [];
+    private List<DomainBaseline> _baselines = [];
     private List<Domain> _domains = [];
     private Dictionary<int, Domain> _domainsById = [];
     private Dictionary<int, int> _reportCounts = [];
@@ -216,6 +220,10 @@ public partial class DomainWorkspace : IAsyncDisposable
             if (Inventory && canEdit) lists = await Directory.LoadAsync(db);
             if (_disposed || version != _loadVersion) return;
             _scope = scope; _groups = groups; _tags = tags; _domains = domains;
+            _baselines = domains.Select(domain => domain.DomainBaseline)
+                .Concat(domains.SelectMany(domain => domain.Groups.Where(group => scope.Count == 0 || scope.Contains(group.Id))
+                    .Select(group => group.DomainBaseline)))
+                .OfType<DomainBaseline>().DistinctBy(baseline => baseline.Id).OrderBy(baseline => baseline.Name).ToList();
             _senderReviews = senderReviews; _snapshotUtc = snapshotUtc;
             _alertRules = alertRules;
             _domainsById = domains.ToDictionary(domain => domain.Id); _reportCounts = counts; _settings = settings; _parseFailures = parseFailures;
@@ -259,6 +267,11 @@ public partial class DomainWorkspace : IAsyncDisposable
             _state = _state with { GroupId = null, AllMyGroups = false };
             Snackbar.Add("The selected Group is unavailable. Your current access scope is still enforced.", Severity.Warning);
         }
+        if (_state.BaselineId is { } baseline && _baselines.All(candidate => candidate.Id != baseline))
+        {
+            _state = _state with { BaselineId = null };
+            Snackbar.Add("The selected baseline is unavailable and was removed from the filters.", Severity.Warning);
+        }
         if (_scope.Count == 1 || _scope.Count > 1 && !_state.AllMyGroups && _state.GroupId is null)
             _state = _state with { GroupId = _groups.FirstOrDefault()?.Id, AllMyGroups = false };
     }
@@ -270,7 +283,8 @@ public partial class DomainWorkspace : IAsyncDisposable
         var matched = _allRows.Where(row =>
         {
             var domain = _domainsById[row.Id];
-            return _state.Matches(row, VisibleGroups(domain), domain.Tags.Select(tag => tag.Id).ToList(), _reportCounts.GetValueOrDefault(row.Id), domain.PsaCompanyLinks);
+            return _state.Matches(row, VisibleGroups(domain), domain.Tags.Select(tag => tag.Id).ToList(), _reportCounts.GetValueOrDefault(row.Id), domain.PsaCompanyLinks)
+                && _state.MatchesBaseline(domain, _scope);
         });
         int CountOf(DashboardDomainRow row) => _state.Sort switch
         {

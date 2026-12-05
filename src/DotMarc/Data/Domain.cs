@@ -23,6 +23,7 @@ public sealed class Domain
     public DateTimeOffset? LastReportReceivedUtc { get; set; }
     public DmarcCheckStatus DmarcCheckStatus { get; set; }
     public DateTimeOffset? DmarcCheckedUtc { get; set; }
+    public DateTimeOffset? DmarcCheckFailedUtc { get; set; }
     public string? DmarcCheckDetail { get; set; }
     // Read from the DMARC record by the DMARC check, with sp and pct filled in from their defaults; all null when
     // there's no DMARC record. The DMARC policy weakened alert compares these with the accepted policy.
@@ -64,6 +65,7 @@ public sealed class Domain
 
     public SpfCheckStatus SpfCheckStatus { get; set; }
     public DateTimeOffset? SpfCheckedUtc { get; set; }
+    public DateTimeOffset? SpfCheckFailedUtc { get; set; }
     public string? SpfCheckDetail { get; set; }
 
     /// <summary>The IP ranges the domain's SPF record authorises, as JSON written by the SPF check (see <c>SpfServiceRanges</c>).</summary>
@@ -71,6 +73,7 @@ public sealed class Domain
 
     public MxCheckStatus MxCheckStatus { get; set; }
     public DateTimeOffset? MxCheckedUtc { get; set; }
+    public DateTimeOffset? MxCheckFailedUtc { get; set; }
     public string? MxCheckDetail { get; set; }
 
     public List<string> DkimSelectors { get; set; } = [];
