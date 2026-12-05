@@ -39,6 +39,12 @@ namespace DotMarc.Migrations
             migrationBuilder.Sql("""
                 INSERT INTO "DomainBaselines" ("Name", "ExpectRegularReports")
                 VALUES ('Active', TRUE), ('Parked', FALSE), ('Alias', FALSE);
+                UPDATE "DomainBaselines"
+                SET "SendingProhibited" = TRUE, "ReceivingProhibited" = TRUE,
+                    "RequireDmarcReporting" = TRUE, "TargetDmarcPolicy" = 'Reject'
+                WHERE "Name" = 'Parked'
+                    AND NOT EXISTS (SELECT 1 FROM "Domains")
+                    AND NOT EXISTS (SELECT 1 FROM "Groups");
                 """);
         }
 

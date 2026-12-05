@@ -44,7 +44,7 @@ public sealed class DemoDataSeederTests : IAsyncLifetime
         {
             var parked = await setup.DomainBaselines.SingleAsync(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
             parked.Name = "Visitor edit";
-            parked.SendingProhibited = true;
+            parked.SendingProhibited = false;
             setup.DomainBaselines.Add(new DomainBaseline { Name = "Visitor baseline", ReceivingProhibited = true });
             await setup.SaveChangesAsync();
         }
@@ -56,8 +56,12 @@ public sealed class DemoDataSeederTests : IAsyncLifetime
         var baselines = await verify.DomainBaselines.AsNoTracking().OrderBy(baseline => baseline.Name).ToListAsync();
         Assert.Equal(new[] { "Active", "Alias", "Parked" }, baselines.Select(baseline => baseline.Name));
         var restored = baselines.Single(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
-        Assert.Null(restored.SendingProhibited);
+        Assert.True(restored.SendingProhibited);
+        Assert.True(restored.ReceivingProhibited);
+        Assert.True(restored.RequireDmarcReporting);
         Assert.False(restored.ExpectRegularReports);
+        Assert.Equal(DmarcPolicyLevel.Reject, restored.TargetDmarcPolicy);
+        Assert.Null(restored.TargetDmarcSubdomainPolicy);
     }
 
     [Fact]

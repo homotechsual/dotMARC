@@ -168,6 +168,46 @@ public sealed class DomainBaselineReviewTests(PostgresContainerFixture fixture)
         Assert.Contains("Regular reports expected", text);
     }
 
+    [Theory]
+    [InlineData(DomainIntentProfile.Parked, true)]
+    [InlineData(DomainIntentProfile.Active, false)]
+    [InlineData(null, false)]
+    public void ParkedRecommendationIsOfferedOnlyForTheOriginalParkedBaseline(DomainIntentProfile? profile, bool offered)
+    {
+        var dialog = new DomainBaselineDefinitionDialog();
+        typeof(DomainBaselineDefinitionDialog).GetProperty(nameof(DomainBaselineDefinitionDialog.Current))!
+            .SetValue(dialog, new DomainBaseline { Name = "Renamed", SystemIntentProfile = profile });
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        using var builder = new RenderTreeBuilder();
+        typeof(DomainBaselineDefinitionDialog).GetMethod("BuildRenderTree", flags)!.Invoke(dialog, [builder]);
+        Assert.Equal(offered, RenderedText(builder).Contains("Use Parked recommendation", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ParkedRecommendationReplacesSettingsButKeepsTheAdministratorsName()
+    {
+        var dialog = new DomainBaselineDefinitionDialog();
+        typeof(DomainBaselineDefinitionDialog).GetProperty(nameof(DomainBaselineDefinitionDialog.Current))!
+            .SetValue(dialog, new DomainBaseline
+            {
+                Name = "Renamed", SystemIntentProfile = DomainIntentProfile.Parked,
+                SendingProhibited = false, ReceivingProhibited = false, RequireDmarcReporting = false,
+                ExpectRegularReports = true, TargetDmarcPolicy = DmarcPolicyLevel.None,
+                TargetDmarcSubdomainPolicy = DmarcPolicyLevel.Quarantine
+            });
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var type = typeof(DomainBaselineDefinitionDialog);
+        type.GetMethod("OnInitialized", flags)!.Invoke(dialog, null);
+        type.GetMethod("UseParkedRecommendation", flags)!.Invoke(dialog, null);
+        Assert.Equal("Renamed", type.GetField("_name", flags)!.GetValue(dialog));
+        Assert.Equal(true, type.GetField("_sending", flags)!.GetValue(dialog));
+        Assert.Equal(true, type.GetField("_receiving", flags)!.GetValue(dialog));
+        Assert.Equal(true, type.GetField("_destination", flags)!.GetValue(dialog));
+        Assert.Equal(false, type.GetField("_reports", flags)!.GetValue(dialog));
+        Assert.Equal(DmarcPolicyLevel.Reject, type.GetField("_policy", flags)!.GetValue(dialog));
+        Assert.Null(type.GetField("_subdomain", flags)!.GetValue(dialog));
+    }
+
 #pragma warning disable BL0006
     private static string RenderedText(RenderTreeBuilder builder)
     {

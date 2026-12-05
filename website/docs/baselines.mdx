@@ -27,7 +27,11 @@ Decisions change dotMARC's labels and alerts, not DNS or receiver enforcement. T
 
 A domain baseline is a named set of expectations that can be shared by groups and domains. It can say whether sending or receiving is prohibited, a DMARC reporting destination is required, regular reports are expected, and which DMARC policy the domain should reach. Each setting can be **Unspecified**: that baseline then leaves the setting to another applicable source.
 
-Active, Parked and Alias are editable starting baselines. On upgrade, Active expects regular reports and Parked and Alias do not; none automatically prohibits sending or receiving or sets a DMARC target. Edit a baseline to express your own policy. For example, you can configure Parked to prohibit both sending and receiving, then assign it to a group of parked domains. An alias can legitimately send or receive, so its name alone is not evidence that either is prohibited.
+Active, Parked and Alias are editable starting baselines. Active expects regular reports; Parked and Alias do not. Active and Alias leave sending, receiving, the report destination and the DMARC target unspecified. An alias can legitimately send or receive, so its name alone is not evidence that either is prohibited.
+
+On a new, empty installation, Parked prohibits sending and receiving, requires a report destination and targets DMARC reject (including subdomains). Assign it only to domains that should neither send nor receive mail. Not expecting regular reports avoids missing-report alerts; it does not prevent reports about abuse. The baseline expresses expectations and does not publish DNS or block mail.
+
+For an existing installation with domains or groups when baselines were introduced, Parked retains its earlier, less prescriptive settings to avoid changing inherited expectations on upgrade. To adopt the recommendation, edit the original Parked baseline, choose **Use Parked recommendation**, and review the before-and-after impact before saving. This replaces its current settings, including any customizations; domain overrides and other precedence rules still apply. Installations that already have baselines are never changed automatically.
 
 1. On **Baselines → Domain**, create or edit a reusable domain baseline. Review the affected domains and their before-and-after expectations before saving.
 2. Assign it in a group's **Baselines** section, on a domain's Overview, or to selected domains using the bulk action. A group assignment also applies to domains subsequently added to that group.

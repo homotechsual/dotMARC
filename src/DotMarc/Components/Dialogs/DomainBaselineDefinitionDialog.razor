@@ -5,6 +5,11 @@
     <TitleContent>Baseline definition</TitleContent>
     <DialogContent>
         <MudAlert Severity="Severity.Info" Class="mb-3">Editing an assigned baseline changes inherited expectations after review. It does not change monitoring or DNS. Alias does not imply sending is prohibited.</MudAlert>
+        @if (Current?.SystemIntentProfile == DomainIntentProfile.Parked)
+        {
+            <MudText Typo="Typo.body2">For a domain that neither sends nor receives mail, the recommended Parked settings prohibit both, require a DMARC report destination, target reject, and do not expect regular reports. Applying them replaces the settings below; review the impact before saving.</MudText>
+            <MudButton Variant="Variant.Outlined" OnClick="UseParkedRecommendation">Use Parked recommendation</MudButton>
+        }
         <MudTextField T="string" @bind-Value="_name" Label="Name" Required="true" MaxLength="128" />
         <MudSelect T="bool?" @bind-Value="_sending" Label="Sending">
             <MudSelectItem T="bool?" Value="@((bool?)null)">Unspecified</MudSelectItem>
@@ -66,6 +71,16 @@
         _reports = current.ExpectRegularReports;
         _policy = current.TargetDmarcPolicy;
         _subdomain = current.TargetDmarcSubdomainPolicy;
+    }
+
+    private void UseParkedRecommendation()
+    {
+        _sending = true;
+        _receiving = true;
+        _destination = true;
+        _reports = false;
+        _policy = DmarcPolicyLevel.Reject;
+        _subdomain = null;
     }
 
     private void Save()

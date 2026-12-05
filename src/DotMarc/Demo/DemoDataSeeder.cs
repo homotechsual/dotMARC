@@ -56,6 +56,10 @@ public static class DemoDataSeeder
             DELETE FROM "DomainBaselines";
             INSERT INTO "DomainBaselines" ("Name", "SystemIntentProfile", "ExpectRegularReports")
             VALUES ('Active', 'Active', TRUE), ('Parked', 'Parked', FALSE), ('Alias', 'Alias', FALSE);
+            UPDATE "DomainBaselines"
+            SET "SendingProhibited" = TRUE, "ReceivingProhibited" = TRUE,
+                "RequireDmarcReporting" = TRUE, "TargetDmarcPolicy" = 'Reject'
+            WHERE "SystemIntentProfile" = 'Parked';
             """,
             cancellationToken);
 
