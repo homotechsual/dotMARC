@@ -60,6 +60,25 @@ public sealed class DkimRecordValueTests
     }
 
     [Theory]
+    [InlineData("v=DKIM1; p=AB CD; k=rsa", "v=DKIM1; k=rsa; p=ABCD", true)]
+    [InlineData("v=DKIM1; p=ABC; k=ed25519", "v=DKIM1; p=ABC; k=rsa", false)]
+    [InlineData("v=DKIM1; p=ABC; t=y", "v=DKIM1; p=ABC", false)]
+    [InlineData("v=DKIM1; p=ABC; p=ABC", "v=DKIM1; p=ABC", false)]
+    [InlineData("p=ABC; v=DKIM1", "v=DKIM1; p=ABC", false)]
+    public void TxtMatchingIncludesAllTagsAndRejectsAmbiguousValues(string actual, string expected, bool matches)
+    {
+        Assert.Equal(matches, DkimRecordValue.MatchesTxt(actual, expected));
+    }
+
+    [Fact]
+    public void NormalizeDoesNotTreatAnotherTagEndingInPAsThePublicKey()
+    {
+        Assert.Equal("v=DKIM1; x_p=hello world; p=ABC",
+            DkimRecordValue.Normalize(DkimRecordType.Txt, "v=DKIM1; x_p=hello world; p=AB C"));
+        Assert.NotNull(DkimRecordValue.Validate(DkimRecordType.Txt, "v=DKIM1; p=ABC; p=DEF"));
+    }
+
+    [Theory]
     [InlineData("fm1", "fm1.contoso.com.dkim.fmhosted.com")]
     [InlineData("fm3", "fm3.contoso.com.dkim.fmhosted.com")]
     [InlineData("selector1", null)]

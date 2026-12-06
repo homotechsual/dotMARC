@@ -596,7 +596,8 @@ public sealed class PollingService : BackgroundService
     /// (a neutral default, not a failure) without calling the checker at all.</summary>
     internal static async Task RunSingleDkimCheckAsync(Domain domain, IDkimDnsChecker dkimChecker, CancellationToken cancellationToken)
     {
-        if (domain.DkimSelectors.Count == 0)
+        var selectors = DkimSelectorResolver.Resolve(domain);
+        if (selectors.Count == 0)
         {
             domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
             domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
@@ -609,7 +610,7 @@ public sealed class PollingService : BackgroundService
         DkimCheckResult result;
         try
         {
-            result = await dkimChecker.CheckAsync(domain.Name, domain.DkimSelectors, cancellationToken, expectedRecords, DomainBaselineResolver.OperationalSending(domain)).ConfigureAwait(false);
+            result = await dkimChecker.CheckAsync(domain.Name, selectors, cancellationToken, expectedRecords, DomainBaselineResolver.OperationalSending(domain)).ConfigureAwait(false);
         }
         catch (Exception)
         {

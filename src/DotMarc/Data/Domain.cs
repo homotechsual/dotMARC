@@ -49,6 +49,7 @@ public sealed class Domain
 
     /// <summary>The target subdomain policy. Null follows <see cref="TargetDmarcPolicy"/>.</summary>
     public DmarcPolicyLevel? TargetDmarcSubdomainPolicy { get; set; }
+    public string? DmarcRecordOverridesJson { get; set; }
     public bool OverrideAdditionalRuaAddress { get; set; }
     public string? AdditionalRuaAddress { get; set; }
 
@@ -79,6 +80,7 @@ public sealed class Domain
     public string? MxCheckDetail { get; set; }
 
     public List<string> DkimSelectors { get; set; } = [];
+    public bool DkimSelectorsOverride { get; set; }
     public DkimCheckStatus DkimCheckStatus { get; set; }
     public DateTimeOffset? DkimCheckedUtc { get; set; }
     public DateTimeOffset? DkimCheckFailedUtc { get; set; }

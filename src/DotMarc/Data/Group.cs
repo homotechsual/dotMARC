@@ -19,6 +19,8 @@ public sealed class Group
     public DmarcPolicyLevel? TargetDmarcSubdomainPolicy { get; set; }
     public bool OverrideAdditionalRuaAddress { get; set; }
     public string? AdditionalRuaAddress { get; set; }
+    public string? DmarcRecordOverridesJson { get; set; }
+    public List<string> DkimSelectors { get; set; } = [];
 
     /// <summary>The target this row holds, or null when none is set. An unset subdomain policy follows the policy.</summary>
     public DotMarc.Baselines.DmarcTarget? DmarcTarget =>

@@ -14,6 +14,7 @@ public sealed class DemoDnsRecords
 {
     private readonly ConcurrentDictionary<(string Type, string Name), string> _values = new();
     public string? Get(string type, string name) => _values.GetValueOrDefault((type, name));
+    public string GetOrAdd(string type, string name, string value) => _values.GetOrAdd((type, name), value);
     public void Set(DnsRecordChange change) => _values[(change.RecordType, change.Name)] = change.DesiredValue;
     public void Clear() => _values.Clear();
 }
@@ -74,7 +75,8 @@ public sealed class DemoDmarcTxtLookup(DemoDnsRecords records, IOptions<GraphOpt
         var id = await db.Domains.Where(domain => domain.Name == domainName).Select(domain => domain.Id).SingleAsync(cancellationToken);
         var target = await targets.GetAsync(id, cancellationToken);
         var address = await settings.GetReportAddressAsync(id, cancellationToken);
-        return new($"v=DMARC1; {(target is null ? "p=none" : DmarcTargetText.Policy(target))}; {DmarcRuaMerge.RuaTag(graph.Value.MailboxAddress, address.Address)}", null);
+        var initial = $"v=DMARC1; {(target is null ? "p=none" : DmarcTargetText.Policy(target))}; {DmarcRuaMerge.RuaTag(graph.Value.MailboxAddress, address.Address)}";
+        return new(records.GetOrAdd("TXT", $"_dmarc.{domainName}", initial), null);
     }
 }
 

@@ -14,6 +14,26 @@ public sealed class DmarcChangeBuilder(IDmarcTxtLookup dmarcTxtLookup, IOptions<
 
     public async Task<DnsChangePlan> BuildAsync(DnsPushRequest request, CancellationToken cancellationToken)
     {
+        var overrides = DmarcRecordOverrides.Resolve(request.Domain);
+        if (overrides.Conflicts.Count > 0) return DnsChangePlan.Refuse("dmarc-override-conflict");
+        var plan = await BuildCoreAsync(request, cancellationToken).ConfigureAwait(false);
+        if (plan.Refusal is not null || overrides.Values.Count == 0) return plan;
+        var changes = plan.Changes.Select(change => change with
+        {
+            DesiredValue = DmarcRecordOverrides.Apply(change.DesiredValue, overrides.Values)
+        }).ToList();
+        if (overrides.Values.ContainsKey("np") && plan.Changes.Zip(changes).Any(pair =>
+            DmarcRecordAnalysis.Analyse([pair.Second.DesiredValue]).EffectiveNonExistentPolicy
+                < DmarcRecordAnalysis.Analyse([pair.First.DesiredValue]).EffectiveNonExistentPolicy))
+            return DnsChangePlan.Refuse("dmarc-policy-weakened");
+        return plan with
+        {
+            Changes = changes
+        };
+    }
+
+    private async Task<DnsChangePlan> BuildCoreAsync(DnsPushRequest request, CancellationToken cancellationToken)
+    {
         var domainName = request.Domain.Name;
         var existing = await dmarcTxtLookup.LookupAsync(domainName, cancellationToken).ConfigureAwait(false);
         var mailbox = graphOptions.Value.MailboxAddress;
@@ -23,10 +43,10 @@ public sealed class DmarcChangeBuilder(IDmarcTxtLookup dmarcTxtLookup, IOptions<
         var settings = new DnsRecordSettings
         {
             AdditionalRuaAddress = destination.Address,
-            KeepOtherRuaAddresses = destination.Source == "System default" && storedSettings.KeepOtherRuaAddresses
+            KeepOtherRuaAddresses = request.PreserveDmarcDestinations || destination.Source == "System default" && storedSettings.KeepOtherRuaAddresses
         };
         var ruaTag = DmarcRuaMerge.RuaTag(mailbox, settings.AdditionalRuaAddress);
-        var target = await targetReader.GetAsync(request.Domain.Id, cancellationToken).ConfigureAwait(false);
+        var target = request.ReviewTarget is { } reviewed ? reviewed.Target : await targetReader.GetAsync(request.Domain.Id, cancellationToken).ConfigureAwait(false);
         var newPolicy = target is null ? "p=none" : DmarcTargetText.Policy(target);
         var newRecord = $"v=DMARC1; {newPolicy}; {ruaTag}";
         if (existing.DelegatedToCname is not null)

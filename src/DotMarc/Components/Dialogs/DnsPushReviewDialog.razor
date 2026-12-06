@@ -4,23 +4,23 @@
 <MudDialog>
     <TitleContent>Review DNS changes</TitleContent>
     <DialogContent>
+        @if (Review.Notes.Count > 0)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-3">
+                <ul class="my-0">
+                    @foreach (var note in Review.Notes)
+                    {
+                        <li>@note</li>
+                    }
+                </ul>
+            </MudAlert>
+        }
         @if (Review.NothingToChange)
         {
             <MudAlert Severity="Severity.Info">DNS already holds everything dotMARC would write, so there is nothing to push.</MudAlert>
         }
         else
         {
-            @if (Review.Notes.Count > 0)
-            {
-                <MudAlert Severity="Severity.Info" Class="mb-3">
-                    <ul class="my-0">
-                        @foreach (var note in Review.Notes)
-                        {
-                            <li>@note</li>
-                        }
-                    </ul>
-                </MudAlert>
-            }
             <MudText Typo="Typo.body1" Class="mb-2">
                 dotMARC will add the following DNS records@(Review.ZoneName is null ? "" : " to ")@if (Review.ZoneName is not null){<b>@Review.ZoneName</b>}:
             </MudText>
@@ -49,11 +49,11 @@
         }
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Cancel">@(Review.NothingToChange ? "Close" : "Cancel")</MudButton>
-        @if (!Review.NothingToChange)
+        <MudButton OnClick="Cancel">@(Review.NothingToChange && !AllowIntentOnly ? "Close" : "Cancel")</MudButton>
+        @if (!Review.NothingToChange || AllowIntentOnly)
         {
             <MudButton Color="@(Review.Removals.Count > 0 ? Color.Warning : Color.Primary)" Variant="Variant.Filled" OnClick="Confirm">
-                @(Review.Removals.Count > 0 ? "Replace and continue" : "Continue")
+                @(Review.NothingToChange ? "Save intended configuration" : Review.Removals.Count > 0 ? "Replace and continue" : "Continue")
             </MudButton>
         }
     </DialogActions>
@@ -62,6 +62,7 @@
 @code {
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter, EditorRequired] public DnsPushReview Review { get; set; } = default!;
+    [Parameter] public bool AllowIntentOnly { get; set; }
 
     private RenderFragment RecordTable(IReadOnlyList<DnsReviewRecord> records) => __builder =>
     {

@@ -14,6 +14,7 @@ public sealed record DnsPushReview(
 {
     /// <summary>What the push repairs, in plain words; empty when it only adds or updates records.</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
+    public string? IntentSnapshot { get; init; }
 
     /// <summary>True when DNS already holds everything the plan would write, so there is nothing to push.</summary>
     public bool NothingToChange => Additions.Count == 0;

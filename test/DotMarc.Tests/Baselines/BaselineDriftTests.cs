@@ -65,6 +65,35 @@ public sealed class BaselineDriftTests
     }
 
     [Fact]
+    public void RecordOverridesUseVerifiedObservationsAndReportGroupConflicts()
+    {
+        var domain = new Domain { Name = "example.com", RequireDmarcReporting = false,
+            DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=s\n-ruf"),
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = Now,
+            DmarcRecords = ["v=DMARC1; p=reject; adkim=r; ruf=mailto:old@example.net"] };
+        var checks = BaselineDrift.Evaluate(domain, new DnsRecordSettings(), Now);
+        Assert.All(checks, check => Assert.Equal(BaselineDriftState.Differs, check.State));
+        domain.DmarcRecords = ["v=DMARC1; p=reject; adkim=s"];
+        Assert.All(BaselineDrift.Evaluate(domain, new DnsRecordSettings(), Now), check => Assert.Equal(BaselineDriftState.Meets, check.State));
+        domain.DmarcCheckedUtc = null;
+        Assert.All(BaselineDrift.Evaluate(domain, new DnsRecordSettings(), Now), check => Assert.Equal(BaselineDriftState.Unknown, check.State));
+        domain.DmarcRecordOverridesJson = null;
+        domain.Groups = [
+            new() { Name = "one", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=s") },
+            new() { Name = "two", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=r") }
+        ];
+        Assert.Equal(BaselineDriftState.Conflict, Assert.Single(BaselineDrift.Evaluate(domain, new DnsRecordSettings(), Now)).State);
+    }
+
+    [Theory]
+    [InlineData("p=reject")]
+    [InlineData("adkim=invalid")]
+    [InlineData("adkim=s\nadkim=r")]
+    [InlineData("rua=not-a-mailto-address")]
+    public void InvalidRecordOverridesAreRejected(string input) =>
+        Assert.Throws<ArgumentException>(() => DmarcRecordOverrides.ParseInput(input));
+
+    [Fact]
     public void LatestFailureIsDistinctFromUnknownAndStale_AndDoesNotEraseObservation()
     {
         var domain = new Domain { Name = "example.com", RequireDmarcReporting = false,

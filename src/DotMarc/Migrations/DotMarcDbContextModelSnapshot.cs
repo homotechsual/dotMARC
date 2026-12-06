@@ -303,6 +303,9 @@ namespace DotMarc.Migrations
                         .IsRequired()
                         .HasColumnType("text[]");
 
+                    b.Property<bool>("DkimSelectorsOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("DmarcAuthorizationCheckDetail")
                         .HasColumnType("text");
 
@@ -341,6 +344,9 @@ namespace DotMarc.Migrations
                     b.Property<string[]>("DmarcProblems")
                         .IsRequired()
                         .HasColumnType("text[]");
+
+                    b.Property<string>("DmarcRecordOverridesJson")
+                        .HasColumnType("text");
 
                     b.Property<string[]>("DmarcRecords")
                         .IsRequired()
@@ -580,6 +586,13 @@ namespace DotMarc.Migrations
                     b.Property<string>("AdditionalRuaAddress")
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
+
+                    b.Property<string[]>("DkimSelectors")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<string>("DmarcRecordOverridesJson")
+                        .HasColumnType("text");
 
                     b.Property<int?>("DomainBaselineId")
                         .HasColumnType("integer");
@@ -1300,6 +1313,9 @@ namespace DotMarc.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<int?>("ScopeGroupId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("StartedBy")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -1321,6 +1337,8 @@ namespace DotMarc.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ExpiresUtc");
+
+                    b.HasIndex("StartedBy", "ScopeGroupId", "CreatedUtc");
 
                     b.ToTable("DnsPushBatches");
                 });

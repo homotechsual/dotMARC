@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DotMarc.Api;
+using DotMarc.Baselines;
 using DotMarc.Components.Shared;
 using DotMarc.Data;
 using DotMarc.Dns;
@@ -338,9 +339,12 @@ builder.Services.AddHttpClient<DotMarc.MtaSts.IMtaStsCnameLookup, DotMarc.MtaSts
 });
 
 builder.Services.AddSingleton<DotMarc.DnsPush.DnsPushStateProtector>();
+builder.Services.AddSingleton<DotMarc.DnsPush.DnsPushReviewReceiptProtector>();
 // Transient, not singleton: it holds the typed HTTP client of the provider detector, which should not live for ever.
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushPlanner>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushBatchService>();
+builder.Services.AddTransient<DotMarc.Baselines.ManagedGroupDmarcIntent>();
+builder.Services.AddTransient<DotMarc.Baselines.ManagedGroupDkimIntent>();
 builder.Services.AddSingleton<DotMarc.DnsPush.DnsPushBatchQueue>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushBatchCallback>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushBatchRunner>();
@@ -727,7 +731,7 @@ app.MapGet("/audit/export", async (HttpContext httpContext, IDbContextFactory<Do
 
 app.MapGet("/dns-push/{provider}/start", async (
     string provider, int domainId, string target, string? payload, string? pushId, HttpContext httpContext,
-    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector,
+    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector, DnsPushReviewReceiptProtector reviewReceipts,
     IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory) =>
 {
     // Bound editor payloads before putting them in encrypted push state.
@@ -749,7 +753,11 @@ app.MapGet("/dns-push/{provider}/start", async (
     {
         return Results.Forbid();
     }
-    if (target == "domain-setup")
+    if (target is "dmarc" or "dkim" && reviewReceipts.Unprotect(payload, domainId, target, provider,
+        DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User)), DateTimeOffset.UtcNow) is null)
+        return Results.BadRequest();
+
+    if (target is "domain-setup" or "dmarc" or "dkim")
     {
         await using var context = await dbContextFactory.CreateDbContextAsync(httpContext.RequestAborted);
         var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
@@ -820,7 +828,7 @@ app.MapGet("/dns-push/{provider}/start-batch", async (
 
 app.MapGet("/dns-push/{provider}/callback", async (
     string provider, string? code, string? state, string? error, HttpContext httpContext,
-    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector,
+    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector, DnsPushReviewReceiptProtector reviewReceipts,
     IDbContextFactory<DotMarcDbContext> dbContextFactory, DnsPushPlanner planner, DnsPushBatchCallback batchCallback,
     IAuthorizationService authorizationService, DotMarc.Audit.AuditRecorder auditRecorder, ILogger<Program> logger, AppTitle appTitle) =>
 {
@@ -861,17 +869,33 @@ app.MapGet("/dns-push/{provider}/callback", async (
     }
 
     await using var context = await dbContextFactory.CreateDbContextAsync();
-    var domain = await context.Domains.AsNoTracking().Include(d => d.DkimRecords).SingleOrDefaultAsync(d => d.Id == decodedState.DomainId);
+    var domain = await context.Domains.AsNoTracking().Include(d => d.DkimRecords).WithBaselineExpectations().AsSplitQuery()
+        .SingleOrDefaultAsync(d => d.Id == decodedState.DomainId);
     if (domain is null)
     {
         return DnsPushPopupResult.Close("invalid", appTitle, decodedState?.PushId);
     }
-    if (decodedState.PushTarget == "domain-setup")
+    DnsPushReviewReceipt? receipt = null;
+    if (decodedState.PushTarget is "dmarc" or "dkim")
+    {
+        receipt = reviewReceipts.Unprotect(decodedState.Payload, domain.Id, decodedState.PushTarget, provider,
+            DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User)), DateTimeOffset.UtcNow);
+        if (receipt is null) return DnsPushPopupResult.Close("invalid", appTitle, decodedState.PushId);
+    }
+    if (decodedState.PushTarget is "domain-setup" or "dmarc" or "dkim")
     {
         var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
         if (scope.Count > 0 && !await context.Domains.AnyAsync(candidate => candidate.Id == domain.Id
             && candidate.Groups.Any(group => scope.Contains(group.Id))))
             return DnsPushPopupResult.Close("invalid", appTitle, decodedState.PushId);
+    }
+    if (receipt?.IntentSnapshot is { } reviewedIntent)
+    {
+        var currentIntent = decodedState.PushTarget == "dkim"
+            ? DotMarc.Baselines.ManagedDkimIntent.Snapshot(domain)
+            : DotMarc.Baselines.ManagedDmarcIntent.Snapshot(domain, await context.DnsRecordSettings.AsNoTracking().SingleAsync());
+        if (reviewedIntent != currentIntent)
+            return DnsPushPopupResult.Close("review-changed", appTitle, decodedState.PushId);
     }
 
     if (error is not null || code is null)
@@ -881,13 +905,16 @@ app.MapGet("/dns-push/{provider}/callback", async (
 
     // The zone is found again now, and the plan built now, by the same planner a batch uses: see DnsPushPlanner for why (a domain whose DNS
     // moved provider since the page loaded is zone not found, never pushed to the wrong provider).
-    var planning = await planner.PlanAsync(domain, changeBuilder, provider, decodedState.Payload, CancellationToken.None);
+    var planning = await planner.PlanAsync(domain, changeBuilder, provider, receipt is null ? decodedState.Payload : null, CancellationToken.None,
+        receipt?.PreserveDmarcDestinations ?? false);
     if (planning.Flag is not null)
     {
-        return DnsPushPopupResult.Close(planning.Flag, appTitle, decodedState.PushId);
+        return DnsPushPopupResult.Close(receipt is not null && planning.Flag == "nothing-to-push" ? "review-changed" : planning.Flag, appTitle, decodedState.PushId);
     }
 
     var changes = planning.Plan!.Changes;
+    if (receipt is not null && receipt.Fingerprint != DnsPlanFingerprint.Of(changes))
+        return DnsPushPopupResult.Close("review-changed", appTitle, decodedState.PushId);
 
     var redirectUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/dns-push/{provider}/callback";
     var result = await pushProvider.ExchangeAndPushAsync(code, decodedState.CodeVerifier, redirectUri, changes, CancellationToken.None);

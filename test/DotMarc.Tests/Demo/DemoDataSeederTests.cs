@@ -1,6 +1,7 @@
 using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Demo;
+using DotMarc.DnsPush;
 using DotMarc.Psa;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -63,6 +64,27 @@ public sealed class DemoDataSeederTests : IAsyncLifetime
         Assert.False(restored.ExpectRegularReports);
         Assert.Equal(DmarcPolicyLevel.Reject, restored.TargetDmarcPolicy);
         Assert.Null(restored.TargetDmarcSubdomainPolicy);
+    }
+
+    [Fact]
+    public async Task ResetRemovesOldGroupDnsReviews()
+    {
+        await using (var setup = CreateContext())
+        {
+            setup.DnsPushBatches.Add(new DnsPushBatch
+            {
+                Id = Guid.NewGuid(), StartedBy = "demo", Provider = "cloudflare", Target = "dmarc",
+                ScopeGroupId = 1, Status = DnsPushBatchStatus.Planned, CreatedUtc = DateTimeOffset.UtcNow,
+                ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(30),
+                Domains = [new DnsPushBatchDomain { DomainId = 1, DomainName = "old.example" }]
+            });
+            await setup.SaveChangesAsync();
+        }
+        await using (var reset = CreateContext())
+            await DemoDataSeeder.ResetAsync(reset, SampleDataset(), CancellationToken.None);
+        await using var verify = CreateContext();
+        Assert.Empty(await verify.DnsPushBatches.ToListAsync());
+        Assert.Empty(await verify.DnsPushBatchDomains.ToListAsync());
     }
 
     [Fact]

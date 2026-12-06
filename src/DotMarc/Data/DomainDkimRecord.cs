@@ -1,7 +1,7 @@
 namespace DotMarc.Data;
 
 /// <summary>The record a DKIM selector should have, as given by the mail platform: dotMARC pushes it and the DKIM
-/// check compares DNS with it. One per selector in the domain's DkimSelectors.</summary>
+/// check compares DNS with it. Values are domain-specific, including for inherited selectors.</summary>
 public sealed class DomainDkimRecord
 {
     public int Id { get; set; }

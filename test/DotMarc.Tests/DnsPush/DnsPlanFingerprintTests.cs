@@ -39,6 +39,9 @@ public sealed class DnsPlanFingerprintTests
         Assert.NotEqual(baseline, DnsPlanFingerprint.Of([Merge() with { Name = "_dmarc.other.com" }]));
         Assert.NotEqual(baseline, DnsPlanFingerprint.Of([Merge() with { ExistingRecordType = "CNAME" }]));
         Assert.NotEqual(baseline, DnsPlanFingerprint.Of([Merge() with { ValuesToRemove = ["v=spf1 -all"] }]));
+        Assert.NotEqual(baseline, DnsPlanFingerprint.Of([Merge() with { DesiredValues = ["10 mail.example"] }]));
+        Assert.NotEqual(DnsPlanFingerprint.Of([Merge() with { DesiredValues = ["10 mail.example"] }]),
+            DnsPlanFingerprint.Of([Merge() with { DesiredValues = ["20 mail.example"] }]));
     }
 
     [Fact]
@@ -68,5 +71,8 @@ public sealed class DnsPlanFingerprintTests
         Assert.Equal(
             DnsPlanFingerprint.Of([Merge() with { ValuesToRemove = null }]),
             DnsPlanFingerprint.Of([Merge() with { ValuesToRemove = [] }]));
+        Assert.Equal(
+            DnsPlanFingerprint.Of([Merge() with { DesiredValues = null }]),
+            DnsPlanFingerprint.Of([Merge() with { DesiredValues = [] }]));
     }
 }

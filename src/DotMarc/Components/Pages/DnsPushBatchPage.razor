@@ -41,7 +41,10 @@
         @if (batch.Status is DnsPushBatchStatus.Completed or DnsPushBatchStatus.Interrupted or DnsPushBatchStatus.Expired || Expired)
         {
             <MudText Typo="Typo.body2" Class="my-2">Check DNS before retrying any failed replacement. A retry creates a fresh review and requires a new provider sign-in.</MudText>
-            <MudButton Variant="Variant.Outlined" OnClick="RetryAsync" Disabled="@(_busy || !RendererInfo.IsInteractive)">Create fresh review for unpushed domains</MudButton>
+            @if (batch.Provider != "manual")
+            {
+                <MudButton Variant="Variant.Outlined" OnClick="RetryAsync" Disabled="@(_busy || !RendererInfo.IsInteractive)">Create fresh review for unpushed domains</MudButton>
+            }
         }
         <MudButton OnClick="LoadAsync" Disabled="_busy" Class="ml-2">Refresh results</MudButton>
     </MudPaper>
@@ -171,7 +174,8 @@
             await using var db = await DbFactory.CreateDbContextAsync();
             var batch = await ReadAuthorizedAsync(db);
             var ids = batch.Domains.Where(row => row.Status != DnsPushBatchDomainStatus.Pushed && row.Status != DnsPushBatchDomainStatus.NothingToChange).Select(row => row.DomainId).ToArray();
-            var retry = await Batches.CreateAsync(db, await Actor.GetAsync(), batch.Provider, batch.Target, ids);
+            var retry = await Batches.CreateAsync(db, await Actor.GetAsync(), batch.Provider, batch.Target, ids,
+                scopeGroupId: batch.ScopeGroupId);
             Navigation.NavigateTo($"/dns-push/batches/{retry.Id}");
         }
         catch (DnsPushBatchException exception) { Snackbar.Add(exception.Message, Severity.Warning); }

@@ -3,13 +3,15 @@
 @using DotMarc.Dns
 @inject IDkimDnsChecker DkimDnsChecker
 <MudDialog>
-    <TitleContent>Configure DKIM selectors</TitleContent>
+    <TitleContent>@(ReviewPush ? "Review DKIM selector changes" : "Configure DKIM selectors")</TitleContent>
     <DialogContent>
         <MudText Typo="Typo.body2" Class="mb-2">
             One selector per line (e.g. <code>selector1</code>, <code>google</code>). dotMARC checks
             <code>&lt;selector&gt;._domainkey.@DomainName</code> for each one you list here.
         </MudText>
-        <MudTextField T="string" Value="_selectorsText" ValueChanged="OnSelectorsChangedAsync" Label="Selectors" Lines="4" Immediate="true" DebounceInterval="300" />
+        <MudCheckBox T="bool" Value="_inheritGroupSelectors" ValueChanged="SetInheritanceAsync" Label="Inherit selectors from groups" />
+        <MudText Typo="Typo.caption" Class="d-block">Group selectors combine across memberships. Records below remain specific to this domain.</MudText>
+        <MudTextField T="string" Value="_selectorsText" ValueChanged="OnSelectorsChangedAsync" Label="Selectors" Lines="4" Immediate="true" DebounceInterval="300" Disabled="_inheritGroupSelectors" />
 
         <MudText Typo="Typo.subtitle2" Class="mt-4">Observed in retained DMARC reports</MudText>
         <MudText Typo="Typo.caption" Class="d-block mb-2">
@@ -32,7 +34,7 @@
                     <MudText Typo="Typo.subtitle2">@suggestion.Selector</MudText>
                     <MudText Typo="Typo.caption">@suggestion.MessageCount.ToString("N0") messages · Last seen @suggestion.LastSeenUtc.ToString("yyyy-MM-dd HH:mm") UTC</MudText>
                 </div>
-                <MudButton Variant="Variant.Outlined" Disabled="@Selectors().Contains(suggestion.Selector, StringComparer.OrdinalIgnoreCase)"
+                <MudButton Variant="Variant.Outlined" Disabled="@(_inheritGroupSelectors || Selectors().Contains(suggestion.Selector, StringComparer.OrdinalIgnoreCase))"
                            OnClick="@(() => AddObservedAsync(suggestion.Selector))" aria-label="@($"Add observed selector {suggestion.Selector}")">Add selector</MudButton>
             </MudPaper>
         }
@@ -77,7 +79,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="Cancel">Cancel</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">Save</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">@(ReviewPush ? "Continue to review" : "Save")</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -85,32 +87,43 @@
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public string DomainName { get; set; } = "";
     [Parameter] public List<string> CurrentSelectors { get; set; } = [];
+    [Parameter] public List<string> GroupSelectors { get; set; } = [];
+    [Parameter] public bool InheritGroupSelectors { get; set; }
     [Parameter] public List<DomainDkimRecord> CurrentRecords { get; set; } = [];
     [Parameter] public string? DetectedInboxProvider { get; set; }
     [Parameter] public IReadOnlyList<DkimObservedSelector> ObservedSelectors { get; set; } = [];
     [Parameter] public string? SuggestionsError { get; set; }
+    [Parameter] public bool ReviewPush { get; set; }
 
     private string _selectorsText = "";
     private List<RecordRow> _rows = [];
     private string _microsoftPaste = "";
     private string? _microsoftPasteNote;
     private bool _microsoftPasteFilled;
+    private bool _inheritGroupSelectors;
 
     private bool IsMicrosoft365 => DetectedInboxProvider == "Microsoft 365";
 
     protected override async Task OnInitializedAsync()
     {
+        _inheritGroupSelectors = InheritGroupSelectors;
         if (CurrentSelectors.Count > 0)
         {
             _selectorsText = string.Join('\n', CurrentSelectors);
         }
-        else if (DetectedInboxProvider is not null && DkimSelectorSuggestions.GetSuggestedSelectors(DetectedInboxProvider) is { } suggested)
+        else if (!_inheritGroupSelectors && DetectedInboxProvider is not null && DkimSelectorSuggestions.GetSuggestedSelectors(DetectedInboxProvider) is { } suggested)
         {
             _selectorsText = string.Join('\n', suggested);
         }
 
         RebuildRows();
         await FillFromPublishedAsync();
+    }
+
+    private async Task SetInheritanceAsync(bool inherit)
+    {
+        _inheritGroupSelectors = inherit;
+        if (inherit) await OnSelectorsChangedAsync(string.Join('\n', GroupSelectors));
     }
 
     private async Task OnSelectorsChangedAsync(string text)
@@ -250,7 +263,7 @@
     private void Save() =>
         MudDialog.Close(DialogResult.Ok(new DkimSelectorsDialogResult(
             Selectors(),
-            _rows.Select(row => new DkimRecordInput(row.Selector, row.Type, row.Value ?? "")).ToList())));
+            _rows.Select(row => new DkimRecordInput(row.Selector, row.Type, row.Value ?? "")).ToList(), _inheritGroupSelectors)));
 
     private void Cancel() => MudDialog.Cancel();
 
@@ -266,5 +279,5 @@
         public bool LookedUp { get; set; }
     }
 
-    public sealed record DkimSelectorsDialogResult(List<string> Selectors, List<DkimRecordInput> Records);
+    public sealed record DkimSelectorsDialogResult(List<string> Selectors, List<DkimRecordInput> Records, bool InheritGroupSelectors);
 }

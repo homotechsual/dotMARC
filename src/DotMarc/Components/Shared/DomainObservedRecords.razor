@@ -1,3 +1,4 @@
+@using DotMarc.Baselines
 @using DotMarc.Data
 @using DotMarc.Dns
 @implements IDisposable
@@ -22,7 +23,7 @@
         <MudText Typo="Typo.subtitle2">Live DNS lookup</MudText>
         <MudText Typo="Typo.body2">Query public DNS for DMARC, authorization, SPF/apex TXT, MX, configured DKIM selectors, TLS reporting, MTA-STS and nameservers.</MudText>
         <MudText Typo="Typo.body2" Class="mud-text-secondary">Resolver caches may lag recent changes. This does not change DNS or update the saved health statuses.</MudText>
-        @if (Domain.DkimSelectors.Count == 0)
+        @if (DkimSelectorResolver.Resolve(Domain).Count == 0)
         {
             <MudText Typo="Typo.body2" Class="mud-text-secondary">No DKIM selectors configured; this does not prove no DKIM keys exist.</MudText>
         }
@@ -94,7 +95,7 @@
         var mailboxDomain = ReportingMailbox?.Split('@').LastOrDefault();
         if (!string.IsNullOrWhiteSpace(mailboxDomain) && ReportingMailbox!.Contains('@') && !string.Equals(mailboxDomain, name, StringComparison.OrdinalIgnoreCase))
             requests.Add(("DMARC authorization", $"{name}._report._dmarc.{mailboxDomain}", ObservedDnsRecordType.Txt));
-        requests.AddRange(Domain.DkimSelectors.Distinct(StringComparer.OrdinalIgnoreCase).Select(selector =>
+        requests.AddRange(DkimSelectorResolver.Resolve(Domain).Distinct(StringComparer.OrdinalIgnoreCase).Select(selector =>
             ("DKIM", $"{selector}._domainkey.{name}", ObservedDnsRecordType.Txt)));
         try
         {

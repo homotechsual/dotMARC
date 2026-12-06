@@ -69,22 +69,6 @@ public sealed record BaselineSecurityScore(IReadOnlyList<DomainSecurityAssessmen
                 "Reporting requirement", domain.DmarcAuthorizationCheckFailedUtc, now));
         }
 
-        if (domain.DkimSelectors.Count > 0 && !expectations.SendingProhibited.Conflict)
-        {
-            var noSending = expectations.SendingProhibited.Value == true;
-            var state = (noSending, domain.DkimCheckStatus) switch
-            {
-                (true, DkimCheckStatus.NoSendingKeys) or (false, DkimCheckStatus.Ok) => BaselineDriftState.Meets,
-                (true, DkimCheckStatus.UnexpectedSendingKey) => BaselineDriftState.Differs,
-                (false, DkimCheckStatus.Missing) => BaselineDriftState.Missing,
-                (_, DkimCheckStatus.Misconfigured) => BaselineDriftState.Invalid,
-                _ => BaselineDriftState.Unknown
-            };
-            checks.Add(BaselineDrift.Check("DKIM selectors", noSending ? "No usable keys at configured selectors" : "Configured selectors have valid keys",
-                DkimStatusPresentation.GetLabel(domain.DkimCheckStatus), state, domain.DkimCheckedUtc,
-                domain.DkimCheckDetail, "Configured selectors", domain.DkimCheckFailedUtc, now));
-        }
-
         if (domain.MtaStsEnabled && !expectations.ReceivingProhibited.Conflict && expectations.ReceivingProhibited.Value != true)
         {
             var state = domain.MtaStsStatus switch

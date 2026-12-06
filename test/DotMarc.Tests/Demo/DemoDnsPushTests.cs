@@ -1,5 +1,11 @@
 using DotMarc.Demo;
+using DotMarc.Baselines;
+using DotMarc.Data;
 using DotMarc.DnsPush;
+using DotMarc.Graph;
+using DotMarc.Tests.Internal;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace DotMarc.Tests.Demo;
@@ -14,6 +20,39 @@ public sealed class DemoDnsPushTests
         Assert.Equal("demo.example", url.Host);
         Assert.Equal("/dns-push/cloudflare/callback", url.AbsolutePath);
         Assert.Equal("signed+state/value", Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(url.Query)["state"]);
+    }
+
+    [Collection("Postgres")]
+    public sealed class DemoDmarcLookupTests(PostgresContainerFixture fixture)
+    {
+        [Fact]
+        public async Task ChangingDesiredTargetDoesNotChangePublishedDemoDns()
+        {
+            var (connection, cleanup) = await fixture.CreateDatabaseAsync();
+            await using (cleanup)
+            {
+                var factory = new FakeDbContextFactory(connection);
+                await using (var db = await factory.CreateDbContextAsync())
+                {
+                    await db.Database.MigrateAsync();
+                    db.Domains.Add(new Domain { Name = "aurora-retail.example" });
+                    await db.SaveChangesAsync();
+                }
+                var records = new DemoDnsRecords();
+                var target = new FakeDmarcTargetReader { Target = new(DmarcPolicyLevel.Quarantine, DmarcPolicyLevel.Quarantine, DmarcTargetSource.System, [], null, null) };
+                var lookup = new DemoDmarcTxtLookup(records, Options.Create(new GraphOptions
+                    { MailboxAddress = "dmarc@example.com", ClientId = "demo", TenantId = "demo", ClientSecret = "demo" }),
+                    factory, new FakeDnsRecordSettingsReader(), target);
+
+                var before = await lookup.LookupAsync("aurora-retail.example", CancellationToken.None);
+                target.Target = new(DmarcPolicyLevel.Reject, DmarcPolicyLevel.Reject, DmarcTargetSource.Group, [], null, null);
+                Assert.Equal(before.DirectValue, (await lookup.LookupAsync("aurora-retail.example", CancellationToken.None)).DirectValue);
+
+                records.Set(new(DnsRecordChangeKind.Merge, "TXT", "_dmarc.aurora-retail.example",
+                    "v=DMARC1; p=reject; rua=mailto:dmarc@example.com", before.DirectValue, "aurora-retail.example"));
+                Assert.Contains("p=reject", (await lookup.LookupAsync("aurora-retail.example", CancellationToken.None)).DirectValue);
+            }
+        }
     }
 
     [Fact]

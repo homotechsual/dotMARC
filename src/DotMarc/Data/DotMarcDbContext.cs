@@ -279,6 +279,12 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(g => g.TargetDmarcPolicy).HasConversion<string>();
             entity.Property(g => g.AdditionalRuaAddress).HasMaxLength(DotMarc.Notifications.DnsRecordSettings.MaxAdditionalRuaAddressLength);
             entity.Property(g => g.TargetDmarcSubdomainPolicy).HasConversion<string>();
+            entity.Property(g => g.DkimSelectors)
+                .HasConversion(selectors => selectors.ToArray(), stored => stored.ToList())
+                .Metadata.SetValueComparer(new ValueComparer<List<string>>(
+                    (a, b) => (a ?? new()).SequenceEqual(b ?? new()),
+                    selectors => selectors.Aggregate(0, (hash, value) => HashCode.Combine(hash, value)),
+                    selectors => selectors.ToList()));
         });
 
         modelBuilder.Entity<Tag>(entity =>
@@ -452,6 +458,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(batch => batch.Target).HasMaxLength(50);
             entity.Property(batch => batch.Status).HasConversion<string>().HasMaxLength(20);
             entity.HasIndex(batch => batch.ExpiresUtc);
+            entity.HasIndex(batch => new { batch.StartedBy, batch.ScopeGroupId, batch.CreatedUtc });
             entity.HasMany(batch => batch.Domains).WithOne().HasForeignKey(row => row.BatchId).OnDelete(DeleteBehavior.Cascade);
         });
 

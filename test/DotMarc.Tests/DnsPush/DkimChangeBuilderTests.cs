@@ -75,6 +75,25 @@ public sealed class DkimChangeBuilderTests
     }
 
     [Fact]
+    public async Task UpdatesChangedTagsEvenWhenTheKeyMatches()
+    {
+        _lookup.LookupsByName["google._domainkey.contoso.com"] = new("v=DKIM1; k=rsa; p=KEY", null);
+
+        var change = Assert.Single((await BuildAsync(Txt("google", "v=DKIM1; k=ed25519; p=KEY"))).Changes);
+
+        Assert.Equal(DnsRecordChangeKind.Merge, change.Kind);
+    }
+
+    [Fact]
+    public async Task RefusesAmbiguousTxtRecords()
+    {
+        _lookup.LookupsByName["google._domainkey.contoso.com"] = new("v=DKIM1; p=KEY", null)
+            { TxtValues = ["v=DKIM1; p=KEY", "v=DKIM1; p=OTHER"] };
+
+        Assert.Equal("dkim-ambiguous", (await BuildAsync(Txt("google", "v=DKIM1; p=KEY"))).Refusal);
+    }
+
+    [Fact]
     public async Task ReportsALookupFailureAsAnError()
     {
         _lookup.ThrowOnQuery = new TaskCanceledException("Timed out");

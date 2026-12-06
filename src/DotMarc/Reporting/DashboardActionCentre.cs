@@ -153,7 +153,7 @@ public sealed record DashboardActionCentre(
             Add(domain.MxCheckStatus == MxCheckStatus.NotChecked ? "No-receiving MX needs verification" : "No-receiving intent requires sole null MX", domain.MxCheckStatus == MxCheckStatus.NotChecked);
         else if (domain.MxCheckStatus == MxCheckStatus.Misconfigured)
             Add("MX record is misconfigured");
-        if (domain.DkimSelectors.Count > 0)
+        if (DkimSelectorResolver.Resolve(domain).Count > 0)
         {
             if (DomainBaselineResolver.OperationalSending(domain))
             {

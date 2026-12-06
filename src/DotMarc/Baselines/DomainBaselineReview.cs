@@ -24,7 +24,7 @@ public static class DomainBaselineReview
     private static object Group(Group g) => new
     {
         g.Id, g.Name, g.IntentProfile, g.DomainBaselineId, Baseline = Baseline(g.DomainBaseline),
-        g.TargetDmarcPolicy, g.TargetDmarcSubdomainPolicy
+        g.TargetDmarcPolicy, g.TargetDmarcSubdomainPolicy, g.DkimSelectors, g.DmarcRecordOverridesJson
     };
 
     private static object Domain(Domain d) => new
@@ -33,7 +33,7 @@ public static class DomainBaselineReview
         Baseline = Baseline(d.DomainBaseline), d.SendingProhibited, d.ReceivingProhibited,
         d.RequireDmarcReporting, d.SendingProhibitedOverride, d.ReceivingProhibitedOverride,
         d.RequireDmarcReportingOverride, d.ExpectRegularReportsOverride, d.TargetDmarcPolicy,
-        d.TargetDmarcSubdomainPolicy, Groups = d.Groups.OrderBy(g => g.Id).Select(Group).ToArray()
+        d.TargetDmarcSubdomainPolicy, d.DmarcRecordOverridesJson, Groups = d.Groups.OrderBy(g => g.Id).Select(Group).ToArray()
     };
 
     private static object Settings(DnsRecordSettings s) => new { s.TargetDmarcPolicy, s.TargetDmarcSubdomainPolicy };

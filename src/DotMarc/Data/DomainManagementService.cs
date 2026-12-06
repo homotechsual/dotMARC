@@ -201,10 +201,16 @@ public static class DomainManagementService
     /// selectors" dialog. Does not itself trigger a recheck - the dialog's own save handler does
     /// that immediately afterward via PollingService.RunSingleDkimCheckAsync, matching the "enable
     /// MTA-STS" flow's immediate-check-after-save pattern.</summary>
-    public static async Task SetDkimSelectorsAsync(DotMarcDbContext context, AuditActor actor, int domainId, List<string> selectors, CancellationToken cancellationToken = default)
+    public static async Task SetDkimSelectorsAsync(DotMarcDbContext context, AuditActor actor, int domainId, List<string> selectors, CancellationToken cancellationToken = default, bool inherit = false)
     {
-        var domain = await context.Domains.Include(d => d.DkimRecords).SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
-        var changes = new AuditChanges().Set("DKIM selectors", domain.DkimSelectors, selectors);
+        var domain = await context.Domains.Include(d => d.DkimRecords).Include(d => d.Groups).AsSplitQuery()
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        if (inherit && !DotMarc.Baselines.DkimSelectorResolver.FromGroups(domain).SequenceEqual(selectors, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The inherited DKIM selectors changed. Review them again.");
+        var storedSelectors = inherit ? new List<string>() : selectors;
+        var changes = new AuditChanges().Set("DKIM selectors", domain.DkimSelectors, storedSelectors)
+            .Field("DKIM selector source", DotMarc.Baselines.DkimSelectorResolver.HasDomainOverride(domain) ? "Domain override" : "Groups",
+                inherit ? "Groups" : "Domain override");
         if (!changes.Any)
         {
             return;
@@ -217,7 +223,8 @@ public static class DomainManagementService
             domain.DkimRecords.Remove(orphan);
         }
 
-        domain.DkimSelectors = selectors;
+        domain.DkimSelectors = storedSelectors;
+        domain.DkimSelectorsOverride = !inherit;
         domain.DkimCheckedUtc = null;
         domain.DkimCheckFailedUtc = null;
         domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
@@ -231,9 +238,10 @@ public static class DomainManagementService
     /// ArgumentException naming its selector, and nothing is saved.</summary>
     public static async Task SetDkimRecordsAsync(DotMarcDbContext context, AuditActor actor, int domainId, IReadOnlyList<DkimRecordInput> records, CancellationToken cancellationToken = default)
     {
-        var domain = await context.Domains.Include(d => d.DkimRecords).SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var domain = await context.Domains.Include(d => d.DkimRecords).Include(d => d.Groups).AsSplitQuery()
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
         var changes = new AuditChanges();
-        foreach (var selector in domain.DkimSelectors)
+        foreach (var selector in DotMarc.Baselines.DkimSelectorResolver.Resolve(domain))
         {
             var input = records.FirstOrDefault(candidate => string.Equals(candidate.Selector, selector, StringComparison.OrdinalIgnoreCase));
             var existing = domain.DkimRecords.FirstOrDefault(record => string.Equals(record.Selector, selector, StringComparison.OrdinalIgnoreCase));

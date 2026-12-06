@@ -410,6 +410,8 @@ public static class DomainImportPlanner
 
             var before = existing?.DkimSelectors ?? [];
             _changes.Set("DKIM selectors", before, selectors);
+            if (existing?.DkimSelectorsInherited == true)
+                _changes.Field("DKIM selector source", "Groups", "Domain override");
             _removals.AddRange(before.Where(selector => !selectors.Contains(selector, StringComparer.OrdinalIgnoreCase)).Select(selector => $"DKIM selector \"{selector}\" removed"));
             return selectors;
         }

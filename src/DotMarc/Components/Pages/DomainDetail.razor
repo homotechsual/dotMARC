@@ -35,6 +35,7 @@
 @inject ITxtRecordLookup TxtRecordLookup
 @inject IObservedDnsRecordLookup ObservedDnsRecordLookup
 @inject IEnumerable<IDnsChangeBuilder> ChangeBuilders
+@inject DnsPushReviewReceiptProtector ReviewReceipts
 @inject IOptions<GraphOptions> GraphOptions
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
@@ -221,6 +222,10 @@ else
                                         <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
                                                    OnClick="PushDmarcRecordAsync">Push via your DNS provider</MudButton>
                                     }
+                                }
+                                @if (_canChangeTarget)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ReviewDmarcIntentAsync">Review target and push</MudButton>
                                 }
                             </Authorized>
                         </AuthorizeView>
@@ -412,7 +417,7 @@ else
                                 {
                                     <MudProgressCircular Size="Size.Small" Indeterminate="true" />
                                 }
-                                else if (_domain.DkimSelectors.Count > 0)
+                                else if (DkimSelectorResolver.Resolve(_domain).Count > 0)
                                 {
                                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="RecheckDkimAsync" title="Recheck now" />
                                 }
@@ -421,6 +426,10 @@ else
                                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync" OnClick="PushDkimRecordsAsync">Push DKIM records</MudButton>
                                 }
                                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="OpenDkimSelectorsDialogAsync">Configure selectors</MudButton>
+                                @if (!DomainBaselineResolver.OperationalSending(_domain))
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ReviewDkimIntentAsync">Review selector changes and push</MudButton>
+                                }
                             </Authorized>
                         </AuthorizeView>
                     </ActionContent>
@@ -896,6 +905,98 @@ else
         }
 
         await SaveTargetAsync(((DmarcTargetDialog.DmarcTargetDialogResult)result.Data!).Target);
+    }
+
+    private async Task ReviewDmarcIntentAsync()
+    {
+        var savedIntent = false;
+        try
+        {
+            if (!await StillMayChangeTargetAsync()) return;
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var actor = await AuditActorAccessor.GetAsync();
+            var owner = DashboardPreferencesStore.UserKeyOf(actor);
+            if (owner is null) throw new InvalidOperationException("A signed-in user is required.");
+            var provider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+            if (provider is null)
+            {
+                Snackbar.Add("A configured DNS push provider is required for this review. You can still set a target separately.", Severity.Warning);
+                return;
+            }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
+            var domain = await db.Domains.AsNoTracking().WithBaselineExpectations().AsSplitQuery()
+                .SingleAsync(candidate => candidate.Id == _domain.Id);
+            var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+            var snapshot = ManagedDmarcIntent.Snapshot(domain, settings);
+            var oldTarget = DmarcTargetText.Stored(domain.DmarcTarget);
+            var oldOverrides = DmarcRecordOverrides.Format(domain.DmarcRecordOverridesJson);
+            var dialog = await DialogService.ShowAsync<DmarcTargetDialog>("Review DMARC target", new DialogParameters<DmarcTargetDialog>
+            {
+                { choice => choice.Heading, $"DMARC target for {domain.Name}" },
+                { choice => choice.Current, domain.DmarcTarget },
+                { choice => choice.CurrentOverridesJson, domain.DmarcRecordOverridesJson },
+                { choice => choice.ReviewPush, true }
+            }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+            if (await dialog.Result is not { Canceled: false, Data: DmarcTargetDialog.DmarcTargetDialogResult choice }) return;
+            domain.TargetDmarcPolicy = choice.Target?.Policy;
+            domain.TargetDmarcSubdomainPolicy = choice.Target?.SubdomainPolicy == choice.Target?.Policy ? null : choice.Target?.SubdomainPolicy;
+            domain.DmarcRecordOverridesJson = choice.OverridesJson;
+            var effective = DmarcTargetResolver.Resolve(domain, settings);
+            var plan = await ChangeBuilders.Find("dmarc")!.BuildAsync(
+                new(domain, provider.ProviderKey, domain.DnsZone ?? domain.Name, null, new DmarcReviewTarget(effective), PreserveDmarcDestinations: true), CancellationToken.None);
+            if (plan.Refusal == "dmarc-policy-weakened")
+                throw new ArgumentException("The np override would weaken the existing or target policy. Change the override before pushing.");
+            if (plan.Refusal == "dmarc-override-conflict")
+                throw new ArgumentException("Groups specify conflicting DMARC record tags. Resolve the conflict before pushing.");
+            if (plan.Refusal is not null) throw new InvalidOperationException($"Could not prepare DMARC changes ({plan.Refusal}).");
+            if (!ManagedDmarcIntent.PreservesUnrelatedValues(plan, DmarcRecordOverrides.Resolve(domain).Values))
+                throw new ArgumentException("This plan would remove an unrelated DMARC tag or reporting destination. Review those changes separately before setting this target.");
+            plan = plan with { Notes = [
+                $"Current domain target: {oldTarget}. Intended domain target: {DmarcTargetText.Stored(choice.Target)}.",
+                $"Current domain record overrides: {(oldOverrides.Length == 0 ? "none" : oldOverrides.Replace('\n', ';'))}. Intended: {(choice.OverridesJson is null ? "none" : DmarcRecordOverrides.Format(choice.OverridesJson).Replace('\n', ';'))}.",
+                effective is null ? "No DMARC target will apply." : $"Effective minimum target: {DmarcTargetText.Policy(effective)}.",
+                "Confirmation saves this domain override before DNS is changed. Shared baselines and other domains are not changed. DNS remains unverified until checked.",
+                .. plan.Notes
+            ] };
+            if (!await DialogService.ConfirmDnsPushAsync(plan, allowIntentOnly: true)) return;
+            var pushRequired = !DnsPushReview.From(plan).NothingToChange;
+            var savedSnapshot = await ManagedDmarcIntent.SaveAsync(db, user, AuthorizationService, actor, domain.Id, snapshot, choice.Target, pushRequired, overridesJson: choice.OverridesJson);
+            savedIntent = true;
+            var saved = await db.Domains.AsNoTracking().SingleAsync(candidate => candidate.Id == domain.Id);
+            _domain.TargetDmarcPolicy = saved.TargetDmarcPolicy;
+            _domain.TargetDmarcSubdomainPolicy = saved.TargetDmarcSubdomainPolicy;
+            _domain.DmarcRecordOverridesJson = saved.DmarcRecordOverridesJson;
+            _domain.DmarcCheckedUtc = saved.DmarcCheckedUtc;
+            _domain.DmarcCheckStatus = saved.DmarcCheckStatus;
+            _domain.DmarcCheckDetail = saved.DmarcCheckDetail;
+            _domain.DmarcAuthorizationCheckedUtc = saved.DmarcAuthorizationCheckedUtc;
+            _domain.DmarcAuthorizationCheckStatus = saved.DmarcAuthorizationCheckStatus;
+            _domain.DmarcAuthorizationCheckDetail = saved.DmarcAuthorizationCheckDetail;
+            await ResolveTargetAsync(db);
+            if (!pushRequired)
+            {
+                Snackbar.Add("DMARC target saved. Run a DNS check to verify it.", Severity.Info);
+                return;
+            }
+            var receipt = ReviewReceipts.Protect(domain.Id, "dmarc", provider.ProviderKey, owner, plan, DateTimeOffset.UtcNow,
+                preserveDmarcDestinations: true, intentSnapshot: savedSnapshot);
+            await OpenDnsPushPopupAsync(provider.ProviderKey, domain.Id, "dmarc", receipt);
+        }
+        catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException or HttpRequestException or JSException)
+        {
+            Logger.LogWarning(exception, "Reviewing DMARC intent for {DomainName} failed", DomainName);
+            var detail = exception switch
+            {
+                StaleBaselinePreviewException => StaleBaselinePreviewException.MessageText,
+                UnauthorizedAccessException => "You no longer have permission for this domain.",
+                ArgumentException => exception.Message,
+                _ => "Refresh and try again."
+            };
+            Snackbar.Add(savedIntent
+                ? $"The DMARC target was saved, but the push could not be started. {detail} Review DNS before retrying."
+                : $"Could not save the reviewed DMARC target. {detail} No DNS push was started.", Severity.Warning);
+        }
     }
 
     /// <summary>Reads the person's access afresh, since the page was opened with a copy that a change of permissions or groups since would make wrong.
@@ -1391,12 +1492,7 @@ else
                 return;
             }
 
-            if (!await ReviewPushAsync("dmarc", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DMARC record. Try again."))
-            {
-                return;
-            }
-
-            await OpenDnsPushPopupAsync(pushProvider.ProviderKey, _domain!.Id, "dmarc");
+            await ReviewAndOpenManagedPushAsync("dmarc", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DMARC record. Try again.");
         }
         finally
         {
@@ -1478,6 +1574,20 @@ else
         return plan is not null && await DialogService.ConfirmDnsPushAsync(plan);
     }
 
+    private async Task ReviewAndOpenManagedPushAsync(string target, string providerKey, string lookupFailedMessage)
+    {
+        var plan = await BuildPlanAsync(target, providerKey, lookupFailedMessage);
+        if (plan is null || !await DialogService.ConfirmDnsPushAsync(plan)) return;
+        var owner = DashboardPreferencesStore.UserKeyOf(await AuditActorAccessor.GetAsync());
+        if (owner is null)
+        {
+            Snackbar.Add("A signed-in user is required to review this DNS push.", Severity.Error);
+            return;
+        }
+        var receipt = ReviewReceipts.Protect(_domain!.Id, target, providerKey, owner, plan, DateTimeOffset.UtcNow);
+        await OpenDnsPushPopupAsync(providerKey, _domain.Id, target, receipt);
+    }
+
     /// <summary>For a domain whose DNS provider has no push option configured: shows the records the person has to add by
     /// hand, with copy buttons, instead of just telling them to.</summary>
     private async Task ShowManualRecordsAsync(string target, string? providerKey, string reason, string lookupFailedMessage)
@@ -1507,8 +1617,12 @@ else
             Snackbar.Add(plan.Refusal switch
             {
                 "unmergeable" => "Couldn't safely compute a fix for this record - it needs a manual look.",
+                "dmarc-policy-weakened" => "The np override would weaken the existing or target policy. Change the override before pushing.",
+                "dmarc-override-conflict" => "Groups specify conflicting DMARC record tags. Resolve the conflict before pushing.",
                 "report-address-conflict" => "Groups specify conflicting secondary report addresses. Set a domain report-destination override before reviewing DMARC DNS.",
                 "nothing-to-push" => "DNS already matches what dotMARC would write, so there's nothing to push.",
+                "dkim-unconfigured" => "Configure a DKIM selector record before reviewing a push.",
+                "dkim-ambiguous" => "A selector has multiple TXT records. Resolve the conflicting records before pushing.",
                 "zone-not-found" => "That DNS provider doesn't host this zone, so dotMARC can't push the record there.",
                 _ => lookupFailedMessage,
             }, plan.Refusal == "nothing-to-push" ? Severity.Info : Severity.Warning);
@@ -1758,11 +1872,39 @@ else
 
     private async Task OpenDkimSelectorsDialogAsync()
     {
+        var dialogResult = await GetDkimDraftAsync(false);
+        if (dialogResult is null) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
+        var actor = await AuditActorAccessor.GetAsync();
+        await DomainManagementService.SetDkimSelectorsAsync(db, actor, _domain!.Id, dialogResult.Selectors, CancellationToken.None, dialogResult.InheritGroupSelectors);
+        try
+        {
+            await DomainManagementService.SetDkimRecordsAsync(db, actor, _domain.Id, dialogResult.Records, CancellationToken.None);
+        }
+        catch (ArgumentException refusal)
+        {
+            Snackbar.Add($"The selectors were saved, but a DKIM record wasn't: {refusal.Message}", Severity.Warning);
+        }
+
+        _domain.DkimSelectors = dialogResult.InheritGroupSelectors ? [] : dialogResult.Selectors;
+        _domain.DkimSelectorsOverride = !dialogResult.InheritGroupSelectors;
+        _domain.DkimRecords = await db.DomainDkimRecords.AsNoTracking().Where(record => record.DomainId == _domain.Id).ToListAsync();
+        var savedDomain = db.Domains.Local.Single(domain => domain.Id == _domain.Id);
+        _domain.DkimCheckStatus = savedDomain.DkimCheckStatus;
+        _domain.DkimCheckedUtc = savedDomain.DkimCheckedUtc;
+        _domain.DkimCheckDetail = savedDomain.DkimCheckDetail;
+
+        await RecheckDkimAsync();
+    }
+
+    private async Task<ConfigureDkimSelectorsDialog.DkimSelectorsDialogResult?> GetDkimDraftAsync(bool reviewPush)
+    {
         IReadOnlyList<DkimObservedSelector> observed = [];
         string? suggestionsError = null;
         await using (var suggestionsDb = await DbFactory.CreateDbContextAsync())
         {
-            if (!await MayChangeDomainAsync(suggestionsDb, Permission.DomainsEdit)) return;
+            if (!await MayChangeDomainAsync(suggestionsDb, Permission.DomainsEdit)) return null;
             try
             {
                 observed = await DkimObservedSelectors.GetAsync(suggestionsDb, _domain!.Id);
@@ -1776,41 +1918,92 @@ else
         var parameters = new DialogParameters<ConfigureDkimSelectorsDialog>
         {
             { x => x.DomainName, DomainName },
-            { x => x.CurrentSelectors, _domain!.DkimSelectors },
+            { x => x.CurrentSelectors, DkimSelectorResolver.Resolve(_domain!).ToList() },
+            { x => x.GroupSelectors, DkimSelectorResolver.FromGroups(_domain!).ToList() },
+            { x => x.InheritGroupSelectors, _domain!.Groups.Count > 0 && !DkimSelectorResolver.HasDomainOverride(_domain) },
             { x => x.CurrentRecords, _domain!.DkimRecords },
             { x => x.ObservedSelectors, observed },
             { x => x.SuggestionsError, suggestionsError },
-            { x => x.DetectedInboxProvider, _detectedMailServices.FirstOrDefault(s => s.Kind == DetectedMailServiceKind.Inbox)?.ProviderName }
+            { x => x.DetectedInboxProvider, _detectedMailServices.FirstOrDefault(s => s.Kind == DetectedMailServiceKind.Inbox)?.ProviderName },
+            { x => x.ReviewPush, reviewPush }
         };
         var dialogRef = await DialogService.ShowAsync<ConfigureDkimSelectorsDialog>("Configure DKIM selectors", parameters);
         var result = await dialogRef.Result;
-        if (result is null || result.Canceled)
-        {
-            return;
-        }
+        return result is { Canceled: false, Data: ConfigureDkimSelectorsDialog.DkimSelectorsDialogResult draft } ? draft : null;
+    }
 
-        var dialogResult = (ConfigureDkimSelectorsDialog.DkimSelectorsDialogResult)result.Data!;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
-        var actor = await AuditActorAccessor.GetAsync();
-        await DomainManagementService.SetDkimSelectorsAsync(db, actor, _domain!.Id, dialogResult.Selectors, CancellationToken.None);
+    private async Task ReviewDkimIntentAsync()
+    {
+        var snapshot = ManagedDkimIntent.Snapshot(_domain!);
+        var draft = await GetDkimDraftAsync(true);
+        if (draft is null) return;
+        var savedIntent = false;
         try
         {
-            await DomainManagementService.SetDkimRecordsAsync(db, actor, _domain.Id, dialogResult.Records, CancellationToken.None);
+            var provider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+            if (provider is null)
+            {
+                Snackbar.Add("A configured DNS push provider is required for this review. You can still configure selectors separately.", Severity.Warning);
+                return;
+            }
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var actor = await AuditActorAccessor.GetAsync();
+            var owner = DashboardPreferencesStore.UserKeyOf(actor);
+            if (owner is null) throw new InvalidOperationException("A signed-in user is required.");
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
+            var domain = await db.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).WithBaselineExpectations().AsSplitQuery()
+                .SingleAsync(candidate => candidate.Id == _domain.Id);
+            DomainBaselineReview.Check(snapshot, ManagedDkimIntent.Snapshot(domain));
+            var previousSelectors = DkimSelectorResolver.Resolve(domain);
+            var previous = previousSelectors.Count == 0 ? "none" : string.Join(", ", previousSelectors);
+            var previousRecords = domain.DkimRecords.Select(record => $"Previously expected {record.Selector}: {DkimRecordValue.Describe(record)}.").ToList();
+            ManagedDkimIntent.ApplyDraft(domain, draft.Selectors, draft.Records, draft.InheritGroupSelectors);
+            if (domain.DkimRecords.Count == 0) throw new ArgumentException("Enter at least one selector record to review.");
+            var plan = await ChangeBuilders.Find("dkim")!.BuildAsync(new(domain, provider.ProviderKey, domain.DnsZone ?? domain.Name, null), CancellationToken.None);
+            if (plan.Refusal == "nothing-to-push") plan = new DnsChangePlan([], null);
+            if (plan.Refusal == "dkim-ambiguous") throw new ArgumentException("A selector has multiple TXT records. Resolve the conflicting records before pushing.");
+            if (plan.Refusal is not null) throw new InvalidOperationException($"Could not prepare DKIM changes ({plan.Refusal}).");
+            plan = plan with { Notes = [
+                $"Current expected selectors: {previous}. Intended selectors: {string.Join(", ", DkimSelectorResolver.Resolve(domain))}.",
+                .. previousRecords,
+                .. domain.DkimRecords.Select(record => $"Expected {record.Selector}: {DkimRecordValue.Describe(record)}."),
+                "Confirmation saves these expectations for this domain before DNS is changed. Shared baselines and other domains are not changed. DNS remains unverified until checked."
+            ] };
+            if (!await DialogService.ConfirmDnsPushAsync(plan, allowIntentOnly: true)) return;
+            var pushRequired = !DnsPushReview.From(plan).NothingToChange;
+            var savedSnapshot = await ManagedDkimIntent.SaveAsync(db, user, AuthorizationService, actor, domain.Id, snapshot, draft.Selectors, draft.Records, pushRequired, inherit: draft.InheritGroupSelectors);
+            savedIntent = true;
+            var saved = await db.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).SingleAsync(candidate => candidate.Id == domain.Id);
+            _domain.DkimSelectors = saved.DkimSelectors;
+            _domain.DkimSelectorsOverride = saved.DkimSelectorsOverride;
+            _domain.DkimRecords = saved.DkimRecords;
+            _domain.DkimCheckedUtc = saved.DkimCheckedUtc;
+            _domain.DkimCheckFailedUtc = saved.DkimCheckFailedUtc;
+            _domain.DkimCheckStatus = saved.DkimCheckStatus;
+            _domain.DkimCheckDetail = saved.DkimCheckDetail;
+            if (!pushRequired)
+            {
+                Snackbar.Add("DKIM expectations saved. Run a DNS check to verify them.", Severity.Info);
+                return;
+            }
+            var receipt = ReviewReceipts.Protect(domain.Id, "dkim", provider.ProviderKey, owner, plan, DateTimeOffset.UtcNow, intentSnapshot: savedSnapshot);
+            await OpenDnsPushPopupAsync(provider.ProviderKey, domain.Id, "dkim", receipt);
         }
-        catch (ArgumentException refusal)
+        catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException or HttpRequestException or JSException)
         {
-            Snackbar.Add($"The selectors were saved, but a DKIM record wasn't: {refusal.Message}", Severity.Warning);
+            Logger.LogWarning(exception, "Reviewing DKIM intent for {DomainName} failed", DomainName);
+            var detail = exception switch
+            {
+                StaleBaselinePreviewException => StaleBaselinePreviewException.MessageText,
+                UnauthorizedAccessException => "You no longer have permission for this domain.",
+                ArgumentException => exception.Message,
+                _ => "Refresh and try again."
+            };
+            Snackbar.Add(savedIntent
+                ? $"DKIM expectations were saved, but the push could not be started. {detail} Review DNS before retrying."
+                : $"Could not save the reviewed DKIM expectations. {detail} No DNS push was started.", Severity.Warning);
         }
-
-        _domain.DkimSelectors = dialogResult.Selectors;
-        _domain.DkimRecords = await db.DomainDkimRecords.AsNoTracking().Where(record => record.DomainId == _domain.Id).ToListAsync();
-        var savedDomain = db.Domains.Local.Single(domain => domain.Id == _domain.Id);
-        _domain.DkimCheckStatus = savedDomain.DkimCheckStatus;
-        _domain.DkimCheckedUtc = savedDomain.DkimCheckedUtc;
-        _domain.DkimCheckDetail = savedDomain.DkimCheckDetail;
-
-        await RecheckDkimAsync();
     }
 
     // A separate overload rather than an optional parameter: DomainMtaStsPanel takes this as a three-argument delegate.
@@ -1906,12 +2099,7 @@ else
             return;
         }
 
-        if (!await ReviewPushAsync("dkim", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DKIM records. Try again."))
-        {
-            return;
-        }
-
-        await OpenDnsPushPopupAsync(pushProvider.ProviderKey, _domain.Id, "dkim");
+        await ReviewAndOpenManagedPushAsync("dkim", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DKIM records. Try again.");
     }
 
     private Snackbar? _dnsPushWaiting;
@@ -1945,6 +2133,12 @@ else
                 break;
             case "setup-changed":
                 Snackbar.Add("DNS or setup settings changed after review. Review DNS setup again before publishing.", Severity.Warning);
+                break;
+            case "review-changed":
+                Snackbar.Add("DNS or settings changed after review. Review the DNS changes again before publishing.", Severity.Warning);
+                break;
+            case "invalid":
+                Snackbar.Add("The DNS push review expired or is no longer authorized. Review the changes again.", Severity.Warning);
                 break;
             case "setup-failed":
                 Snackbar.Add("DNS setup did not complete. Some changes may already be published, and a failed replacement can leave records missing or duplicated. Check every reviewed record in your DNS provider before retrying.",
@@ -1995,6 +2189,12 @@ else
                 break;
             case "nothing-to-push":
                 Snackbar.Add("DNS already matches, so there was nothing to push.", Severity.Info);
+                break;
+            case "dkim-unconfigured":
+                Snackbar.Add("The DKIM records are no longer configured. Review the selectors again.", Severity.Warning);
+                break;
+            case "dkim-ambiguous":
+                Snackbar.Add("A selector has multiple TXT records. Resolve the conflicting records before pushing.", Severity.Warning);
                 break;
         }
     }

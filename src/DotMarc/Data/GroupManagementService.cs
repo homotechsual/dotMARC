@@ -127,9 +127,12 @@ public static class GroupManagementService
         var before = affected.ToDictionary(d => d.Id, DotMarc.Baselines.DomainBaselineResolver.Resolve);
         foreach (var domain in affected)
         {
+            var previousSelectors = DotMarc.Baselines.DkimSelectorResolver.Resolve(domain).ToHashSet(StringComparer.OrdinalIgnoreCase);
             domain.Groups.Remove(group);
             DotMarc.Baselines.DomainBaselineAssignmentService.Invalidate(domain, before[domain.Id],
                 DotMarc.Baselines.DomainBaselineResolver.Resolve(domain));
+            if (!previousSelectors.SetEquals(DotMarc.Baselines.DkimSelectorResolver.Resolve(domain)))
+                DotMarc.Baselines.ManagedDkimIntent.Invalidate(domain);
         }
         // Its branding row goes with it by cascade; its logos are released for cleanup below.
         var branding = await context.GroupBrandings.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.GroupId == groupId, cancellationToken).ConfigureAwait(false);
@@ -159,8 +162,11 @@ public static class GroupManagementService
         }
 
         var before = DotMarc.Baselines.DomainBaselineResolver.Resolve(domain);
+        var previousSelectors = DotMarc.Baselines.DkimSelectorResolver.Resolve(domain).ToHashSet(StringComparer.OrdinalIgnoreCase);
         domain.Groups = groups;
         DotMarc.Baselines.DomainBaselineAssignmentService.Invalidate(domain, before, DotMarc.Baselines.DomainBaselineResolver.Resolve(domain));
+        if (!previousSelectors.SetEquals(DotMarc.Baselines.DkimSelectorResolver.Resolve(domain)))
+            DotMarc.Baselines.ManagedDkimIntent.Invalidate(domain);
         AuditLog.Record(context, actor, AuditActions.DomainGroupsChanged, AuditTarget.For(domain), $"Changed the groups for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

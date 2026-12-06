@@ -12,6 +12,8 @@ public static class AuditActions
     public const string DomainMtaStsChanged = "domain.mta_sts_changed";
     public const string DomainDkimSelectorsChanged = "domain.dkim_selectors_changed";
     public const string DomainDkimRecordsChanged = "domain.dkim_records_changed";
+    public const string DkimIntentConfirmed = "baseline.dkim_intent_confirmed";
+    public const string DmarcIntentConfirmed = "baseline.dmarc_intent_confirmed";
     public const string DomainsReordered = "domains.reordered";
     public const string DomainsImported = "domains.imported";
     public const string DomainGroupsChanged = "domain.groups_changed";
@@ -98,6 +100,8 @@ public static class AuditActions
         (DomainMtaStsChanged, "Domain MTA-STS changed"),
         (DomainDkimSelectorsChanged, "Domain DKIM selectors changed"),
         (DomainDkimRecordsChanged, "Domain DKIM records changed"),
+        (DkimIntentConfirmed, "DKIM intent confirmed"),
+        (DmarcIntentConfirmed, "DMARC intent confirmed"),
         (DomainsReordered, "Domains reordered"),
         (DomainsImported, "Domains imported"),
         (DomainGroupsChanged, "Domain groups changed"),

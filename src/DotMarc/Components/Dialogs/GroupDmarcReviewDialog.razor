@@ -1,0 +1,68 @@
+@using DotMarc.Baselines
+@using DotMarc.Components.Shared
+@using DotMarc.DnsPush
+
+<MudDialog>
+    <TitleContent>Review DMARC target for @Review.GroupName</TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Class="mb-3">
+            Confirmation saves the shared group target and record overrides before any DNS sign-in. Domain overrides and unrelated profile requirements remain unchanged.
+            Later membership changes affect inherited targets but do not automatically change DNS. DNS is not verified by saving or pushing.
+        </MudAlert>
+        <MudText Typo="Typo.body2" Class="mb-3">Group target: @DmarcTargetText.Stored(Review.Target). Record overrides: @DmarcRecordOverrides.Format(Review.OverridesJson). Review every member, including those requiring manual attention. Provider batches will require separate sign-in.</MudText>
+        @foreach (var domain in Review.Domains)
+        {
+            <MudPaper Outlined="true" Class="pa-3 mb-2">
+                <MudText Typo="Typo.subtitle1">@domain.DomainName</MudText>
+                <MudText Typo="Typo.body2">Current: @Describe(domain.Previous) · Intended: @Describe(domain.Intended)</MudText>
+                <MudText Typo="Typo.body2">Current record intent: @(domain.PreviousOverrides.Length == 0 ? "none" : domain.PreviousOverrides) · Intended: @(domain.IntendedOverrides.Length == 0 ? "none" : domain.IntendedOverrides)</MudText>
+                <MudText Typo="Typo.body2">DNS provider: @(domain.Provider ?? "No provider push")</MudText>
+                @if (domain.Detail is not null)
+                {
+                    <MudText Typo="Typo.body2">@DnsPushBatchPresentation.Explain(new DnsPushBatchDomain { Detail = domain.Detail, Status = DnsPushBatchDomainStatus.Refused })</MudText>
+                }
+                @if (domain.Plan is { } plan)
+                {
+                    var dnsReview = DnsPushReview.From(plan);
+                    @foreach (var note in dnsReview.Notes) { <MudText Typo="Typo.body2">@note</MudText> }
+                    @if (dnsReview.NothingToChange)
+                    {
+                        <MudText Typo="Typo.body2">DNS already matches this plan.</MudText>
+                    }
+                    else
+                    {
+                        @if (dnsReview.LostDelegations.Count > 0)
+                        {
+                            <MudAlert Severity="Severity.Warning">This replaces a CNAME delegation. It will be excluded from the provider batch unless explicitly selected there.</MudAlert>
+                        }
+                        <MudText Typo="Typo.subtitle2">Add or update</MudText>
+                        <DnsRecordsTable Records="dnsReview.Additions" ZoneName="dnsReview.ZoneName" />
+                        @if (dnsReview.Removals.Count > 0)
+                        {
+                            <MudText Typo="Typo.subtitle2">Remove or replace</MudText>
+                            <DnsRecordsTable Records="dnsReview.Removals" ZoneName="dnsReview.ZoneName" ShowCopyAll="false" />
+                        }
+                    }
+                }
+            </MudPaper>
+        }
+        @if (Review.Domains.Count == 0)
+        {
+            <MudText Typo="Typo.body2">This group has no domains. Future members will inherit its target without an automatic DNS push.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm">Confirm group target</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public GroupDmarcReview Review { get; set; } = default!;
+
+    private static string Describe(EffectiveDmarcTarget? target) =>
+        target is null ? "no target" : $"{DmarcTargetText.Policy(target)} ({DmarcTargetText.Source(target)})";
+    private void Cancel() => MudDialog.Cancel();
+    private void Confirm() => MudDialog.Close(DialogResult.Ok(true));
+}

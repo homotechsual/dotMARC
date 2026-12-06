@@ -476,6 +476,86 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     }
 
     [Theory]
+    [InlineData("dmarc")]
+    [InlineData("dkim")]
+    public async Task SinglePushRequiresAReviewAndRejectsChangedPlansAndRevokedScope(string target)
+    {
+        var builder = new ScriptedDnsChangeBuilder(target);
+        _bulkProvider.Result = new(DetectedDnsProvider.Cloudflare, "aurora-retail.example", []);
+        await using var factory = _factory.WithWebHostBuilder(host => host.ConfigureServices(services =>
+        {
+            services.RemoveAll<IDnsChangeBuilder>();
+            services.AddSingleton<IDnsChangeBuilder>(builder);
+        }));
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await client.PostAsync("/demo/sign-in/viewer", null);
+        client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
+        await using var db = await factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var viewer = await db.UserAccesses.Include(user => user.Role).SingleAsync(user => user.Email == DemoDataSeeder.ViewerEmail);
+        viewer.Role.Permissions.Add(Permission.DomainsEdit);
+        var domain = await db.Domains.Include(candidate => candidate.Groups).SingleAsync(candidate => candidate.Name == "shop.aurora-retail.example");
+        await db.SaveChangesAsync();
+
+        var url = $"/dns-push/cloudflare/start?domainId={domain.Id}&target={target}";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(url)).StatusCode);
+        var plan = await builder.BuildAsync(new(domain, "cloudflare", "aurora-retail.example", null), CancellationToken.None);
+        var receipts = factory.Services.GetRequiredService<DnsPushReviewReceiptProtector>();
+        var token = receipts.Protect(domain.Id, target, "cloudflare", DemoDataSeeder.ViewerEmail, plan, DateTimeOffset.UtcNow);
+        var start = await client.GetAsync($"{url}&payload={Uri.EscapeDataString(token)}");
+        Assert.Equal(HttpStatusCode.Redirect, start.StatusCode);
+        var state = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(start.Headers.Location!.Query)["state"].ToString();
+        builder.DefaultValue = "v=DMARC1; p=reject";
+        var changed = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(state)}");
+        Assert.Contains("changed after review", changed);
+        Assert.Equal(0, _dnsPush.ExchangeCalls);
+        Assert.Empty(_dnsPush.Pushes);
+
+        builder.DefaultValue = "v=DMARC1; p=none";
+        var current = await db.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).WithBaselineExpectations().AsSplitQuery()
+            .SingleAsync(candidate => candidate.Id == domain.Id);
+        var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+        var intentSnapshot = target == "dkim" ? ManagedDkimIntent.Snapshot(current) : ManagedDmarcIntent.Snapshot(current, settings);
+        var boundToken = receipts.Protect(domain.Id, target, "cloudflare", DemoDataSeeder.ViewerEmail, plan, DateTimeOffset.UtcNow, intentSnapshot: intentSnapshot);
+        var boundStart = await client.GetAsync($"{url}&payload={Uri.EscapeDataString(boundToken)}");
+        var boundState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(boundStart.Headers.Location!.Query)["state"].ToString();
+        var oldTarget = domain.TargetDmarcPolicy;
+        var oldSelectors = domain.DkimSelectors.ToList();
+        if (target == "dmarc") domain.TargetDmarcPolicy = oldTarget == DmarcPolicyLevel.Reject ? DmarcPolicyLevel.None : DmarcPolicyLevel.Reject;
+        else domain.DkimSelectors = ["new-selector"];
+        await db.SaveChangesAsync();
+        var changedIntent = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(boundState)}");
+        Assert.Contains("changed after review", changedIntent);
+        Assert.Equal(0, _dnsPush.ExchangeCalls);
+        domain.TargetDmarcPolicy = oldTarget;
+        domain.DkimSelectors = oldSelectors;
+        await db.SaveChangesAsync();
+
+        using var otherUser = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await otherUser.PostAsync("/demo/sign-in/admin", null);
+        otherUser.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
+        Assert.Equal(HttpStatusCode.BadRequest, (await otherUser.GetAsync($"{url}&payload={Uri.EscapeDataString(token)}")).StatusCode);
+        Assert.Contains("Push not started", await otherUser.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(state)}"));
+        Assert.Equal(0, _dnsPush.ExchangeCalls);
+
+        builder.DefaultValue = "v=DMARC1; p=reject";
+        var updatedPlan = await builder.BuildAsync(new(domain, "cloudflare", "aurora-retail.example", null), CancellationToken.None);
+        var updatedToken = receipts.Protect(domain.Id, target, "cloudflare", DemoDataSeeder.ViewerEmail, updatedPlan, DateTimeOffset.UtcNow);
+        var updatedStart = await client.GetAsync($"{url}&payload={Uri.EscapeDataString(updatedToken)}");
+        var updatedState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(updatedStart.Headers.Location!.Query)["state"].ToString();
+        var pushed = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(updatedState)}");
+        Assert.Contains("Records pushed", pushed);
+        Assert.Equal(1, _dnsPush.ExchangeCalls);
+        Assert.Single(_dnsPush.Pushes);
+
+        domain.Groups.Clear();
+        await db.SaveChangesAsync();
+        var revoked = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(state)}");
+        Assert.Contains("Push not started", revoked);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"{url}&payload={Uri.EscapeDataString(token)}")).StatusCode);
+        Assert.Equal(1, _dnsPush.ExchangeCalls);
+    }
+
+    [Theory]
     [InlineData("/dashboard")]
     [InlineData("/domains")]
     [InlineData("/domains/import")]

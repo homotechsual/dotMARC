@@ -129,6 +129,25 @@ public sealed class BaselineSecurityScoreTests
     }
 
     [Fact]
+    public void InheritedDkimAndRecordIntentRequireObservedCompliance()
+    {
+        var domain = Domain(1);
+        domain.Groups = [new Group { Name = "Client", DkimSelectors = ["selector"],
+            DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=s") }];
+        domain.DmarcCheckedUtc = null;
+        domain.DkimCheckedUtc = null;
+        Assert.Equal(DomainHealth.NeedsChecking, Assert.Single(BaselineSecurityScore.Build([domain], Reject, Now, null).Domains).Health);
+        domain.DmarcCheckedUtc = Now;
+        domain.DmarcRecords = ["v=DMARC1; p=reject; adkim=r"];
+        domain.DkimCheckedUtc = Now;
+        domain.DkimCheckStatus = DkimCheckStatus.Missing;
+        Assert.Equal(DomainHealth.MultipleIssues, Assert.Single(BaselineSecurityScore.Build([domain], Reject, Now, null).Domains).Health);
+        domain.DmarcRecords = ["v=DMARC1; p=reject; adkim=s"];
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        Assert.Equal(DomainHealth.Healthy, Assert.Single(BaselineSecurityScore.Build([domain], Reject, Now, null).Domains).Health);
+    }
+
+    [Fact]
     public void RequiredReportingNeedsCurrentDestinationAndAuthorizationEvidence()
     {
         var domain = Domain(1);

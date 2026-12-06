@@ -49,6 +49,42 @@ public static class BaselineDrift
                 }, domain.DmarcCheckFailedUtc, now));
         }
 
+        var overrides = DmarcRecordOverrides.Resolve(domain);
+        foreach (var conflict in overrides.Conflicts)
+            result.Add(new($"DMARC {conflict}", "Group record overrides agree", "Conflicting group values",
+                BaselineDriftState.Conflict, domain.DmarcCheckedUtc, null, "Conflicting group overrides"));
+        if (overrides.Values.Count > 0)
+        {
+            var analysis = DmarcRecordAnalysis.Analyse(domain.DmarcRecords);
+            foreach (var (name, expectedValue) in overrides.Values)
+            {
+                var observed = "Not assessed";
+                var state = BaselineDriftState.Unknown;
+                if (domain.DmarcCheckStatus == DmarcCheckStatus.MissingOwnRecord)
+                {
+                    observed = "No DMARC record";
+                    state = BaselineDriftState.Missing;
+                }
+                else if (domain.DmarcCheckStatus != DmarcCheckStatus.NotChecked && analysis.Records.Count > 0)
+                {
+                    if (!analysis.IsValid)
+                    {
+                        observed = "Invalid DMARC record";
+                        state = BaselineDriftState.Invalid;
+                    }
+                    else
+                    {
+                        var tag = DmarcTagList.Parse(analysis.Records[0]).FirstOrDefault(tag => tag.IsNamed(name));
+                        observed = tag is null ? "Absent" : tag.Raw;
+                        var matches = expectedValue is null ? tag is null : tag is not null && MatchesOverride(name, expectedValue, tag.Value);
+                        state = matches ? BaselineDriftState.Meets : BaselineDriftState.Differs;
+                    }
+                }
+                result.Add(Check($"DMARC {name}", expectedValue is null ? "Absent" : $"{name}={expectedValue}", observed,
+                    state, domain.DmarcCheckedUtc, null, "Record override", domain.DmarcCheckFailedUtc, now));
+            }
+        }
+
         if (expectations.SendingProhibited.Conflict)
             result.Add(new("SPF", "No-sending expectation conflicts", "Not assessed", BaselineDriftState.Conflict, domain.SpfCheckedUtc, null, "Conflicting group baselines"));
         else if (expectations.SendingProhibited.Value == true)
@@ -111,8 +147,29 @@ public static class BaselineDrift
                 state == BaselineDriftState.Unknown && string.IsNullOrWhiteSpace(mailboxAddress) ? "The dotMARC reporting mailbox is not configured." : null,
                 expectations.RequireDmarcReporting.Source, domain.DmarcCheckFailedUtc, now));
         }
+        if (DkimSelectorResolver.Resolve(domain).Count > 0 && !expectations.SendingProhibited.Conflict)
+        {
+            var noSending = expectations.SendingProhibited.Value == true;
+            var state = (noSending, domain.DkimCheckStatus) switch
+            {
+                (true, DkimCheckStatus.NoSendingKeys) or (false, DkimCheckStatus.Ok) => BaselineDriftState.Meets,
+                (true, DkimCheckStatus.UnexpectedSendingKey) => BaselineDriftState.Differs,
+                (false, DkimCheckStatus.Missing) => BaselineDriftState.Missing,
+                (_, DkimCheckStatus.Misconfigured) => BaselineDriftState.Invalid,
+                _ => BaselineDriftState.Unknown
+            };
+            result.Add(Check("DKIM selectors", noSending ? "No usable keys at configured selectors" : "Configured selectors have valid keys",
+                DkimStatusPresentation.GetLabel(domain.DkimCheckStatus), state, domain.DkimCheckedUtc,
+                domain.DkimCheckDetail, "Configured selectors", domain.DkimCheckFailedUtc, now));
+        }
         return result;
     }
+
+    private static bool MatchesOverride(string name, string expected, string actual) =>
+        name is "rua" or "ruf"
+            ? expected.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(actual.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            : string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
 
     public static BaselineDriftState NullSpf(SpfCheckStatus status) => status switch
     {

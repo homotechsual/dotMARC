@@ -12,7 +12,8 @@ public sealed record DnsPushPlanResult(DnsChangePlan? Plan, string? Flag);
 /// between, which is treated as zone not found and never pushed to the wrong place.</summary>
 public sealed class DnsPushPlanner(IDnsProviderDetector detector)
 {
-    public async Task<DnsPushPlanResult> PlanAsync(Domain domain, IDnsChangeBuilder builder, string provider, string? payload, CancellationToken cancellationToken)
+    public async Task<DnsPushPlanResult> PlanAsync(Domain domain, IDnsChangeBuilder builder, string provider, string? payload, CancellationToken cancellationToken,
+        bool preserveDmarcDestinations = false, DmarcReviewTarget? reviewTarget = null)
     {
         // Every target except dmarc-auth writes into the domain's own zone. dmarc-auth writes into the mailbox's domain's zone instead and
         // finds that itself, so it needs no detection here.
@@ -39,7 +40,7 @@ public sealed class DnsPushPlanner(IDnsProviderDetector detector)
             domainZone = detection.ZoneName;
         }
 
-        var plan = await builder.BuildAsync(new DnsPushRequest(domain, provider, domainZone, payload), cancellationToken).ConfigureAwait(false);
+        var plan = await builder.BuildAsync(new DnsPushRequest(domain, provider, domainZone, payload, reviewTarget, preserveDmarcDestinations), cancellationToken).ConfigureAwait(false);
         return plan.Refusal is not null ? new DnsPushPlanResult(null, plan.Refusal) : new DnsPushPlanResult(plan, null);
     }
 }

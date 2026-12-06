@@ -1,0 +1,43 @@
+@using DotMarc.Data
+
+<MudDialog>
+    <TitleContent>DKIM records for @DomainName</TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2">Enter this domain's own record for each inherited selector. Blank values require manual attention. Values are not copied to other domains.</MudText>
+        @foreach (var row in _rows)
+        {
+            <div class="d-flex align-start mb-2" style="gap:0.75rem">
+                <MudSelect T="DkimRecordType" @bind-Value="row.Type" Label="@($"{row.Selector} type")" Style="max-width: 10rem">
+                    <MudSelectItem Value="DkimRecordType.Cname">CNAME</MudSelectItem>
+                    <MudSelectItem Value="DkimRecordType.Txt">TXT</MudSelectItem>
+                </MudSelect>
+                <MudTextField T="string" @bind-Value="row.Value" Label="@($"{row.Selector} value")" Lines="3" />
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">Update review</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string DomainName { get; set; } = "";
+    [Parameter] public IReadOnlyList<string> Selectors { get; set; } = [];
+    [Parameter] public IReadOnlyList<DkimRecordInput> Records { get; set; } = [];
+    private List<Row> _rows = [];
+    protected override void OnInitialized() => _rows = Selectors.Select(selector =>
+    {
+        var existing = Records.FirstOrDefault(record => string.Equals(record.Selector, selector, StringComparison.OrdinalIgnoreCase));
+        return new Row { Selector = selector, Type = existing?.Type ?? DkimRecordType.Cname, Value = existing?.Value ?? "" };
+    }).ToList();
+    private void Cancel() => MudDialog.Cancel();
+    private void Save() => MudDialog.Close(DialogResult.Ok(_rows.Select(row => new DkimRecordInput(row.Selector, row.Type, row.Value)).ToList()));
+    private sealed class Row
+    {
+        public string Selector { get; init; } = "";
+        public DkimRecordType Type { get; set; }
+        public string Value { get; set; } = "";
+    }
+}
