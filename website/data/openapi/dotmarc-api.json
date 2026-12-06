@@ -3236,6 +3236,8 @@
                   "domain.mta_sts_changed",
                   "domain.dkim_selectors_changed",
                   "domain.dkim_records_changed",
+                  "baseline.dkim_intent_confirmed",
+                  "baseline.dmarc_intent_confirmed",
                   "domains.reordered",
                   "domains.imported",
                   "domain.groups_changed",
