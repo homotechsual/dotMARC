@@ -30,7 +30,7 @@ internal sealed class ScriptedDnsProviderDetector : IDnsProviderDetector
 
 /// <summary>A provider whose exchange and pushes a test scripts: every push succeeds unless the zone has a result in <see cref="ResultsByZone"/>,
 /// and every call is recorded so a test can see how many exchanges and pushes there were and what was pushed.</summary>
-internal sealed class FakeDnsPushProvider(string providerKey) : IDnsPushProvider
+internal sealed class FakeDnsPushProvider(string providerKey) : IDnsPushProvider, IDkimProviderDiscovery
 {
     public sealed class Session : IDnsPushSession
     {
@@ -42,11 +42,22 @@ internal sealed class FakeDnsPushProvider(string providerKey) : IDnsPushProvider
     public Dictionary<string, DnsPushResult> ResultsByZone { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<(string Zone, IReadOnlyList<DnsRecordChange> Changes)> Pushes { get; } = [];
     public Action<string>? BeforePush { get; set; }
+    public DkimProviderDiscoveryResult DiscoveryResult { get; set; } = new([], true, null);
+    public int DiscoveryCalls { get; private set; }
 
     public Task<bool> IsConfiguredAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
     public Task<string> BuildAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken = default) =>
         Task.FromResult($"https://{providerKey}.example/authorize?state={Uri.EscapeDataString(state)}");
+
+    public Task<string> BuildDkimDiscoveryAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken) =>
+        BuildAuthorizationUrlAsync(state, codeChallenge, redirectUri, cancellationToken);
+
+    public Task<DkimProviderDiscoveryResult> DiscoverDkimAsync(IDnsPushSession session, string zoneName, string domainName, CancellationToken cancellationToken)
+    {
+        DiscoveryCalls++;
+        return Task.FromResult(DiscoveryResult);
+    }
 
     public Task<DnsPushSessionResult> ExchangeAsync(string code, string codeVerifier, string redirectUri, CancellationToken cancellationToken)
     {

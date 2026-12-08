@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Creates the Entra app registration dotMARC uses to push records to Azure DNS, and prints the client ID and secret to
 # enter under Manage > DNS push settings. Run it in Azure Cloud Shell (Bash), or anywhere with bash and a signed-in
-# Azure CLI. Running it again with the same name reuses the app: it adds the redirect URI if it's missing and issues an
+# Azure CLI. Running it again with the same name reuses the app: it adds missing redirect URIs and issues an
 # extra secret, leaving existing secrets working.
 #
 # Usage: create-azure-dns-app.sh <dotmarc-host> [--name <display name>] [--secret-years <years>]
@@ -38,6 +38,7 @@ host="${host#https://}"
 host="${host#http://}"
 host="${host%%/*}"
 redirect_uri="https://${host}/dns-push/azure-dns/callback"
+discovery_redirect_uri="https://${host}/dns-discovery/azure-dns/callback"
 
 command -v az >/dev/null || { echo "The Azure CLI (az) isn't installed. Azure Cloud Shell has it ready to use." >&2; exit 1; }
 tenant_id=$(az account show --query tenantId -o tsv 2>/dev/null) || { echo "Sign in first with: az login" >&2; exit 1; }
@@ -54,13 +55,19 @@ if [[ -n "$existing_app_ids" ]]; then
   # Pushes go into each customer's own tenant, so the app must accept accounts from any organisation.
   az ad app update --id "$app_id" --sign-in-audience AzureADMultipleOrgs --output none
   mapfile -t redirect_uris < <(az ad app show --id "$app_id" --query "web.redirectUris[]" -o tsv)
-  if [[ ! " ${redirect_uris[*]} " == *" ${redirect_uri} "* ]]; then
-    az ad app update --id "$app_id" --web-redirect-uris "${redirect_uris[@]}" "$redirect_uri" --output none
-    echo "Added the redirect URI $redirect_uri."
+  missing_uris=()
+  for required_uri in "$redirect_uri" "$discovery_redirect_uri"; do
+    if [[ ! " ${redirect_uris[*]} " == *" ${required_uri} "* ]]; then
+      missing_uris+=("$required_uri")
+    fi
+  done
+  if [[ ${#missing_uris[@]} -gt 0 ]]; then
+    az ad app update --id "$app_id" --web-redirect-uris "${redirect_uris[@]}" "${missing_uris[@]}" --output none
+    echo "Added redirect URIs: ${missing_uris[*]}."
   fi
 else
   app_id=$(az ad app create --display-name "$display_name" --sign-in-audience AzureADMultipleOrgs \
-    --web-redirect-uris "$redirect_uri" --query appId -o tsv)
+    --web-redirect-uris "$redirect_uri" "$discovery_redirect_uri" --query appId -o tsv)
   echo "Created the app registration '$display_name' ($app_id)."
 fi
 
@@ -85,5 +92,6 @@ Done. In dotMARC, go to Manage > DNS push settings > Azure DNS and enter:
 
 The secret expires in $secret_years year(s) and can't be shown again, so copy it now.
 Redirect URI:  $redirect_uri
+Discovery URI: $discovery_redirect_uri
 Home tenant:   $tenant_id
 EOF

@@ -36,6 +36,42 @@ public sealed class AzureDnsPushProviderTests
             HttpPipelineBuilder.Build(options, new BearerTokenAuthenticationPolicy(credential, "https://management.azure.com/.default"))), handler);
     }
 
+    [Fact]
+    public async Task DiscoveryReadsTxtAndCnamePages()
+    {
+        var (client, handler) = Client(
+            (HttpStatusCode.OK, Subscriptions),
+            (HttpStatusCode.OK, Zone),
+            (HttpStatusCode.OK, """{"value":[{"id":"ZONE_ID/TXT/s._domainkey","name":"s._domainkey","type":"Microsoft.Network/dnsZones/TXT","properties":{"TTL":3600,"TXTRecords":[{"value":["v=DKIM1"]}]}}],"nextLink":"https://management.azure.com/next-txt"}""".Replace("ZONE_ID", ZoneId)),
+            (HttpStatusCode.OK, """{"value":[]}"""),
+            (HttpStatusCode.OK, """{"value":[{"id":"ZONE_ID/CNAME/next._domainkey","name":"next._domainkey","type":"Microsoft.Network/dnsZones/CNAME","properties":{"TTL":3600,"CNAMERecord":{"cname":"target.example."}}}]}""".Replace("ZONE_ID", ZoneId)));
+        var result = await AzureDnsPushProvider.DiscoverDkimAsync(client.Arm, "contoso.com", "contoso.com", default);
+        Assert.True(result.Complete, result.Error);
+        Assert.Equal([new("s", "TXT"), new("next", "CNAME")], result.Records);
+        Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath == "/next-txt");
+    }
+
+    [Fact]
+    public async Task DiscoveryReportsDeniedSubscriptionsAsIncomplete()
+    {
+        var (client, _) = Client((HttpStatusCode.OK, Subscriptions),
+            (HttpStatusCode.Forbidden, """{"error":{"code":"AuthorizationFailed","message":"denied"}}"""));
+        var result = await AzureDnsPushProvider.DiscoverDkimAsync(client.Arm, "contoso.com", "contoso.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("HTTP 403", result.Error);
+    }
+
+    [Fact]
+    public async Task DiscoveryRejectsUntrustedContinuationBeforeSendingCredentials()
+    {
+        var (client, handler) = Client((HttpStatusCode.OK, Subscriptions), (HttpStatusCode.OK, Zone),
+            (HttpStatusCode.OK, """{"value":[],"nextLink":"https://attacker.example/next"}"""));
+        var result = await AzureDnsPushProvider.DiscoverDkimAsync(client.Arm, "contoso.com", "contoso.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("invalid or repeated", result.Error);
+        Assert.DoesNotContain(handler.Requests, request => request.RequestUri!.Host == "attacker.example");
+    }
+
     [Theory]
     [InlineData("*", "", true)]
     [InlineData("Microsoft.Network/dnsZones/*", "", true)]

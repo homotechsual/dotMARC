@@ -20,7 +20,7 @@ namespace DotMarc.DnsPush;
 /// record is gone and the new one hasn't landed yet, so ReplaceRecordAsync never needs
 /// DnsPushOutcome.ReplaceFailedAfterDelete: a failed Change call means nothing changed, full
 /// stop.</summary>
-public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
+public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider, IDkimProviderDiscovery
 {
     private const string AuthorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
     private const string TokenEndpoint = "https://oauth2.googleapis.com/token";
@@ -46,7 +46,13 @@ public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
         return !string.IsNullOrEmpty(settings.ClientId) && settings.ClientSecretConfigured;
     }
 
-    public async Task<string> BuildAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken = default)
+    public Task<string> BuildAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken = default) =>
+        BuildAuthorizationUrlAsync(state, codeChallenge, redirectUri, "https://www.googleapis.com/auth/ndev.clouddns.readwrite", cancellationToken);
+
+    public Task<string> BuildDkimDiscoveryAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken) =>
+        BuildAuthorizationUrlAsync(state, codeChallenge, redirectUri, "https://www.googleapis.com/auth/ndev.clouddns.readonly", cancellationToken);
+
+    private async Task<string> BuildAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, string dnsScope, CancellationToken cancellationToken)
     {
         var settings = await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
         var query = new Dictionary<string, string>
@@ -58,7 +64,7 @@ public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
             // (the narrowest scope Resource Manager's projects.list accepts) for FindZoneAsync's
             // project enumeration below. No access_type/prompt=consent - this flow never requests
             // or needs a refresh token, same as Cloudflare/Azure.
-            ["scope"] = "https://www.googleapis.com/auth/ndev.clouddns.readwrite https://www.googleapis.com/auth/cloudplatformprojects.readonly",
+            ["scope"] = $"{dnsScope} https://www.googleapis.com/auth/cloudplatformprojects.readonly",
             // Without this, a browser with an active Google session silently reuses it - same
             // reasoning as AzureDnsPushProvider's prompt=select_account.
             ["prompt"] = "select_account",
@@ -126,6 +132,111 @@ public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
             return new DnsPushResult(DnsPushOutcome.ProviderError, $"Couldn't reach Google to push the DNS record: {ex.Message} - nothing was changed.");
         }
     }
+
+    public async Task<DkimProviderDiscoveryResult> DiscoverDkimAsync(
+            IDnsPushSession session, string zoneName, string domainName, CancellationToken cancellationToken)
+    {
+        var records = new List<DkimProviderRecord>();
+        if (session is not GoogleSession googleSession)
+            return new(records, false, "That sign-in is not a Google sign-in.");
+        if (!DkimProviderDiscovery.ZoneContainsDomain(zoneName, domainName))
+            return new(records, false, "The selected zone does not contain this domain.");
+
+        try
+        {
+            string? matchedProject = null;
+            string? matchedZone = null;
+            string? projectToken = null;
+            var projectPages = new HashSet<string>(StringComparer.Ordinal);
+            do
+            {
+                var url = $"{ResourceManagerBase}/projects" + (projectToken is null ? "" : $"?pageToken={Uri.EscapeDataString(projectToken)}");
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", googleSession.AccessToken);
+                using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    return new(records, false, $"Google rejected project listing ({(int)response.StatusCode}).");
+                var projects = await response.Content.ReadFromJsonAsync<ProjectsListResponse>(cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (projects is null)
+                    return new(records, false, "Google returned an incomplete project list.");
+                foreach (var project in projects.Projects ?? [])
+                {
+                    if (project is null || string.IsNullOrWhiteSpace(project.ProjectId))
+                        return new(records, false, "Google returned a project without an ID.");
+                    string? zoneToken = null;
+                    var zonePages = new HashSet<string>(StringComparer.Ordinal);
+                    do
+                    {
+                        var zonesUrl = $"{DnsApiBase}/projects/{Uri.EscapeDataString(project.ProjectId)}/managedZones"
+                            + (zoneToken is null ? "" : $"?pageToken={Uri.EscapeDataString(zoneToken)}");
+                        using var zonesRequest = new HttpRequestMessage(HttpMethod.Get, zonesUrl);
+                        zonesRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", googleSession.AccessToken);
+                        using var zonesResponse = await _http.SendAsync(zonesRequest, cancellationToken).ConfigureAwait(false);
+                        if (!zonesResponse.IsSuccessStatusCode)
+                            return new(records, false, $"Google denied zone listing in project {project.ProjectId} ({(int)zonesResponse.StatusCode}).");
+                        var zones = await zonesResponse.Content.ReadFromJsonAsync<ManagedZonesListResponse>(cancellationToken: cancellationToken).ConfigureAwait(false);
+                        if (zones is null)
+                            return new(records, false, $"Google returned an incomplete zone list for project {project.ProjectId}.");
+                        foreach (var zone in zones.ManagedZones ?? [])
+                        {
+                            if (zone is null || string.IsNullOrWhiteSpace(zone.Name) || string.IsNullOrWhiteSpace(zone.DnsName))
+                                return new(records, false, $"Google returned an incomplete zone in project {project.ProjectId}.");
+                            if (string.Equals(zone.Visibility, "private", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            if (zone.Visibility is not null && !string.Equals(zone.Visibility, "public", StringComparison.OrdinalIgnoreCase))
+                                return new(records, false, $"Google returned an unknown zone visibility in project {project.ProjectId}.");
+                            if (!string.Equals(zone.DnsName.TrimEnd('.'), zoneName.TrimEnd('.'), StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            if (matchedZone is not null)
+                                return new(records, false, $"More than one accessible Google DNS zone is named {zoneName}.");
+                            matchedProject = project.ProjectId;
+                            matchedZone = zone.Name;
+                        }
+                        zoneToken = zones.NextPageToken;
+                        if (!string.IsNullOrEmpty(zoneToken) && !zonePages.Add(zoneToken))
+                            return new(records, false, $"Google repeated a zone page in project {project.ProjectId}.");
+                    } while (!string.IsNullOrEmpty(zoneToken));
+                }
+                projectToken = projects.NextPageToken;
+                if (!string.IsNullOrEmpty(projectToken) && !projectPages.Add(projectToken))
+                    return new(records, false, "Google repeated a project page.");
+            } while (!string.IsNullOrEmpty(projectToken));
+
+            if (matchedZone is null || matchedProject is null)
+                return new(records, false, $"Google DNS zone {zoneName} was not found in the accessible projects.");
+
+            string? recordToken = null;
+            var recordPages = new HashSet<string>(StringComparer.Ordinal);
+            do
+            {
+                var url = $"{DnsApiBase}/projects/{Uri.EscapeDataString(matchedProject)}/managedZones/{Uri.EscapeDataString(matchedZone)}/rrsets"
+                    + (recordToken is null ? "" : $"?pageToken={Uri.EscapeDataString(recordToken)}");
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", googleSession.AccessToken);
+                using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    return new(records, false, $"Google rejected record listing ({(int)response.StatusCode}).");
+                var page = await response.Content.ReadFromJsonAsync<DkimRecordsPage>(cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (page is null || page.Rrsets?.Any(record => record is null || string.IsNullOrWhiteSpace(record.Name) || string.IsNullOrWhiteSpace(record.Type)) == true)
+                    return new(records, false, "Google returned an incomplete record page.");
+                foreach (var record in page.Rrsets ?? [])
+                    if (DkimProviderDiscovery.Match(domainName, record!.Name!, record.Type!) is { } match)
+                        records.Add(match);
+                recordToken = page.NextPageToken;
+                if (!string.IsNullOrEmpty(recordToken) && !recordPages.Add(recordToken))
+                    return new(records, false, "Google repeated a record page.");
+            } while (!string.IsNullOrEmpty(recordToken));
+            return new(records.Distinct().ToList(), true, null);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return new(records, false, $"Google DNS discovery failed: {exception.Message}");
+        }
+    }
+
+    private sealed record DkimApiRecord([property: JsonPropertyName("name")] string? Name, [property: JsonPropertyName("type")] string? Type);
+    private sealed record DkimRecordsPage([property: JsonPropertyName("rrsets")] List<DkimApiRecord?>? Rrsets,
+        [property: JsonPropertyName("nextPageToken")] string? NextPageToken);
 
     private async Task<DnsPushResult> PushOneChangeAsync(DnsRecordChange change, string accessToken, CancellationToken cancellationToken)
     {
@@ -410,7 +521,8 @@ public sealed class GoogleCloudDnsPushProvider : IDnsPushProvider
         [property: JsonPropertyName("nextPageToken")] string? NextPageToken);
     private sealed record ManagedZoneEntry(
         [property: JsonPropertyName("name")] string Name,
-        [property: JsonPropertyName("dnsName")] string DnsName);
+        [property: JsonPropertyName("dnsName")] string DnsName,
+        [property: JsonPropertyName("visibility")] string? Visibility = null);
     private sealed record RrsetsListResponse([property: JsonPropertyName("rrsets")] List<ResourceRecordSet>? Rrsets);
     private sealed record ResourceRecordSet(
         [property: JsonPropertyName("name")] string Name,

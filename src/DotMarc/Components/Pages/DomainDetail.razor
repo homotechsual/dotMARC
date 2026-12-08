@@ -1907,7 +1907,8 @@ else
             if (!await MayChangeDomainAsync(suggestionsDb, Permission.DomainsEdit)) return null;
             try
             {
-                observed = await DkimObservedSelectors.GetAsync(suggestionsDb, _domain!.Id);
+                var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+                observed = await DkimObservedSelectors.GetAsync(suggestionsDb, _domain!.Id, PortalData.ScopedGroupIds(user));
             }
             catch (Exception exception) when (exception is Npgsql.NpgsqlException or InvalidOperationException)
             {
@@ -1915,9 +1916,12 @@ else
                 suggestionsError = "Could not load report-observed suggestions. Manual selector editing is still available.";
             }
         }
+        var discoveryProvider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
         var parameters = new DialogParameters<ConfigureDkimSelectorsDialog>
         {
             { x => x.DomainName, DomainName },
+            { x => x.DomainId, _domain.Id },
+            { x => x.DiscoveryProvider, discoveryProvider is IDkimProviderDiscovery ? discoveryProvider.ProviderKey : null },
             { x => x.CurrentSelectors, DkimSelectorResolver.Resolve(_domain!).ToList() },
             { x => x.GroupSelectors, DkimSelectorResolver.FromGroups(_domain!).ToList() },
             { x => x.InheritGroupSelectors, _domain!.Groups.Count > 0 && !DkimSelectorResolver.HasDomainOverride(_domain) },

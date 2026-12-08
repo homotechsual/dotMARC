@@ -729,6 +729,71 @@ app.MapGet("/audit/export", async (HttpContext httpContext, IDbContextFactory<Do
     await DotMarc.Audit.AuditCsv.WriteAsync(writer, entries, httpContext.RequestAborted);
 }).RequireAuthorization(nameof(Permission.AuditView));
 
+app.MapGet("/dns-discovery/{provider}/start", async (
+    string provider, int domainId, string? pushId, HttpContext httpContext, IEnumerable<IDnsPushProvider> pushProviders,
+    DnsPushStateProtector stateProtector, IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory) =>
+{
+    if (!DnsPushStartGuard.IsFromThisSite(httpContext.Request) || !Guid.TryParse(pushId, out var requestId))
+        return Results.BadRequest();
+    if (DotMarc.Portal.ClientPortalGate.IsPortalUser(httpContext.User)
+        || !(await authorizationService.AuthorizeAsync(httpContext.User, nameof(Permission.DomainsEdit))).Succeeded)
+        return Results.Forbid();
+    var owner = DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User));
+    if (owner is null) return Results.Forbid();
+    await using var context = await dbContextFactory.CreateDbContextAsync(httpContext.RequestAborted);
+    var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
+    if (!await context.Domains.AnyAsync(domain => domain.Id == domainId
+        && (scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id))), httpContext.RequestAborted))
+        return Results.NotFound();
+    var pushProvider = await pushProviders.FindConfiguredAsync(provider, httpContext.RequestAborted);
+    if (pushProvider is not IDkimProviderDiscovery discovery) return Results.NotFound();
+    var (verifier, challenge) = PkceGenerator.Generate();
+    var protectedState = stateProtector.Protect(domainId, "dkim-discovery", verifier, DateTimeOffset.UtcNow,
+        $"{provider}|{owner}", requestId.ToString());
+    var redirectUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/dns-discovery/{provider}/callback";
+    return Results.Redirect(await discovery.BuildDkimDiscoveryAuthorizationUrlAsync(protectedState, challenge, redirectUri, httpContext.RequestAborted));
+});
+
+app.MapGet("/dns-discovery/{provider}/callback", async (
+    string provider, string? code, string? state, string? error, HttpContext httpContext, IEnumerable<IDnsPushProvider> pushProviders,
+    DnsPushStateProtector stateProtector, IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory,
+    IDnsProviderDetector detector, ILogger<Program> logger, AppTitle appTitle) =>
+{
+    var decoded = state is null ? null : stateProtector.Unprotect(state, DateTimeOffset.UtcNow);
+    IResult Fail(string message) => DkimDiscoveryPopupResult.Close(new([], false, message), decoded?.PushId, appTitle);
+    var owner = DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User));
+    if (decoded is null || decoded.PushTarget != "dkim-discovery" || decoded.BatchId is not null || owner is null
+        || decoded.Payload != $"{provider}|{owner}" || !Guid.TryParse(decoded.PushId, out _)
+        || DotMarc.Portal.ClientPortalGate.IsPortalUser(httpContext.User)
+        || !(await authorizationService.AuthorizeAsync(httpContext.User, nameof(Permission.DomainsEdit))).Succeeded)
+        return Fail("Discovery expired or is no longer authorized. Start again from the domain.");
+    await using var context = await dbContextFactory.CreateDbContextAsync(httpContext.RequestAborted);
+    var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
+    var domain = await context.Domains.AsNoTracking().Where(candidate => candidate.Id == decoded.DomainId
+        && (scope.Count == 0 || candidate.Groups.Any(group => scope.Contains(group.Id))))
+        .Select(candidate => candidate.Name).SingleOrDefaultAsync(httpContext.RequestAborted);
+    if (domain is null) return Fail("The domain is no longer accessible.");
+    if (error is not null || string.IsNullOrEmpty(code)) return Fail("DNS provider sign-in was cancelled or failed.");
+    var pushProvider = await pushProviders.FindConfiguredAsync(provider, httpContext.RequestAborted);
+    if (pushProvider is not IDkimProviderDiscovery discovery) return Fail("The DNS provider is not configured for discovery.");
+    try
+    {
+        var detection = await detector.DetectAsync(domain, httpContext.RequestAborted);
+        if (!string.Equals(detection.Provider.ToProviderKey(), provider, StringComparison.OrdinalIgnoreCase))
+            return Fail("The domain's current DNS provider does not match the authorized provider.");
+        var redirectUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/dns-discovery/{provider}/callback";
+        var exchange = await pushProvider.ExchangeAsync(code, decoded.CodeVerifier, redirectUri, httpContext.RequestAborted);
+        if (exchange.Session is not { } session) return Fail(exchange.Failure?.DetailMessage ?? "The DNS provider sign-in did not produce a session.");
+        var result = await discovery.DiscoverDkimAsync(session, detection.ZoneName, domain, httpContext.RequestAborted);
+        return DkimDiscoveryPopupResult.Close(result, decoded.PushId, appTitle);
+    }
+    catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException)
+    {
+        logger.LogWarning(exception, "DKIM provider discovery failed for domain {DomainId}", decoded.DomainId);
+        return Fail("DNS provider discovery failed. Existing selectors were not changed.");
+    }
+});
+
 app.MapGet("/dns-push/{provider}/start", async (
     string provider, int domainId, string target, string? payload, string? pushId, HttpContext httpContext,
     IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector, DnsPushReviewReceiptProtector reviewReceipts,

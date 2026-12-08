@@ -24,7 +24,7 @@
         <MudText Typo="Typo.h5" Class="mb-4">Cloudflare</MudText>
         <MudGrid>
             <MudItem xs="12" md="6">
-                <FieldWithHelp Topic="Cloudflare client ID" Help="@($"From the OAuth client registered in Cloudflare, with this redirect URL: {CallbackUrl("cloudflare")}")">
+                <FieldWithHelp Topic="Cloudflare client ID" Help="@($"From the OAuth client registered in Cloudflare, with redirect URLs {CallbackUrl("cloudflare")} and {DiscoveryCallbackUrl("cloudflare")}.")">
 <MudTextField Label="Client ID" @bind-Value="_cloudflareSettings.ClientId" Variant="Variant.Outlined" />
 </FieldWithHelp>
             </MudItem>
@@ -45,7 +45,7 @@
         <MudText Typo="Typo.h5" Class="mb-4">Azure DNS</MudText>
         <MudGrid>
             <MudItem xs="12" md="6">
-                <FieldWithHelp Topic="Azure DNS client ID" Help="@($"The Application (client) ID of the Entra app registration, with this Web redirect URI: {CallbackUrl("azure-dns")}")">
+                <FieldWithHelp Topic="Azure DNS client ID" Help="@($"The Application (client) ID of the Entra app registration, with Web redirect URIs {CallbackUrl("azure-dns")} and {DiscoveryCallbackUrl("azure-dns")}.")">
 <MudTextField Label="Client ID" @bind-Value="_azureDnsSettings.ClientId" Variant="Variant.Outlined" />
 </FieldWithHelp>
             </MudItem>
@@ -66,7 +66,7 @@
         <MudText Typo="Typo.h5" Class="mb-4">Google Cloud DNS</MudText>
         <MudGrid>
             <MudItem xs="12" md="6">
-                <FieldWithHelp Topic="Google Cloud DNS client ID" Help="@($"The OAuth client ID (Web application) created in Google Cloud, with this redirect URI: {CallbackUrl("google-cloud-dns")}")">
+                <FieldWithHelp Topic="Google Cloud DNS client ID" Help="@($"The OAuth client ID (Web application) created in Google Cloud, with redirect URIs {CallbackUrl("google-cloud-dns")} and {DiscoveryCallbackUrl("google-cloud-dns")}.")">
 <MudTextField Label="Client ID" @bind-Value="_googleCloudDnsSettings.ClientId" Variant="Variant.Outlined" />
 </FieldWithHelp>
             </MudItem>
@@ -105,6 +105,7 @@
 @code {
     /// <summary>This site's callback for a provider's OAuth redirect, as its app registration needs it.</summary>
     private string CallbackUrl(string provider) => $"{Navigation.BaseUri.TrimEnd('/')}/dns-push/{provider}/callback";
+    private string DiscoveryCallbackUrl(string provider) => $"{Navigation.BaseUri.TrimEnd('/')}/dns-discovery/{provider}/callback";
 
     private CloudflareDnsSettings? _cloudflareSettings;
     private AzureDnsSettings? _azureDnsSettings;

@@ -20,13 +20,15 @@ A message can fail SPF or DKIM individually and still pass DMARC (it only needs 
 
 ### Report-observed DKIM selectors
 
-Open a domain's **Overview > DKIM > Configure selectors** to see selectors observed in its retained DMARC report authentication details. Only DKIM signatures whose signing domain exactly matches the monitored domain are included (case and a trailing DNS dot are ignored). A parent, child or third-party signing domain is not counted, even if DMARC relaxed alignment would accept it.
+Open a domain's **Overview > DKIM > Configure selectors** to see selectors observed in accessible retained DMARC reports. Only DKIM signatures whose signing domain exactly matches the selected domain are included (case and a trailing DNS dot are ignored). Reports for other accessible domains, including subdomains, can contribute when the signature uses the selected signing domain. Signatures using a different signing domain are not counted, even if DMARC relaxed alignment would accept them.
 
 Each suggestion shows the number of messages that used the selector and the latest report period end in UTC, not the time dotMARC received the report. Duplicate signatures using the same selector in one aggregate record count its messages only once. A message signed with different selectors can contribute to each selector's count. Failed signatures are included as evidence of use, not proof that the key is currently valid.
 
 Choose **Add selector** to append it to the editable draft without replacing your existing selectors or stored records. Nothing is saved until **Save**, and **Cancel** discards the additions. Existing selectors are not automatically removed or refreshed from reports; manual configuration stays authoritative. Empty or malformed selectors are not suggested. Old reports without parsed authentication details, or domains without reports, may have no suggestions.
 
-This is not provider-wide key discovery, automatic selector maintenance or a DNS publishing action. Known inbox-provider prefills for an empty selector list remain editable independently of report evidence.
+**Find provider records** signs in to the detected, configured Cloudflare, Azure DNS or Google Cloud DNS provider and lists TXT and CNAME names under the domain's `_domainkey` namespace in the accessible zone. This uses read-only Cloudflare and Google DNS scopes; Azure uses the signed-in user's existing delegated Azure permissions. A denied or incomplete listing is identified instead of being presented as an empty inventory. Provider results and report observations are separate evidence; neither proves a key is usable. Other delegated zones may be inaccessible or absent from the listing, and ordinary DNS queries cannot enumerate all selectors. Wildcards are shown separately and do not establish that explicit selectors are absent or revoked.
+
+Provider discovery is a suggestion, not automatic maintenance or a DNS publishing action. It never adds or removes configured selectors until you choose an addition and save; retiring rotated selectors remains an administrator decision. Known inbox-provider prefills for an empty selector list remain editable independently of report evidence.
 
 ## The DMARC record
 

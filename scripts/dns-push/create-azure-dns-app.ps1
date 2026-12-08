@@ -6,7 +6,7 @@ enter under Manage > DNS push settings.
 .DESCRIPTION
 The PowerShell equivalent of create-azure-dns-app.sh, for Windows, macOS and Linux. Needs the Azure CLI (az), signed in
 with: az login. Azure Cloud Shell has both ready to use. Running it again with the same name reuses the app: it adds
-the redirect URI if it's missing and issues an extra secret, leaving existing secrets working.
+missing redirect URIs and issues an extra secret, leaving existing secrets working.
 
 .PARAMETER DotmarcHost
 Your dotMARC hostname, on its own or pasted as a URL.
@@ -61,6 +61,8 @@ function Invoke-Az {
 # Accept the host on its own or pasted as a URL.
 $hostName = ($DotmarcHost -replace '^https?://', '') -replace '/.*$', ''
 $redirectUri = "https://$hostName/dns-push/azure-dns/callback"
+$discoveryRedirectUri = "https://$hostName/dns-discovery/azure-dns/callback"
+$requiredUris = @($redirectUri, $discoveryRedirectUri)
 
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
     throw "The Azure CLI (az) isn't installed. Azure Cloud Shell has it ready to use."
@@ -83,14 +85,15 @@ if ($existingAppIds.Count -eq 1) {
     # Pushes go into each customer's own tenant, so the app must accept accounts from any organisation.
     Invoke-Az ad app update --id $appId --sign-in-audience AzureADMultipleOrgs --output none | Out-Null
     $redirectUris = @((Invoke-Az ad app show --id $appId --query 'web.redirectUris[]' -o tsv) -split '\s+' | Where-Object { $_ })
-    if ($redirectUris -notcontains $redirectUri) {
-        $allUris = @($redirectUris) + $redirectUri
+    $missingUris = @($requiredUris | Where-Object { $redirectUris -notcontains $_ })
+    if ($missingUris.Count -gt 0) {
+        $allUris = @($redirectUris) + $missingUris
         Invoke-Az ad app update --id $appId --web-redirect-uris @allUris --output none | Out-Null
-        Write-Host "Added the redirect URI $redirectUri."
+        Write-Host "Added redirect URIs: $($missingUris -join ', ')."
     }
 }
 else {
-    $appId = Invoke-Az ad app create --display-name $Name --sign-in-audience AzureADMultipleOrgs --web-redirect-uris $redirectUri --query appId -o tsv
+    $appId = Invoke-Az ad app create --display-name $Name --sign-in-audience AzureADMultipleOrgs --web-redirect-uris @requiredUris --query appId -o tsv
     Write-Host "Created the app registration '$Name' ($appId)."
 }
 
@@ -115,5 +118,6 @@ Done. In dotMARC, go to Manage > DNS push settings > Azure DNS and enter:
 
 The secret expires in $SecretYears year(s) and can't be shown again, so copy it now.
 Redirect URI:  $redirectUri
+Discovery URI: $discoveryRedirectUri
 Home tenant:   $tenantId
 "@

@@ -49,6 +49,71 @@ public sealed class CloudflareDnsPushProviderTests : IAsyncLifetime
 
     private sealed record ForeignSession : IDnsPushSession;
 
+    [Fact]
+    public async Task DiscoveryRequestsReadOnlyScopes()
+    {
+        var provider = await CreateProviderAsync(new FakeHttpMessageHandler());
+        var url = await provider.BuildDkimDiscoveryAuthorizationUrlAsync("state", "challenge", "https://dotmarc.example/callback", default);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(url).Query);
+        Assert.Equal("zone.read dns.read", query["scope"].ToString());
+    }
+
+    [Fact]
+    public async Task DiscoveryFindsZoneOnLaterPage()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""",
+            """{"success":true,"result":[],"result_info":{"page":1,"total_pages":2}}""",
+            """{"success":true,"result":[{"id":"zone1","name":"example.com"}],"result_info":{"page":2,"total_pages":2}}""",
+            """{"success":true,"result":[],"result_info":{"page":1,"total_pages":0}}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.True(result.Complete, result.Error);
+        Assert.Empty(result.Records);
+        Assert.Contains("page=2", handler.Requests[2].RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task DiscoveryReadsEveryPageAndKeepsOnlyDomainKeyRecords()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""", """{"success":true,"result":[{"id":"zone1","name":"example.com"}],"result_info":{"page":1,"total_pages":1}}""",
+            """{"success":true,"result":[{"name":"s._domainkey.example.com","type":"TXT"},{"name":"s._domainkey.other.example.com","type":"TXT"}],"result_info":{"page":1,"total_pages":2}}""",
+            """{"success":true,"result":[{"name":"next._domainkey.example.com","type":"CNAME"},{"name":"*._domainkey.example.com","type":"TXT"}],"result_info":{"page":2,"total_pages":2}}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.True(result.Complete);
+        Assert.Null(result.Error);
+        Assert.Equal([new("s", "TXT"), new("next", "CNAME"), new("*", "TXT")], result.Records);
+        Assert.Contains("page=2", handler.Requests.Last().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task DiscoverySurfacesIncompletePaginationWithoutDiscardingEvidence()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""", """{"success":true,"result":[{"id":"zone1","name":"example.com"}],"result_info":{"page":1,"total_pages":1}}""",
+            """{"success":true,"result":[{"name":"s._domainkey.example.com","type":"TXT"}],"result_info":{"page":1,"total_pages":2}}""",
+            """{"success":true,"result":[],"result_info":{"page":2}}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.False(result.Complete);
+        Assert.NotNull(result.Error);
+        Assert.Equal([new("s", "TXT")], result.Records);
+    }
+
     [Theory]
     [InlineData(false, true, DnsPushOutcome.Pushed)]
     [InlineData(true, true, DnsPushOutcome.ProviderError)]

@@ -20,7 +20,7 @@ namespace DotMarc.DnsPush;
 /// the end-user's push-time token is ever persisted" contract as CloudflareDnsPushProvider. The
 /// app's own OAuth client credentials are DB-backed (AzureDnsSettings/ISecretStore), read fresh
 /// per call.</summary>
-public sealed class AzureDnsPushProvider : IDnsPushProvider
+public sealed class AzureDnsPushProvider : IDnsPushProvider, IDkimProviderDiscovery
 {
     private const string Scope = "https://management.azure.com/user_impersonation";
 
@@ -67,6 +67,9 @@ public sealed class AzureDnsPushProvider : IDnsPushProvider
         return "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize?" +
             string.Join('&', query.Select(kv => $"{kv.Key}={Uri.EscapeDataString(kv.Value)}"));
     }
+
+    public Task<string> BuildDkimDiscoveryAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken) =>
+        BuildAuthorizationUrlAsync(state, codeChallenge, redirectUri, cancellationToken);
 
     /// <summary>Holds the Azure Resource Manager client built from the signed-in user's token between pushes. In memory only; never stored,
     /// logged or put in a message.</summary>
@@ -120,6 +123,91 @@ public sealed class AzureDnsPushProvider : IDnsPushProvider
 
         return await PushChangesAsync(azureSession.ArmClient, azureSession.PermissionsPipeline, changes, cancellationToken).ConfigureAwait(false);
     }
+
+    public Task<DkimProviderDiscoveryResult> DiscoverDkimAsync(
+        IDnsPushSession session, string zoneName, string domainName, CancellationToken cancellationToken) =>
+        session is AzureSession azureSession
+            ? DiscoverDkimAsync(azureSession.ArmClient, zoneName, domainName, cancellationToken)
+            : Task.FromResult(new DkimProviderDiscoveryResult([], false, "That sign-in is not an Azure sign-in."));
+
+    internal static async Task<DkimProviderDiscoveryResult> DiscoverDkimAsync(
+        ArmClient armClient, string zoneName, string domainName, CancellationToken cancellationToken)
+    {
+        var records = new List<DkimProviderRecord>();
+        if (!DkimProviderDiscovery.ZoneContainsDomain(zoneName, domainName))
+            return new(records, false, "The selected zone does not contain this domain.");
+        try
+        {
+            DnsZoneResource? match = null;
+            var subscriptionPages = new HashSet<string>(StringComparer.Ordinal);
+            await foreach (var subscriptions in armClient.GetSubscriptions().GetAllAsync(cancellationToken).AsPages().ConfigureAwait(false))
+            {
+                foreach (var subscription in subscriptions.Values)
+                {
+                    var zonePages = new HashSet<string>(StringComparer.Ordinal);
+                    await foreach (var zones in subscription.GetDnsZonesAsync(cancellationToken: cancellationToken).AsPages().ConfigureAwait(false))
+                    {
+                        foreach (var zone in zones.Values)
+                        {
+                            if (!string.Equals(zone.Data.Name, zoneName, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            if (match is not null && match.Id != zone.Id)
+                                return new(records, false, $"More than one accessible Azure DNS zone is named {zoneName}.");
+                            match = zone;
+                        }
+                        if (!ValidDiscoveryContinuation(zones.ContinuationToken, zonePages))
+                            return new(records, false, "Azure returned an invalid or repeated zone page.");
+                    }
+                }
+                if (!ValidDiscoveryContinuation(subscriptions.ContinuationToken, subscriptionPages))
+                    return new(records, false, "Azure returned an invalid or repeated subscription page.");
+            }
+            if (match is null)
+                return new(records, false, $"Azure DNS zone {zoneName} was not found in the accessible subscriptions.");
+
+            var txtPages = new HashSet<string>(StringComparer.Ordinal);
+            await foreach (var page in match.GetDnsTxtRecords().GetAllAsync(cancellationToken: cancellationToken).AsPages().ConfigureAwait(false))
+            {
+                foreach (var record in page.Values)
+                {
+                    if (string.IsNullOrWhiteSpace(record.Data.Name))
+                        return new(records, false, "Azure returned a TXT record without a name.");
+                    if (DkimProviderDiscovery.Match(domainName, $"{record.Data.Name}.{zoneName.TrimEnd('.')}", "TXT") is { } selector)
+                        records.Add(selector);
+                }
+                if (!ValidDiscoveryContinuation(page.ContinuationToken, txtPages))
+                    return new(records, false, "Azure returned an invalid or repeated TXT record page.");
+            }
+            var cnamePages = new HashSet<string>(StringComparer.Ordinal);
+            await foreach (var page in match.GetDnsCnameRecords().GetAllAsync(cancellationToken: cancellationToken).AsPages().ConfigureAwait(false))
+            {
+                foreach (var record in page.Values)
+                {
+                    if (string.IsNullOrWhiteSpace(record.Data.Name))
+                        return new(records, false, "Azure returned a CNAME record without a name.");
+                    if (DkimProviderDiscovery.Match(domainName, $"{record.Data.Name}.{zoneName.TrimEnd('.')}", "CNAME") is { } selector)
+                        records.Add(selector);
+                }
+                if (!ValidDiscoveryContinuation(page.ContinuationToken, cnamePages))
+                    return new(records, false, "Azure returned an invalid or repeated CNAME record page.");
+            }
+
+            return new(records.Distinct().ToList(), true, null);
+        }
+        catch (RequestFailedException exception)
+        {
+            return new(records, false, $"Azure DNS discovery could not list all subscriptions, zones or records (HTTP {exception.Status}).");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new(records, false, "Azure DNS discovery timed out before the inventory was complete.");
+        }
+    }
+
+    private static bool ValidDiscoveryContinuation(string? token, HashSet<string> visited) =>
+        token is null || Uri.TryCreate(token, UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Equals("management.azure.com", StringComparison.OrdinalIgnoreCase)
+            && uri.IsDefaultPort && uri.UserInfo.Length == 0 && visited.Add(token);
 
     internal static async Task<DnsPushResult> PushChangesAsync(ArmClient armClient, HttpPipeline permissionsPipeline,
         IReadOnlyList<DnsRecordChange> changes, CancellationToken cancellationToken)

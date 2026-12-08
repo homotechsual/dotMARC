@@ -22,6 +22,23 @@ public sealed class DemoDnsPushTests
         Assert.Equal("signed+state/value", Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(url.Query)["state"]);
     }
 
+    [Fact]
+    public async Task DemoDiscoveryListsOnlySimulatedRecordsAndReportsIncompleteInventory()
+    {
+        var records = new DemoDnsRecords();
+        records.Set(new(DnsRecordChangeKind.Create, "TXT", "s._domainkey.example.com", "v=DKIM1", null, "example.com"));
+        records.Set(new(DnsRecordChangeKind.Create, "CNAME", "*._domainkey.example.com", "target.example", null, "example.com"));
+        records.Set(new(DnsRecordChangeKind.Create, "TXT", "other._domainkey.other.example.com", "v=DKIM1", null, "example.com"));
+        var provider = new DemoDnsPushProvider("cloudflare", records);
+        var session = await provider.ExchangeAsync("demo-code", "", "", CancellationToken.None);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", CancellationToken.None);
+        Assert.False(result.Complete);
+        Assert.Contains("not a live DNS zone", result.Error);
+        Assert.Equal([new("*", "CNAME"), new("s", "TXT")], result.Records.OrderBy(record => record.Selector));
+        var other = new DemoDnsPushProvider("azure-dns", records);
+        Assert.False((await other.DiscoverDkimAsync(session.Session!, "example.com", "example.com", CancellationToken.None)).Complete);
+    }
+
     [Collection("Postgres")]
     public sealed class DemoDmarcLookupTests(PostgresContainerFixture fixture)
     {

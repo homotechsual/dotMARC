@@ -74,6 +74,67 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task DiscoveryRechecksOwnerPermissionsAndDomainScopeAtCallback()
+    {
+        using var admin = await SignInAsync("admin");
+        using var viewer = await SignInAsync("viewer");
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var domain = await db.Domains.SingleAsync(candidate => candidate.Name == "shop.aurora-retail.example");
+        var expired = await admin.GetStringAsync("/dns-discovery/cloudflare/callback?state=invalid");
+        Assert.Contains("no longer authorized", expired);
+        Assert.Contains("Close this window", expired);
+        Assert.DoesNotContain("window.close()", expired);
+        var requestId = Guid.NewGuid();
+        _bulkProvider.Result = new(DetectedDnsProvider.Cloudflare, domain.Name, []);
+        _dnsPush.DiscoveryResult = new([new("selector1", "CNAME")], true, null);
+
+        using var crossOrigin = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={domain.Id}&pushId={requestId}");
+        crossOrigin.Headers.Add("Sec-Fetch-Site", "cross-site");
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.SendAsync(crossOrigin)).StatusCode);
+
+        using var start = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={domain.Id}&pushId={requestId}");
+        start.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var response = await admin.SendAsync(start);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var state = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(response.Headers.Location!.Query)["state"].ToString();
+        var callback = $"/dns-discovery/cloudflare/callback?code=code&state={Uri.EscapeDataString(state)}";
+
+        var otherUserResult = await viewer.GetStringAsync(callback);
+        Assert.Contains("no longer authorized", otherUserResult);
+        Assert.Equal(0, _dnsPush.DiscoveryCalls);
+
+        var viewerAccess = await db.UserAccesses.Include(user => user.Role).SingleAsync(user => user.Email == DemoDataSeeder.ViewerEmail);
+        viewerAccess.Role.Permissions.Add(Permission.DomainsEdit);
+        var hidden = new Domain { Name = "hidden-discovery.example", Groups = [new Group { Name = "Hidden discovery" }] };
+        db.Domains.Add(hidden);
+        await db.SaveChangesAsync();
+        using var hiddenStart = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={hidden.Id}&pushId={Guid.NewGuid()}");
+        hiddenStart.Headers.Add("Sec-Fetch-Site", "same-origin");
+        Assert.Equal(HttpStatusCode.NotFound, (await viewer.SendAsync(hiddenStart)).StatusCode);
+
+        var visibleGroup = await db.Groups.SingleAsync(group => group.Name == "Aurora Retail");
+        var scoped = new Domain { Name = "scoped-discovery.example", Groups = [visibleGroup] };
+        db.Domains.Add(scoped);
+        await db.SaveChangesAsync();
+        using var scopedStart = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={scoped.Id}&pushId={Guid.NewGuid()}");
+        scopedStart.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var scopedResponse = await viewer.SendAsync(scopedStart);
+        Assert.Equal(HttpStatusCode.Redirect, scopedResponse.StatusCode);
+        var scopedState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(scopedResponse.Headers.Location!.Query)["state"].ToString();
+        scoped.Groups.Clear();
+        await db.SaveChangesAsync();
+        var removedScope = await viewer.GetStringAsync($"/dns-discovery/cloudflare/callback?code=code&state={Uri.EscapeDataString(scopedState)}");
+        Assert.Contains("no longer accessible", removedScope);
+        Assert.Equal(0, _dnsPush.DiscoveryCalls);
+
+        var result = await admin.GetStringAsync(callback);
+        Assert.Contains("selector1", result);
+        Assert.Contains("CNAME", result);
+        Assert.Equal(1, _dnsPush.DiscoveryCalls);
+        Assert.Empty(_dnsPush.Pushes);
+    }
+
+    [Fact]
     public async Task SystemTargetChangeImmediatelyFlagsValidRecordsAndKeepsOverridesAndValidityDistinct()
     {
         using var client = await SignInAsync("admin");

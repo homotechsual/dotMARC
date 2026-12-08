@@ -49,6 +49,77 @@ public sealed class GoogleCloudDnsPushProviderTests : IAsyncLifetime
 
     private sealed record ForeignSession : IDnsPushSession;
 
+    [Fact]
+    public async Task DiscoveryRequestsReadOnlyScopes()
+    {
+        var provider = await CreateProviderAsync(new FakeHttpMessageHandler());
+        var url = await provider.BuildDkimDiscoveryAuthorizationUrlAsync("state", "challenge", "https://dotmarc.example/callback", default);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(url).Query);
+        Assert.Equal("https://www.googleapis.com/auth/ndev.clouddns.readonly https://www.googleapis.com/auth/cloudplatformprojects.readonly",
+            query["scope"].ToString());
+    }
+
+    [Fact]
+    public async Task DiscoveryReportsRepeatedRecordPageAndPreservesEvidence()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""",
+            """{"projects":[{"projectId":"p1"}]}""",
+            """{"managedZones":[{"name":"z1","dnsName":"example.com."}]}""",
+            """{"rrsets":[{"name":"s._domainkey.example.com.","type":"TXT"}],"nextPageToken":"same"}""",
+            """{"rrsets":[],"nextPageToken":"same"}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("repeated a record page", result.Error);
+        Assert.Equal([new("s", "TXT")], result.Records);
+    }
+
+    [Fact]
+    public async Task DiscoveryReadsProjectZoneAndRecordPages()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""",
+            """{"projects":[{"projectId":"p1"}],"nextPageToken":"project-next"}""",
+            """{"managedZones":[],"nextPageToken":"zone-next"}""",
+            """{"managedZones":[{"name":"z1","dnsName":"example.com."}]}""",
+            """{"projects":[{"projectId":"p2"}]}""",
+            """{"managedZones":[]}""",
+            """{"rrsets":[{"name":"s._domainkey.example.com.","type":"TXT"}],"nextPageToken":"record-next"}""",
+            """{"rrsets":[{"name":"next._domainkey.example.com.","type":"CNAME"},{"name":"s._domainkey.other.example.com.","type":"TXT"}]}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.True(result.Complete);
+        Assert.Equal([new("s", "TXT"), new("next", "CNAME")], result.Records);
+        Assert.Contains("pageToken=record-next", handler.Requests.Last().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task DiscoveryDoesNotTreatInaccessibleProjectAsComplete()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.ResponseBodies.Enqueue("""{"access_token":"token"}""");
+        handler.ResponseBodies.Enqueue("""{"projects":[{"projectId":"p1"}]}""");
+        handler.ResponseBodies.Enqueue("{}");
+        handler.StatusCodes.Enqueue(System.Net.HttpStatusCode.OK);
+        handler.StatusCodes.Enqueue(System.Net.HttpStatusCode.OK);
+        handler.StatusCodes.Enqueue(System.Net.HttpStatusCode.Forbidden);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("denied zone listing", result.Error);
+        Assert.Empty(result.Records);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -16,16 +16,28 @@ public sealed class DemoDnsRecords
     public string? Get(string type, string name) => _values.GetValueOrDefault((type, name));
     public string GetOrAdd(string type, string name, string value) => _values.GetOrAdd((type, name), value);
     public void Set(DnsRecordChange change) => _values[(change.RecordType, change.Name)] = change.DesiredValue;
+    public IReadOnlyList<DkimProviderRecord> DkimRecords(string domainName) =>
+        _values.Keys.Select(key => DkimProviderDiscovery.Match(domainName, key.Name, key.Type))
+            .OfType<DkimProviderRecord>().Distinct().ToList();
     public void Clear() => _values.Clear();
 }
 
-public sealed class DemoDnsPushProvider(string providerKey, DemoDnsRecords records) : IDnsPushProvider
+public sealed class DemoDnsPushProvider(string providerKey, DemoDnsRecords records) : IDnsPushProvider, IDkimProviderDiscovery
 {
     private sealed record Session(string Provider) : IDnsPushSession;
     public string ProviderKey => providerKey;
     public Task<bool> IsConfiguredAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
     public Task<string> BuildAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken = default) =>
         Task.FromResult($"{redirectUri}?code=demo-code&state={Uri.EscapeDataString(state)}");
+    public Task<string> BuildDkimDiscoveryAuthorizationUrlAsync(string state, string codeChallenge, string redirectUri, CancellationToken cancellationToken) =>
+        BuildAuthorizationUrlAsync(state, codeChallenge, redirectUri, cancellationToken);
+    public Task<DkimProviderDiscoveryResult> DiscoverDkimAsync(IDnsPushSession session, string zoneName, string domainName, CancellationToken cancellationToken)
+    {
+        if (session is not Session signedIn || signedIn.Provider != ProviderKey)
+            return Task.FromResult(new DkimProviderDiscoveryResult([], false, "This is not a session for this demo provider."));
+        return Task.FromResult(new DkimProviderDiscoveryResult(records.DkimRecords(domainName), false,
+            "Demo discovery lists only records pushed in this demo, not a live DNS zone."));
+    }
     public Task<DnsPushSessionResult> ExchangeAsync(string code, string codeVerifier, string redirectUri, CancellationToken cancellationToken) =>
         Task.FromResult(code == "demo-code"
             ? new DnsPushSessionResult(new Session(ProviderKey), null)
