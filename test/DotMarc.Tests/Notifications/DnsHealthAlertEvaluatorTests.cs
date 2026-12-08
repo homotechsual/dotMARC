@@ -604,4 +604,132 @@ public sealed class DnsHealthAlertEvaluatorTests
         Assert.True(Resolves(actions, AlertTypes.DmarcPolicyBelowTarget));
         Assert.Null(State(states, DnsHealthItems.DmarcTarget).PendingSinceUtc);
     }
+
+    [Theory]
+    [InlineData("stale")]
+    [InlineData("failed")]
+    [InlineData("invalid")]
+    public void UnverifiedTargetObservationDoesNotRaiseOrResolveUntilFresh(string observation)
+    {
+        var domain = HealthyDomain();
+        domain.DmarcPolicy = DmarcPolicyLevel.None;
+        domain.DmarcSubdomainPolicy = DmarcPolicyLevel.None;
+        domain.DmarcCheckedUtc = Now;
+        var states = new List<DomainAlertState>();
+        RunWithTarget(domain, states, RejectTargetFromGroup());
+        var pending = State(states, DnsHealthItems.DmarcTarget);
+
+        domain.DmarcCheckedUtc = observation == "stale" ? Now.AddDays(-3) : Now;
+        if (observation == "failed") domain.DmarcCheckFailedUtc = Now.AddMinutes(16);
+        if (observation == "invalid") domain.DmarcProblems = ["RepeatedTag:p"];
+        var actions = RunWithTarget(domain, states, RejectTargetFromGroup(), Now.AddMinutes(20));
+        Assert.DoesNotContain(actions, action => action.AlertType == AlertTypes.DmarcPolicyBelowTarget);
+        Assert.Equal(Now, pending.PendingSinceUtc);
+
+        domain.DmarcCheckedUtc = Now.AddMinutes(21);
+        domain.DmarcProblems = [];
+        actions = RunWithTarget(domain, states, RejectTargetFromGroup(), Now.AddMinutes(22));
+        Assert.Contains(actions, action => action.Kind == DnsHealthActionKind.Raise && action.AlertType == AlertTypes.DmarcPolicyBelowTarget);
+        domain.DmarcPolicy = domain.DmarcSubdomainPolicy = DmarcPolicyLevel.Reject;
+        Assert.True(Resolves(RunWithTarget(domain, states, RejectTargetFromGroup(), Now.AddMinutes(22)), AlertTypes.DmarcPolicyBelowTarget));
+    }
+
+    [Theory]
+    [InlineData(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken)]
+    [InlineData(DnsHealthItems.Mx, AlertTypes.MxRecordBroken)]
+    [InlineData(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken)]
+    public void MailBaselineAlertUsesSharedEvidenceAndWaitsForFreshConfirmation(string item, string alertType)
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibitedOverride = true;
+        domain.ReceivingProhibitedOverride = true;
+        domain.DkimCheckStatus = DkimCheckStatus.UnexpectedSendingKey;
+        domain.SpfCheckedUtc = domain.MxCheckedUtc = domain.DkimCheckedUtc = Now;
+        var states = new List<DomainAlertState>();
+        var rules = Rules((alertType, DnsHealthAlertMode.WheneverItFails));
+        Run(domain, states, rules);
+        Assert.Equal(Now, State(states, item).PendingSinceUtc);
+
+        domain.SpfCheckFailedUtc = domain.MxCheckFailedUtc = domain.DkimCheckFailedUtc = Now.AddMinutes(16);
+        var actions = Run(domain, states, rules, Now.AddMinutes(20));
+        Assert.DoesNotContain(actions, action => action.AlertType == alertType);
+
+        domain.SpfCheckedUtc = domain.MxCheckedUtc = domain.DkimCheckedUtc = Now.AddMinutes(21);
+        actions = Run(domain, states, rules, Now.AddMinutes(22));
+        Assert.Contains(actions, action => action.Kind == DnsHealthActionKind.Raise && action.AlertType == alertType);
+
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
+        domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
+        Assert.True(Resolves(Run(domain, states, rules, Now.AddMinutes(22)), alertType));
+    }
+
+    [Fact]
+    public void ConflictingIntentDoesNotRaiseOrResolveIntentDependentMailAlerts()
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibited = domain.ReceivingProhibited = true;
+        domain.DkimCheckStatus = DkimCheckStatus.UnexpectedSendingKey;
+        domain.Groups = [
+            new() { Name = "A", DomainBaseline = new() { Name = "Prohibited", SendingProhibited = true, ReceivingProhibited = true } },
+            new() { Name = "B", DomainBaseline = new() { Name = "Allowed", SendingProhibited = false, ReceivingProhibited = false } }
+        ];
+        var rules = Rules(
+            (AlertTypes.SpfRecordBroken, DnsHealthAlertMode.WheneverItFails),
+            (AlertTypes.MxRecordBroken, DnsHealthAlertMode.WheneverItFails),
+            (AlertTypes.DkimRecordBroken, DnsHealthAlertMode.WheneverItFails));
+        var actions = Run(domain, [], rules);
+        Assert.DoesNotContain(actions, action => action.AlertType is AlertTypes.SpfRecordBroken or AlertTypes.MxRecordBroken or AlertTypes.DkimRecordBroken);
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        Assert.DoesNotContain(Run(domain, [], rules), action => action.AlertType == AlertTypes.DkimRecordBroken);
+
+        domain.SendingProhibitedOverride = true;
+        domain.ReceivingProhibitedOverride = true;
+        domain.DkimCheckStatus = DkimCheckStatus.UnexpectedSendingKey;
+        var states = new List<DomainAlertState>();
+        Run(domain, states, rules);
+        Assert.NotNull(State(states, DnsHealthItems.Spf).PendingSinceUtc);
+        Assert.NotNull(State(states, DnsHealthItems.Mx).PendingSinceUtc);
+        Assert.NotNull(State(states, DnsHealthItems.Dkim).PendingSinceUtc);
+    }
+
+    [Theory]
+    [InlineData(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken)]
+    [InlineData(DnsHealthItems.Mx, AlertTypes.MxRecordBroken)]
+    [InlineData(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken)]
+    public void StaleMailEvidenceKeepsAlertOpenButDisabledRuleClosesIt(string item, string alertType)
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibitedOverride = domain.ReceivingProhibitedOverride = true;
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
+        domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
+        domain.SpfCheckedUtc = domain.MxCheckedUtc = domain.DkimCheckedUtc = Now.AddDays(-3);
+        var states = new List<DomainAlertState> {
+            new() { DomainId = domain.Id, Item = item, PendingSinceUtc = Now.AddMinutes(-20), RecheckDueUtc = Now.AddMinutes(-5) }
+        };
+        var actions = Run(domain, states, Rules((alertType, DnsHealthAlertMode.WheneverItFails)));
+        Assert.DoesNotContain(actions, action => action.AlertType == alertType);
+        Assert.NotNull(State(states, item).PendingSinceUtc);
+
+        actions = Run(domain, states, Rules((alertType, DnsHealthAlertMode.Off)));
+        Assert.True(Resolves(actions, alertType));
+        Assert.Null(State(states, item).PendingSinceUtc);
+    }
+
+    [Fact]
+    public void HealthyMailCheckStillLearnsPassingHistoryWhileRuleIsOff()
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibitedOverride = true;
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        var states = new List<DomainAlertState>();
+        Run(domain, states, Rules((AlertTypes.SpfRecordBroken, DnsHealthAlertMode.Off)));
+        Assert.True(State(states, DnsHealthItems.Spf).HasPassed);
+
+        domain.SpfCheckStatus = SpfCheckStatus.Ok;
+        domain.SpfCheckedUtc = Now;
+        Run(domain, states, Rules((AlertTypes.SpfRecordBroken, DnsHealthAlertMode.WhenItBreaks)));
+        Assert.NotNull(State(states, DnsHealthItems.Spf).PendingSinceUtc);
+    }
 }

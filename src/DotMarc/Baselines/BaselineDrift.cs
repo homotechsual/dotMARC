@@ -33,21 +33,7 @@ public static class BaselineDrift
         var expectations = DomainBaselineResolver.Resolve(domain);
         var target = DmarcTargetResolver.Resolve(domain, settings);
         if (target is not null)
-        {
-            var observedPolicy = DmarcPolicyTags.Of(domain);
-            var observed = observedPolicy is null ? "No readable policy" : DmarcTargetText.Observed(observedPolicy)
-                + (observedPolicy.NonExistentSubdomainPolicy is { } np ? $"; np={np.ToString().ToLowerInvariant()}" : "")
-                + (observedPolicy.Testing ? "; t=y" : "");
-            var state = DmarcState(domain, target);
-            result.Add(Check("DMARC policy", DmarcTargetText.Policy(target), observed, state, domain.DmarcCheckedUtc,
-                string.Join("; ", DmarcTargetCheck.Reasons(domain, target)), target.Source switch
-                {
-                    DmarcTargetSource.Domain => "Domain override",
-                    DmarcTargetSource.DomainBaseline => "Domain baseline",
-                    DmarcTargetSource.Group => "Group targets",
-                    _ => "System default"
-                }, domain.DmarcCheckFailedUtc, now));
-        }
+            result.Add(DmarcPolicy(domain, target, now));
 
         var overrides = DmarcRecordOverrides.Resolve(domain);
         foreach (var conflict in overrides.Conflicts)
@@ -85,23 +71,8 @@ public static class BaselineDrift
             }
         }
 
-        if (expectations.SendingProhibited.Conflict)
-            result.Add(new("SPF", "No-sending expectation conflicts", "Not assessed", BaselineDriftState.Conflict, domain.SpfCheckedUtc, null, "Conflicting group baselines"));
-        else if (expectations.SendingProhibited.Value == true)
-        {
-            var state = NullSpf(domain.SpfCheckStatus);
-            result.Add(Check("SPF", "Deny all senders at this name", SpfStatusPresentation.GetLabel(domain.SpfCheckStatus),
-                state, domain.SpfCheckedUtc, domain.SpfCheckDetail, expectations.SendingProhibited.Source, domain.SpfCheckFailedUtc, now));
-        }
-
-        if (expectations.ReceivingProhibited.Conflict)
-            result.Add(new("MX", "No-receiving expectation conflicts", "Not assessed", BaselineDriftState.Conflict, domain.MxCheckedUtc, null, "Conflicting group baselines"));
-        else if (expectations.ReceivingProhibited.Value == true)
-        {
-            var state = NullMx(domain.MxCheckStatus);
-            result.Add(Check("MX", "Sole null MX", MxStatusPresentation.GetLabel(domain.MxCheckStatus),
-                state, domain.MxCheckedUtc, domain.MxCheckDetail, expectations.ReceivingProhibited.Source, domain.MxCheckFailedUtc, now));
-        }
+        var mailChecks = MailChecks(domain, expectations, now);
+        result.AddRange(mailChecks.Where(check => check.Item != "DKIM selectors"));
 
         if (expectations.RequireDmarcReporting.Conflict)
             result.Add(new("DMARC reporting", "Reporting expectation conflicts", "Not assessed", BaselineDriftState.Conflict,
@@ -147,6 +118,28 @@ public static class BaselineDrift
                 state == BaselineDriftState.Unknown && string.IsNullOrWhiteSpace(mailboxAddress) ? "The dotMARC reporting mailbox is not configured." : null,
                 expectations.RequireDmarcReporting.Source, domain.DmarcCheckFailedUtc, now));
         }
+        result.AddRange(mailChecks.Where(check => check.Item == "DKIM selectors"));
+        return result;
+    }
+
+    public static IReadOnlyList<BaselineDriftCheck> MailChecks(Domain domain, DateTimeOffset now) =>
+        MailChecks(domain, DomainBaselineResolver.Resolve(domain), now);
+
+    private static IReadOnlyList<BaselineDriftCheck> MailChecks(Domain domain, BaselineExpectations expectations, DateTimeOffset now)
+    {
+        var result = new List<BaselineDriftCheck>();
+        if (expectations.SendingProhibited.Conflict)
+            result.Add(new("SPF", "No-sending expectation conflicts", "Not assessed", BaselineDriftState.Conflict, domain.SpfCheckedUtc, null, "Conflicting group baselines"));
+        else if (expectations.SendingProhibited.Value == true)
+            result.Add(Check("SPF", "Deny all senders at this name", SpfStatusPresentation.GetLabel(domain.SpfCheckStatus),
+                NullSpf(domain.SpfCheckStatus), domain.SpfCheckedUtc, domain.SpfCheckDetail, expectations.SendingProhibited.Source, domain.SpfCheckFailedUtc, now));
+
+        if (expectations.ReceivingProhibited.Conflict)
+            result.Add(new("MX", "No-receiving expectation conflicts", "Not assessed", BaselineDriftState.Conflict, domain.MxCheckedUtc, null, "Conflicting group baselines"));
+        else if (expectations.ReceivingProhibited.Value == true)
+            result.Add(Check("MX", "Sole null MX", MxStatusPresentation.GetLabel(domain.MxCheckStatus),
+                NullMx(domain.MxCheckStatus), domain.MxCheckedUtc, domain.MxCheckDetail, expectations.ReceivingProhibited.Source, domain.MxCheckFailedUtc, now));
+
         if (DkimSelectorResolver.Resolve(domain).Count > 0 && !expectations.SendingProhibited.Conflict)
         {
             var noSending = expectations.SendingProhibited.Value == true;
@@ -163,6 +156,22 @@ public static class BaselineDrift
                 domain.DkimCheckDetail, "Configured selectors", domain.DkimCheckFailedUtc, now));
         }
         return result;
+    }
+
+    public static BaselineDriftCheck DmarcPolicy(Domain domain, EffectiveDmarcTarget target, DateTimeOffset now)
+    {
+        var observedPolicy = DmarcPolicyTags.Of(domain);
+        var observed = observedPolicy is null ? "No readable policy" : DmarcTargetText.Observed(observedPolicy)
+            + (observedPolicy.NonExistentSubdomainPolicy is { } np ? $"; np={np.ToString().ToLowerInvariant()}" : "")
+            + (observedPolicy.Testing ? "; t=y" : "");
+        return Check("DMARC policy", DmarcTargetText.Policy(target), observed, DmarcState(domain, target), domain.DmarcCheckedUtc,
+            string.Join("; ", DmarcTargetCheck.Reasons(domain, target)), target.Source switch
+            {
+                DmarcTargetSource.Domain => "Domain override",
+                DmarcTargetSource.DomainBaseline => "Domain baseline",
+                DmarcTargetSource.Group => "Group targets",
+                _ => "System default"
+            }, domain.DmarcCheckFailedUtc, now);
     }
 
     private static bool MatchesOverride(string name, string expected, string actual) =>
