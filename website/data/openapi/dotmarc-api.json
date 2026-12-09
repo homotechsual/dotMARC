@@ -251,6 +251,11 @@
           "kind": {
             "type": "string"
           },
+          "minimumDomainAgeDays": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },

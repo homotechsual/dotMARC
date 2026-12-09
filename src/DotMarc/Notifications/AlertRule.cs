@@ -54,6 +54,9 @@ public sealed class AlertRule
     /// <summary>Null means the alert does not close automatically.</summary>
     public int? AutoCloseDays { get; set; }
 
+    /// <summary>Null applies at any age; otherwise the domain must have been known for this many full days.</summary>
+    public int? MinimumDomainAgeDays { get; set; }
+
     /// <summary>{"key":"value"} overrides of the kind's parameters. Missing parameters use the kind's defaults.</summary>
     public string? ParametersJson { get; set; }
 

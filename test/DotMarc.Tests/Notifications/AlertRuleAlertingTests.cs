@@ -112,6 +112,54 @@ public sealed class AlertRuleAlertingTests : IAsyncLifetime
     private static AlertRuleScopeEntry InGroup(int groupId) => new() { Target = AlertRuleScopeTarget.Group, TargetId = groupId };
 
     [Fact]
+    public async Task AddingAgeConditionResolvesOpenAlertAndAllowsItAfterGracePeriod()
+    {
+        var (domainId, _) = await SeedDomainAsync("grace.test", lastReportDaysAgo: 3);
+        var ruleId = await DefaultRuleIdAsync(AlertTypes.MissedReport);
+        await RunCycleAsync();
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.MissedReport, "grace.test")).IsResolved);
+
+        await UpdateRuleAsync(ruleId, rule => rule.MinimumDomainAgeDays = 100);
+        await RunCycleAsync();
+        Assert.True(Assert.Single(await AlertsAsync(AlertTypes.MissedReport, "grace.test")).IsResolved);
+
+        await using (var context = CreateContext())
+        {
+            var domain = await context.Domains.SingleAsync(candidate => candidate.Id == domainId);
+            domain.FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-101);
+            await context.SaveChangesAsync();
+        }
+        await RunCycleAsync();
+        var alerts = await AlertsAsync(AlertTypes.MissedReport, "grace.test");
+        Assert.Contains(alerts, alert => !alert.IsResolved && alert.AlertRuleId == ruleId);
+    }
+
+    [Fact]
+    public async Task TlsReportRequiresANewEventAfterTheDomainReachesMinimumAge()
+    {
+        var (domainId, _) = await SeedDomainAsync("tls-grace.test", lastReportDaysAgo: 3);
+        var ruleId = await DefaultRuleIdAsync(AlertTypes.TlsrptFailure);
+        await UpdateRuleAsync(ruleId, rule => rule.MinimumDomainAgeDays = 100);
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(),
+            PsaTestSupport.ForHalo(new NoOpHaloPsaClient()), NullLogger<AlertingService>.Instance);
+
+        await service.HandleTlsrptReportAsync("tls-grace.test", 1, ["certificate-expired"]);
+        Assert.Empty(await AlertsAsync(AlertTypes.TlsrptFailure, "tls-grace.test"));
+
+        await using (var context = CreateContext())
+        {
+            var domain = await context.Domains.SingleAsync(candidate => candidate.Id == domainId);
+            domain.FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-101);
+            await context.SaveChangesAsync();
+        }
+        await RunCycleAsync();
+        Assert.Empty(await AlertsAsync(AlertTypes.TlsrptFailure, "tls-grace.test"));
+
+        await service.HandleTlsrptReportAsync("tls-grace.test", 1, ["certificate-expired"]);
+        Assert.Equal(ruleId, Assert.Single(await AlertsAsync(AlertTypes.TlsrptFailure, "tls-grace.test")).AlertRuleId);
+    }
+
+    [Fact]
     public async Task IntentTagScopeTracksGroupProfileChangesInAlertCycle()
     {
         var (_, groupId) = await SeedDomainAsync("intent-rule.test", lastReportDaysAgo: 3, groupName: "Intent rule");

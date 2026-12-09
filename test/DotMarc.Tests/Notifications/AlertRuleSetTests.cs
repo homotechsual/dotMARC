@@ -18,6 +18,34 @@ public sealed class AlertRuleSetTests
 
     private static IReadOnlyList<int> Ids(IReadOnlyList<ResolvedAlertRule> resolved) => resolved.Select(rule => rule.RuleId).ToList();
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    public void MinimumDomainAgeMatchesAtTheExactElapsedBoundary(int secondsAfterBoundary, bool matches)
+    {
+        var firstSeen = new DateTimeOffset(2026, 12, 1, 12, 30, 0, TimeSpan.Zero);
+        var rule = Rule(1, 10);
+        rule.MinimumDomainAgeDays = 3;
+        var facts = new DomainFacts(1, new HashSet<int>(), new HashSet<int>(), firstSeen, firstSeen.AddDays(3).AddSeconds(secondsAfterBoundary));
+        Assert.Equal(matches, new AlertRuleSet([rule]).For(AlertTypes.MissedReport, facts).Count == 1);
+        Assert.Equal(matches ? 1 : 0, AlertRulePresentation.Reach([rule], [facts])[0].AppliesTo);
+    }
+
+    [Fact]
+    public void AgeConditionDoesNotBlockLaterRulesAndUnknownAgeNeverMatches()
+    {
+        var ageRule = Rule(1, 10);
+        ageRule.MinimumDomainAgeDays = 7;
+        var fallback = Rule(2, 20);
+        var rules = new AlertRuleSet([ageRule, fallback]);
+        Assert.Equal([2], Ids(rules.For(AlertTypes.MissedReport, Facts())));
+        Assert.Equal([2], Ids(rules.For(AlertTypes.MissedReport,
+            new DomainFacts(1, new HashSet<int>(), new HashSet<int>(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow))));
+        Assert.Equal([2], Ids(rules.For(AlertTypes.MissedReport,
+            new DomainFacts(1, new HashSet<int>(), new HashSet<int>(), DateTimeOffset.UtcNow.AddDays(-10)))));
+    }
+
     [Fact]
     public void For_ReturnsTheDefaultRule_ForAnyDomain()
     {

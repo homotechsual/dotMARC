@@ -12,6 +12,16 @@ public sealed class AlertRuleValidatorTests
     private static IReadOnlyList<string> Problems(string kind, AlertRuleInput input) => AlertRuleValidator.Problems(kind, input);
 
     [Fact]
+    public void DomainAgeMustBeInRangeAndOnlyAppliesToDomainRules()
+    {
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = 1 }));
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = AlertRuleValidator.MaxMinimumDomainAgeDays }));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = 0 }), problem => problem.Contains("Minimum domain age"));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = AlertRuleValidator.MaxMinimumDomainAgeDays + 1 }), problem => problem.Contains("Minimum domain age"));
+        Assert.Contains(Problems(AlertTypes.ApiKeyExpiring, Valid() with { MinimumDomainAgeDays = 1 }), problem => problem.Contains("domain alerts"));
+    }
+
+    [Fact]
     public void AValidInput_HasNoProblems()
     {
         var input = Valid(

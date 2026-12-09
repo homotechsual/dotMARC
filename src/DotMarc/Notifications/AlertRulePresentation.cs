@@ -26,7 +26,8 @@ public static class AlertRulePresentation
         var includes = rule.Scope.Where(entry => !entry.Exclude).ToList();
         var excludes = rule.Scope.Where(entry => entry.Exclude).ToList();
         var text = includes.Count == 0 ? "All domains" : Capitalise(Natural(Parts(includes, names)));
-        return excludes.Count == 0 ? text : $"{text} except {Natural(Parts(excludes, names))}";
+        if (excludes.Count > 0) text += $" except {Natural(Parts(excludes, names))}";
+        return rule.MinimumDomainAgeDays is { } days ? $"{text}, known for at least {days} days" : text;
     }
 
     /// <summary>For the rules of one kind, how many of the given domains each applies to, and how many each is hidden from by an
@@ -148,7 +149,7 @@ public static class AlertRulePresentation
             rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)],
             rule.TicketOverridesJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<DotMarc.Psa.PsaTicketOverrides>(rule.TicketOverridesJson),
             rule.TicketPolicyJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(rule.TicketPolicyJson),
-            rule.TicketTrigger, rule.TicketDelayMinutes);
+            rule.TicketTrigger, rule.TicketDelayMinutes, rule.MinimumDomainAgeDays);
     }
 
     public static bool IsDeadTarget(AlertRuleScopeEntry entry, AlertScopeNames names) => entry.Target switch

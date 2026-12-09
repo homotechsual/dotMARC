@@ -43,6 +43,7 @@ public static class AlertRuleService
             StopProcessing = input.StopProcessing,
             CooldownMinutes = input.CooldownMinutes,
             AutoCloseDays = input.AutoCloseDays,
+            MinimumDomainAgeDays = input.MinimumDomainAgeDays,
             ParametersJson = JsonSerializer.Serialize(FullParameters(kind, input.Parameters)),
             Scope = [.. input.Scope.Select(entry => new AlertRuleScopeEntry { Target = entry.Target, TargetId = entry.TargetId, Exclude = entry.Exclude })],
             DestinationMode = input.DestinationMode,
@@ -92,6 +93,7 @@ public static class AlertRuleService
             .Field("Stop processing", rule.StopProcessing, input.StopProcessing)
             .Field("Cooldown (minutes)", rule.CooldownMinutes, input.CooldownMinutes)
             .Field("Close after (days)", rule.AutoCloseDays, input.AutoCloseDays)
+            .Field("Minimum domain age (days)", rule.MinimumDomainAgeDays, input.MinimumDomainAgeDays)
             .Field("Ticket mode", rule.TicketMode.ToString(), input.TicketMode.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), input.TicketPsaMode.ToString())
             .Field("Ticket timing", rule.TicketTrigger.ToString(), input.TicketTrigger.ToString())
@@ -140,6 +142,7 @@ public static class AlertRuleService
         rule.StopProcessing = input.StopProcessing;
         rule.CooldownMinutes = input.CooldownMinutes;
         rule.AutoCloseDays = input.AutoCloseDays;
+        rule.MinimumDomainAgeDays = input.MinimumDomainAgeDays;
         rule.ParametersJson = JsonSerializer.Serialize(newParameters);
         rule.TicketMode = input.TicketMode;
         rule.TicketPsaMode = input.TicketPsaMode;
@@ -231,6 +234,7 @@ public static class AlertRuleService
             .Field("Stop processing", rule.StopProcessing, shipped.StopProcessing)
             .Field("Cooldown (minutes)", rule.CooldownMinutes, shipped.CooldownMinutes)
             .Field("Close after (days)", rule.AutoCloseDays, shipped.AutoCloseDays)
+            .Field("Minimum domain age (days)", rule.MinimumDomainAgeDays, (int?)null)
             .Field("Ticket mode", rule.TicketMode.ToString(), AlertTicketMode.FollowRules.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), AlertTicketPsaMode.All.ToString())
             .Field("Ticket timing", rule.TicketTrigger.ToString(), AlertTicketTrigger.Immediate.ToString())
@@ -256,6 +260,7 @@ public static class AlertRuleService
         rule.StopProcessing = true;
         rule.CooldownMinutes = null;
         rule.AutoCloseDays = null;
+        rule.MinimumDomainAgeDays = null;
         rule.ParametersJson = JsonSerializer.Serialize(shipped.Parameters);
         rule.TicketMode = AlertTicketMode.FollowRules;
         rule.TicketPsaMode = AlertTicketPsaMode.All;

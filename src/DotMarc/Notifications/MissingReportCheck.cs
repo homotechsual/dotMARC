@@ -13,7 +13,6 @@ public static class MissingReportCheck
     }
 
     public static bool IsOverdue(Domain domain, AlertRuleSet rules, DateTimeOffset now) =>
-        rules.For(AlertTypes.MissedReport, new DomainFacts(domain.Id,
-                domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet()))
+        rules.For(AlertTypes.MissedReport, DomainFacts.FromDomain(domain, now))
             .Any(rule => IsOverdue(domain, rule.Int(AlertRuleParameterKeys.MissingDays), now));
 }

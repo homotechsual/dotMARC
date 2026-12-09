@@ -71,6 +71,26 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
     // ---- Create ----
 
     [Fact]
+    public async Task MinimumDomainAgeRoundTripsAndResetRemovesIt()
+    {
+        var input = Input() with { MinimumDomainAgeDays = 7 };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using (var context = CreateContext())
+        {
+            var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+            Assert.Equal(7, AlertRulePresentation.ToInput(rule).MinimumDomainAgeDays);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, rule.Id, input with { MinimumDomainAgeDays = 30 });
+            var defaultRule = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.MissedReport);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, defaultRule.Id,
+                AlertRulePresentation.ToInput(defaultRule) with { MinimumDomainAgeDays = 7 });
+            await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, defaultRule.Id);
+        }
+        Assert.Equal(30, (await RulesOfAsync(AlertTypes.MissedReport)).Single(rule => rule.Id == created.Id).MinimumDomainAgeDays);
+        Assert.Null((await DefaultRuleAsync(AlertTypes.MissedReport)).MinimumDomainAgeDays);
+        Assert.Contains(await AuditAsync(AuditActions.AlertRuleChanged), entry => entry.Changes.Any(change => change.Field == "Minimum domain age (days)"));
+    }
+
+    [Fact]
     public async Task TicketTimingIsStoredEditedAndReset()
     {
         var input = Input() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 30 };

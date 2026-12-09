@@ -17,6 +17,7 @@ Anyone with `AlertsView` and no group limit can read the rules. Creating, changi
 | Severity | `Info`, `Warning` or `Critical`. A `Critical` alert is marked as such in Teams and Slack and in the webhook payload. |
 | Enabled | A rule that is off raises nothing, and the alerts it has open are closed on the next check. |
 | Applies to | The groups, tags and domains the rule covers, and any to leave out. Empty means every domain. A domain matches if it is in any group or tag chosen, or is one of the domains chosen, and isn't excluded. |
+| Minimum domain age | Optionally wait until the domain has been known to dotMARC for the specified number of full days. Empty applies at any age. |
 | Settings | The kind's own thresholds, such as days without a report. Each has a range, and a value outside it is refused with a message naming it. |
 | Cooldown | Overrides the cooldown on the Settings tab for this rule. Empty uses the global one. |
 | Close after (days) | For DMARC policy weakened and nameservers changed only: closes the alert by itself, as if acknowledged. Empty keeps it open until someone acknowledges it. |
@@ -34,6 +35,12 @@ Alerts about the system itself (an expiring API key, a failed client report, a l
 For one domain, the rules of a kind are tried from top to bottom. A rule that applies raises its own alert, and if it has **Stop processing more rules** on (the default) the rules after it are skipped for that domain. So a rule for one client, placed above the default, replaces the default for that client and leaves everyone else alone. A new rule is added at the top for exactly this reason. Turn **Stop processing more rules** off to raise an alert from this rule as well as from the ones after it. Two rules that both apply raise two alerts, each with its own cooldown and, if tickets are on for that kind, its own ticket.
 
 The page shows how many domains each rule reaches, and warns when a rule is hidden behind an earlier one that stops processing. Use the arrows to move a rule. A rule that no longer applies to a domain, because it was switched off, narrowed or put behind a stopping rule, closes the alerts it had open for that domain on the next check.
+
+### Domain age and onboarding
+
+The optional **Minimum domain age** accepts 1 to 3650 days and counts complete 24-hour days from the UTC time dotMARC first created the domain. For a manual addition or a new import that is when it was added; for an automatically discovered domain it is when the first report was processed. Importing or monitoring an existing domain does not restart its age. Existing domains retain their recorded first-seen time after upgrading. A rule becomes eligible exactly at the age threshold; it does not apply to a domain whose age is unknown.
+
+Age is part of rule matching, not a global alert mute. While an age-limited rule is waiting, later rules (including the default rule) can still apply. To give a domain a grace period for a kind of alert, set the age condition on every rule that could otherwise apply, or adjust their scopes. Existing open alerts for a rule that no longer matches close on the next alert check; queued tickets and held notifications follow the normal resolution behavior. Periodic checks raise still-relevant alerts after the threshold on the next cycle. Event-driven alerts require a new event after the threshold.
 
 ## Default rules
 

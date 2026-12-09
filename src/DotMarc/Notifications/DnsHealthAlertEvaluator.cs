@@ -34,7 +34,7 @@ public static class DnsHealthAlertEvaluator
     /// and each applicable rule's mode decides whether it alerts.</summary>
     public static IReadOnlyList<DnsHealthAlertAction> Evaluate(Domain domain, List<DomainAlertState> states, AlertRuleSet rules, DateTimeOffset nowUtc, EffectiveDmarcTarget? dmarcTarget = null)
     {
-        var facts = new DomainFacts(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet());
+        var facts = DomainFacts.FromDomain(domain, nowUtc);
         var actions = new List<DnsHealthAlertAction>();
         var mailChecks = BaselineDrift.MailChecks(domain, nowUtc);
         foreach (var check in DnsHealthChecks.All)

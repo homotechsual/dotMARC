@@ -12,7 +12,7 @@ dotMARC has a JSON API for the things MSPs most often script: listing domains an
 
 The [API reference](/api/dotmarc-api) lists every endpoint with its request and response shapes and examples. The same OpenAPI document is served by your dotMARC at `/api/v1/openapi.json`, which most API tools (Postman, Insomnia, Bruno and the like) can import directly.
 
-Alert responses include `ticketDelivery` when a ticket request was recorded. Its state is `Pending`, `Completed`, `Failed`, `Unknown` (an interrupted or in-progress attempt), or `Cancelled` when an alert resolved before its pending request. A failed or unknown create is not retried automatically: check the PSA before creating another ticket. Alert rules expose `ticketTrigger` and `ticketDelayMinutes`.
+Alert responses include `ticketDelivery` when a ticket request was recorded. Its state is `Pending`, `Completed`, `Failed`, `Unknown` (an interrupted or in-progress attempt), or `Cancelled` when an alert resolved before its pending request. A failed or unknown create is not retried automatically: check the PSA before creating another ticket. Alert rules expose `ticketTrigger`, `ticketDelayMinutes` and the optional `minimumDomainAgeDays`.
 
 <Link className="button button--primary button--lg margin-vert--md" to="/api/dotmarc-api">API reference</Link>
 

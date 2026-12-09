@@ -221,7 +221,8 @@ else
         var domains = await db.Domains.AsNoTracking().ToDictionaryAsync(domain => domain.Id, domain => domain.Name);
         _names = new AlertScopeNames(groups, tags, domains);
         var monitored = await db.Domains.AsNoTracking().Where(domain => domain.IsMonitored).Include(domain => domain.Groups).Include(domain => domain.Tags).AsSplitQuery().ToListAsync();
-        _domainFacts = monitored.Select(domain => new DomainFacts(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet())).ToList();
+        var now = DateTimeOffset.UtcNow;
+        _domainFacts = monitored.Select(domain => DomainFacts.FromDomain(domain, now)).ToList();
         _deadCount = _rules.SelectMany(rule => rule.Scope).Count(entry => AlertRulePresentation.IsDeadTarget(entry, _names));
         _loaded = true;
     }

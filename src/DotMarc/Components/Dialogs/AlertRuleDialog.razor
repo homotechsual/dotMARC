@@ -71,6 +71,11 @@
                     <MudItem xs="12" md="4"><ScopeEntryPicker Label="Tags" Options="_tags" Selected="_includeTags" Changed="Refresh" /></MudItem>
                     <MudItem xs="12" md="4"><ScopeEntryPicker Label="Domains" Options="_domains" Selected="_includeDomains" Changed="Refresh" /></MudItem>
                 </MudGrid>
+                <FieldWithHelp Topic="Minimum domain age" Help="The rule applies after this many complete 24-hour days since dotMARC first added or discovered the domain. Leave empty for any age. Later rules can still apply while this rule is waiting.">
+                    <MudNumericField T="int?" Label="Minimum domain age (days)" Value="_minimumDomainAgeDays"
+                                     ValueChanged="@(value => { _minimumDomainAgeDays = value; Refresh(); })"
+                                     Min="1" Max="@AlertRuleValidator.MaxMinimumDomainAgeDays" Clearable="true" Variant="Variant.Outlined" Class="mt-3" />
+                </FieldWithHelp>
                 <MudText Typo="Typo.subtitle2" Class="mt-3">Except</MudText>
                 <MudGrid>
                     <MudItem xs="12" md="4"><ScopeEntryPicker Label="Groups" Options="_groups" Selected="_excludeGroups" Changed="Refresh" /></MudItem>
@@ -405,6 +410,7 @@
     private bool _stop = true;
     private int? _cooldown;
     private int? _autoCloseDays;
+    private int? _minimumDomainAgeDays;
     private AlertDestinationMode _destinationMode = AlertDestinationMode.All;
     private readonly HashSet<int> _selectedDestinations = [];
     private AlertTicketMode _ticketMode = AlertTicketMode.FollowRules;
@@ -464,7 +470,8 @@
         _domains = await db.Domains.AsNoTracking().ToDictionaryAsync(domain => domain.Id, domain => domain.Name);
         _names = new AlertScopeNames(_groups, _tags, _domains);
         var monitored = await db.Domains.AsNoTracking().Where(domain => domain.IsMonitored).Include(domain => domain.Groups).Include(domain => domain.Tags).AsSplitQuery().ToListAsync();
-        _monitoredDomains = monitored.Select(domain => new DomainFacts(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet())).ToList();
+        var now = DateTimeOffset.UtcNow;
+        _monitoredDomains = monitored.Select(domain => DomainFacts.FromDomain(domain, now)).ToList();
 
         if (RuleId is { } wantedRuleId)
         {
@@ -478,6 +485,7 @@
 
             var input = AlertRulePresentation.ToInput(rule);
             (_name, _enabled, _severity, _stop, _cooldown, _autoCloseDays) = (input.Name, input.Enabled, input.Severity, input.StopProcessing, input.CooldownMinutes, input.AutoCloseDays);
+            _minimumDomainAgeDays = input.MinimumDomainAgeDays;
             _parameters = input.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value);
             (_destinationMode, _ticketMode) = (input.DestinationMode, input.TicketMode);
             (_ticketTrigger, _ticketDelayMinutes) = (input.TicketTrigger, input.TicketDelayMinutes);
@@ -545,7 +553,7 @@
         var editing = new AlertRule
         {
             Id = RuleId ?? -1, Kind = Kind, Name = string.IsNullOrWhiteSpace(_name) ? "this rule" : _name.Trim(), Severity = _severity, Enabled = _enabled,
-            StopProcessing = _stop, Position = _position,
+            StopProcessing = _stop, Position = _position, MinimumDomainAgeDays = _minimumDomainAgeDays,
             Scope = [.. ScopeInputs().Select(entry => new AlertRuleScopeEntry { Target = entry.Target, TargetId = entry.TargetId, Exclude = entry.Exclude })]
         };
         var all = _rulesOfKind.Where(rule => rule.Id != editing.Id).Append(editing).ToList();
@@ -672,7 +680,8 @@
                 _kind.HasDomainScope ? TicketOverrides() : null,
                 _kind.HasDomainScope ? TicketPolicy() : null,
                 _kind.HasDomainScope ? _ticketTrigger : AlertTicketTrigger.Immediate,
-                _kind.HasDomainScope ? _ticketDelayMinutes : null);
+                _kind.HasDomainScope ? _ticketDelayMinutes : null,
+                _kind.HasDomainScope ? _minimumDomainAgeDays : null);
             await using var db = await DbFactory.CreateDbContextAsync();
             var problems = AlertRuleValidator.Problems(Kind, input);
             if (problems.Count > 0) throw new AlertRuleValidationException(problems);

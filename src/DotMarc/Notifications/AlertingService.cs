@@ -54,6 +54,7 @@ public sealed class AlertingService : IAlertingService
         }
 
         var rules = await AlertRuleSet.LoadAsync(db, cancellationToken).ConfigureAwait(false);
+        var cycleNow = _timeProvider.GetUtcNow();
         var domains = await db.Domains
             .AsNoTracking()
             .Where(d => d.IsMonitored || d.SendingProhibited || d.ReceivingProhibited
@@ -74,14 +75,14 @@ public sealed class AlertingService : IAlertingService
         }
         domains.RemoveAll(domain => !domain.IsMonitored && !DomainBaselineResolver.OperationalSending(domain) && !DomainBaselineResolver.OperationalReceiving(domain));
 
-        await LoadAlertReportsAsync(db, rules, domains, cancellationToken).ConfigureAwait(false);
+        await LoadAlertReportsAsync(db, rules, domains, cycleNow, cancellationToken).ConfigureAwait(false);
         var openAlerts = await LoadOpenAlertsAsync(db, CycleKinds, cancellationToken).ConfigureAwait(false);
-        var senderAlerts = await LoadSenderAlertContextAsync(db, rules, domains, cancellationToken).ConfigureAwait(false);
+        var senderAlerts = await LoadSenderAlertContextAsync(db, rules, domains, cycleNow, cancellationToken).ConfigureAwait(false);
         var applicable = new ApplicableRules();
 
         foreach (var domain in domains)
         {
-            var facts = FactsFor(domain);
+            var facts = DomainFacts.FromDomain(domain, cycleNow);
             applicable.Record(domain.Name, AlertTypes.TlsrptFailure, rules.For(AlertTypes.TlsrptFailure, facts));
             applicable.Record(domain.Name, AlertTypes.UnexpectedActivityOnNullRoutedDomain, rules.For(AlertTypes.UnexpectedActivityOnNullRoutedDomain, facts));
             var missedRules = applicable.Record(domain.Name, AlertTypes.MissedReport, rules.For(AlertTypes.MissedReport, facts));
@@ -156,7 +157,7 @@ public sealed class AlertingService : IAlertingService
         await ResolveOrphanedAlertsAsync(
             openAlerts.All.Where(alert => monitoredNames.Contains(alert.Subject) || SystemKinds.Contains(alert.Kind)), applicable, cancellationToken).ConfigureAwait(false);
 
-        await CheckDnsHealthAsync(db, settings, rules, domains, cancellationToken).ConfigureAwait(false);
+        await CheckDnsHealthAsync(db, settings, rules, domains, cycleNow, cancellationToken).ConfigureAwait(false);
         await CheckApiKeyExpiryAsync(db, settings, rules, cancellationToken).ConfigureAwait(false);
 
         // Last, so an alert the checks above resolved is never sent after all, and one raised in this very cycle is considered too.
@@ -177,19 +178,18 @@ public sealed class AlertingService : IAlertingService
         AlertTypes.TlsrptFailure, AlertTypes.UnexpectedActivityOnNullRoutedDomain, .. MetricKinds, .. SystemKinds
     ];
 
-    private static DomainFacts FactsFor(Domain domain) =>
-        new(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet());
+    private DomainFacts FactsFor(Domain domain) => DomainFacts.FromDomain(domain, _timeProvider.GetUtcNow());
 
     private static bool NeedsSenderReports(AlertRuleSet rules, Domain domain, DomainFacts facts) =>
         !DomainBaselineResolver.OperationalSending(domain) && (rules.For(AlertTypes.NewUnreviewedSender, facts).Count > 0
             || rules.For(AlertTypes.UnauthorisedSenderDelivered, facts).Count > 0);
 
-    private static async Task LoadAlertReportsAsync(
-        DotMarcDbContext db, AlertRuleSet rules, List<Domain> domains, CancellationToken cancellationToken)
+    private async Task LoadAlertReportsAsync(
+        DotMarcDbContext db, AlertRuleSet rules, List<Domain> domains, DateTimeOffset nowUtc, CancellationToken cancellationToken)
     {
         var requirements = domains.Select(domain =>
         {
-            var facts = FactsFor(domain);
+            var facts = DomainFacts.FromDomain(domain, nowUtc);
             var reasons = rules.For(AlertTypes.SuspiciousRejectActivity, facts).Count > 0;
             var senders = NeedsSenderReports(rules, domain, facts);
             return new
@@ -290,9 +290,9 @@ public sealed class AlertingService : IAlertingService
     /// cached IP owners for the IPs in the window. Nothing is loaded when no sender rule is on.</summary>
     private sealed record SenderAlertContext(List<SenderDecision> Decisions, Dictionary<string, IpInfo> CachedInfo, List<IpRange> Ranges);
 
-    private async Task<SenderAlertContext> LoadSenderAlertContextAsync(DotMarcDbContext db, AlertRuleSet rules, List<Domain> domains, CancellationToken cancellationToken)
+    private async Task<SenderAlertContext> LoadSenderAlertContextAsync(DotMarcDbContext db, AlertRuleSet rules, List<Domain> domains, DateTimeOffset nowUtc, CancellationToken cancellationToken)
     {
-        var senderDomains = domains.Where(domain => NeedsSenderReports(rules, domain, FactsFor(domain))).ToList();
+        var senderDomains = domains.Where(domain => NeedsSenderReports(rules, domain, DomainFacts.FromDomain(domain, nowUtc))).ToList();
         if (senderDomains.Count == 0)
         {
             return new SenderAlertContext([], [], []);
@@ -420,11 +420,10 @@ public sealed class AlertingService : IAlertingService
     /// <summary>Runs DnsHealthAlertEvaluator for every monitored domain, saves what it remembers, then raises and
     /// resolves alerts. Resolves are only sent for alerts that are open, so a quiet cycle costs one query, not one per
     /// domain per check.</summary>
-    private async Task CheckDnsHealthAsync(DotMarcDbContext db, NotificationSettings settings, AlertRuleSet rules, List<Domain> domains, CancellationToken cancellationToken)
+    private async Task CheckDnsHealthAsync(DotMarcDbContext db, NotificationSettings settings, AlertRuleSet rules, List<Domain> domains, DateTimeOffset nowUtc, CancellationToken cancellationToken)
     {
         await AutoCloseAcknowledgeableAlertsAsync(rules, cancellationToken).ConfigureAwait(false);
 
-        var nowUtc = DateTimeOffset.UtcNow;
         var domainIds = domains.Select(domain => domain.Id).ToList();
         var states = await db.DomainAlertStates
             .Where(state => domainIds.Contains(state.DomainId))
@@ -441,7 +440,7 @@ public sealed class AlertingService : IAlertingService
             actionsByDomain.Add((domain, DnsHealthAlertEvaluator.Evaluate(domain, domainStates, rules, nowUtc, DmarcTargetResolver.Resolve(domain, recordSettings))));
             db.DomainAlertStates.AddRange(domainStates.Where(state => state.Id == 0));
 
-            var facts = FactsFor(domain);
+            var facts = DomainFacts.FromDomain(domain, nowUtc);
             foreach (var kind in AlertTypes.DnsHealth)
             {
                 applicable.Record(domain.Name, kind, rules.For(kind, facts));
@@ -637,7 +636,7 @@ public sealed class AlertingService : IAlertingService
 
     /// <summary>The ids that decide which rules apply to a domain, found by name. A name that is not a known domain gets only the
     /// rules that apply to every domain.</summary>
-    private static async Task<DomainFacts> LoadDomainFactsAsync(DotMarcDbContext db, string domainName, CancellationToken cancellationToken)
+    private async Task<DomainFacts> LoadDomainFactsAsync(DotMarcDbContext db, string domainName, CancellationToken cancellationToken)
     {
         var domain = await db.Domains.AsNoTracking()
             .Include(candidate => candidate.Groups)

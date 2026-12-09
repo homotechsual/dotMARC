@@ -30,7 +30,8 @@ public sealed record AlertRuleInput(
     DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
     AlertTicketPolicyOverrides? TicketPolicy = null,
     AlertTicketTrigger TicketTrigger = AlertTicketTrigger.Immediate,
-    int? TicketDelayMinutes = null);
+    int? TicketDelayMinutes = null,
+    int? MinimumDomainAgeDays = null);
 
 /// <summary>Checks a rule against its kind's description. Every problem is a sentence that names the field, so a person can fix it
 /// without guessing; all problems are returned, not just the first.</summary>
@@ -39,6 +40,7 @@ public static class AlertRuleValidator
     public const int MaxNameLength = 200;
     public const int MaxCooldownMinutes = 10080;
     public const int MaxAutoCloseDays = 365;
+    public const int MaxMinimumDomainAgeDays = 3650;
     public const int MinEscalateAfterMinutes = 5;
     public const int MaxEscalateAfterMinutes = 10080;
 
@@ -80,6 +82,14 @@ public static class AlertRuleValidator
             {
                 problems.Add($"Close after (days) must be from 0 to {MaxAutoCloseDays}.");
             }
+        }
+
+        if (input.MinimumDomainAgeDays is { } minimumAge)
+        {
+            if (!definition.HasDomainScope)
+                problems.Add("Minimum domain age only applies to domain alerts.");
+            else if (minimumAge is < 1 or > MaxMinimumDomainAgeDays)
+                problems.Add($"Minimum domain age must be from 1 to {MaxMinimumDomainAgeDays} days.");
         }
 
         problems.AddRange(QuietHoursProblems(input));
