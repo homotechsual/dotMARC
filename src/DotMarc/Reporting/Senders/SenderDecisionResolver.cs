@@ -11,6 +11,7 @@ public static class SenderDecisionStatusLabels
     {
         SenderDecisionStatus.Authorised => "Authorised",
         SenderDecisionStatus.UnderReview => "Under review",
+        SenderDecisionStatus.Forwarder => "Forwarder",
         _ => "Unauthorised",
     };
 }

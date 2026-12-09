@@ -6,9 +6,10 @@ public enum SenderDecisionScope { Baseline, Group, Domain }
 /// <summary>What a decision is about: a sending service by its catalogue name, or a single source IP (domain scope only).</summary>
 public enum SenderDecisionKind { Service, Ip }
 
-public enum SenderDecisionStatus { Authorised, UnderReview, Unauthorised }
+public enum SenderDecisionStatus { Authorised, UnderReview, Unauthorised, Forwarder }
 
-/// <summary>A person's decision about a sender: that it should send as a domain, shouldn't, or is being looked into. It is a
+/// <summary>A person's decision about a sender: that it should send as a domain, shouldn't, is being looked into, or is an authorised
+/// forwarding IP. It is a
 /// label, never a DNS change. Having no row means Unreviewed. <see cref="GroupId"/> is set for group scope and
 /// <see cref="DomainId"/> for domain scope, and neither for the baseline.</summary>
 public sealed class SenderDecision

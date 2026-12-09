@@ -349,6 +349,25 @@ public sealed class SenderAlertingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MarkingAForwarderResolvesItsDeliveredAlertButNotThePassRateAlert()
+    {
+        var domainId = await SeedDomainAsync();
+        await AddReportAsync(domainId, 1, Mail(MailchimpIp, 500, "bounce.mcsv.net", passing: false));
+        await MarkMailchimpUnauthorisedAsync(domainId);
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.PassRateLow, rule => rule.Enabled = true);
+        await RunCycleAsync();
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.UnauthorisedSenderDelivered)).IsResolved);
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.PassRateLow)).IsResolved);
+
+        await using (var context = CreateContext())
+            await SenderDecisionService.SetAsync(context, TestActors.Admin, domainId, SenderDecisionKind.Ip, MailchimpIp, SenderDecisionStatus.Forwarder, null);
+        await RunCycleAsync();
+
+        Assert.True(Assert.Single(await AlertsAsync(AlertTypes.UnauthorisedSenderDelivered)).IsResolved);
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.PassRateLow)).IsResolved);
+    }
+
+    [Fact]
     public async Task BlockedMailFromAnUnauthorisedSender_RaisesNoAlert()
     {
         var domainId = await SeedDomainAsync();

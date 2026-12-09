@@ -42,6 +42,8 @@ The optional **Minimum domain age** accepts 1 to 3650 days and counts complete 2
 
 Age is part of rule matching, not a global alert mute. While an age-limited rule is waiting, later rules (including the default rule) can still apply. To give a domain a grace period for a kind of alert, set the age condition on every rule that could otherwise apply, or adjust their scopes. Existing open alerts for a rule that no longer matches close on the next alert check; queued tickets and held notifications follow the normal resolution behavior. Periodic checks raise still-relevant alerts after the threshold on the next cycle. Event-driven alerts require a new event after the threshold.
 
+The domain-age migration cannot be downgraded without losing rule conditions. To roll back, restore the older application and a database backup from before the upgrade.
+
 ## Default rules
 
 The **Missing DMARC report** factory default is **3 days**, configurable from 1 to 90 under **Days without a report**. Receivers usually send aggregate reports daily, but delays and quiet days are normal. For domains that have never received a report, the interval starts when the domain was added, giving it time to receive its first report. The dashboard and summary API use the same scoped rules and intervals as alerting.

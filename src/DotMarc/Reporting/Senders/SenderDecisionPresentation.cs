@@ -7,6 +7,8 @@ namespace DotMarc.Reporting;
 /// what was decided and whether the mail is being blocked.</summary>
 public static class SenderDecisionPresentation
 {
+    public const string ForwarderGuidance = "This IP is marked as a forwarder, not an original sender. Forwarding can break SPF or DKIM alignment. Check the original sender's aligned DKIM and whether forwarding changed the message; do not add the forwarding IP to SPF just to fix forwarding.";
+
     public static string StatusLabel(SenderDecisionStatus? status) => status?.Label() ?? "Unreviewed";
 
     /// <summary>"set on this domain", "from the Aurora Retail group" or "from the baseline", or empty when nothing was decided.</summary>
@@ -59,6 +61,26 @@ public static class SenderDecisionPresentation
             default:
                 return row.Fix;
         }
+    }
+
+    /// <summary>Keeps failures visible without attributing a mixed row's failure to its forwarding IPs.</summary>
+    public static string? FixForSources(SenderServiceRow row, ResolvedSenderDecision decision, DmarcPolicyLevel policy,
+        Func<string, ResolvedSenderDecision> resolveIp)
+    {
+        var forwarders = row.SourceIps.Count(ip => resolveIp(ip).Status == SenderDecisionStatus.Forwarder);
+        if (forwarders == 0)
+            return row.IsUnrecognised ? row.Fix : FixFor(row, decision, policy);
+
+        var otherDecision = !row.IsUnrecognised && decision.Status == SenderDecisionStatus.Unauthorised
+            ? " The service is marked Unauthorised, but individual IP decisions override it; review each IP's decision."
+            : "";
+        if (row.Failing == 0)
+            return otherDecision.Length == 0 ? null : otherDecision.TrimStart();
+
+        var context = forwarders == row.SourceIps.Count
+            ? $"{Count(row.Failing)} messages in this row fail DMARC."
+            : $"{Count(row.Failing)} messages in this row fail DMARC. This row includes both forwarding and other source IPs; investigate them separately.";
+        return $"{context} {ForwarderGuidance}{otherDecision}";
     }
 
     /// <summary>What the domain's DMARC policy means for mail that fails it. Shared by the fix text and the delivered alert.</summary>

@@ -167,6 +167,18 @@ public class DomainStatisticsTests
     }
 
     [Fact]
+    public void ForwarderInferenceKeepsEvidenceButReplacesOriginalSenderAdvice()
+    {
+        var record = Record("198.51.100.75", 9, AuthResult.Fail, AuthResult.Fail, DispositionResult.Reject);
+        record.AuthDetails.Add(new ReportRecordAuthDetail { Mechanism = DmarcAuthMechanism.Spf, Domain = "example.com", Result = DmarcMechanismResult.Fail });
+        var source = Assert.Single(DomainStatistics.GetSourceAggregates([ReportWith(record)]));
+        Assert.Contains("add its IP", source.InferredReason);
+        Assert.Contains("SPF: failed", source.ForwarderInferredReason);
+        Assert.Contains("do not add the forwarding IP to SPF", source.ForwarderInferredReason);
+        Assert.Equal((AuthResult.Fail, AuthResult.Fail, DispositionResult.Reject), (source.SpfResult, source.DkimResult, source.Disposition));
+    }
+
+    [Fact]
     public void GetSourceAggregates_InferredReason_NamesAGoogleSender_WhichTheOldSuffixListMissed()
     {
         var record = Record("198.51.100.76", 9, AuthResult.Fail, AuthResult.Fail, DispositionResult.Reject);

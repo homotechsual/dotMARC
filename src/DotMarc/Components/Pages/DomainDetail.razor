@@ -564,7 +564,7 @@ else
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="SPF" SortBy="new Func<SourceRow, object>(s => s.SpfResult)">SPF</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="DKIM" SortBy="new Func<SourceRow, object>(s => s.DkimResult)">DKIM</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Disposition" SortBy="new Func<SourceRow, object>(s => s.Disposition)">Disposition</MudTableSortLabel></MudTh>
-                        <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Reason" SortBy="new Func<SourceRow, object>(s => s.ReasonSummary)">Reason</MudTableSortLabel></MudTh>
+                        <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Reason" SortBy="new Func<SourceRow, object>(SourceReason)">Reason</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Owner" SortBy="new Func<SourceRow, object>(s => s.Organization ?? string.Empty)">Owner</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Country" SortBy="new Func<SourceRow, object>(s => s.Country ?? string.Empty)">Country</MudTableSortLabel></MudTh>
                     </tr>
@@ -610,7 +610,7 @@ else
                         </MudTooltip>
                     </MudTd>
                     <MudTd>@context.Disposition</MudTd>
-                    <MudTd>@context.ReasonSummary</MudTd>
+                    <MudTd>@SourceReason(context)</MudTd>
                     <MudTd>
                         @if (context.IsEnrichmentPending)
                         {
@@ -1073,6 +1073,7 @@ else
             { x => x.CurrentStatus, own?.Status },
             { x => x.CurrentNote, own?.Note },
             { x => x.HasOwnDecision, own is not null },
+            { x => x.AllowForwarder, request.Kind == SenderDecisionKind.Ip },
             { x => x.InheritedText, own is null && inherited.Status is { } inheritedStatus ? $"Currently {SenderDecisionPresentation.StatusLabel(inheritedStatus)}, {SenderDecisionPresentation.Provenance(inherited, _groupNames)}." : null },
         };
         var dialogRef = await DialogService.ShowAsync<SenderDecisionDialog>($"Decide on {request.Label}", parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
@@ -1109,6 +1110,9 @@ else
     }
 
     private string ServiceFor(string sourceIp) => _senderResult is { } result && result.ServiceByIp.TryGetValue(sourceIp, out var service) ? service : string.Empty;
+
+    private string SourceReason(SourceRow source) =>
+        source.ReasonSummary(IpDecisionFor(source.SourceIp).Status == SenderDecisionStatus.Forwarder);
 
     /// <summary>Re-attributes the sources to sending services. Called after the load and whenever an owner lookup or the mail
     /// service detection finishes, since both add evidence. Cheap: it works on the reports already in memory.</summary>
@@ -1185,7 +1189,7 @@ else
     private bool SourceMatchesFilters(SourceRow source)
     {
         if (!ContainsIgnoreCase(source.SourceIp, _sourceIpFilter)
-            || !ContainsIgnoreCase(source.ReasonSummary, _sourceReasonFilter)
+            || !ContainsIgnoreCase(SourceReason(source), _sourceReasonFilter)
             || !ContainsIgnoreCase(source.Organization, _sourceOwnerFilter))
         {
             return false;
@@ -1320,7 +1324,7 @@ else
         _passRate = DomainStatistics.GetPassRate(_domain.Reports);
 
         _sources = DomainStatistics.GetSourceAggregates(_domain.Reports)
-            .Select(a => new SourceRow(a.SourceIp, a.Volume, a.SpfResult.ToString(), a.DkimResult.ToString(), a.Disposition.ToString(), a.OverrideReasonTypes, a.AuthDetails, a.InferredReason))
+            .Select(a => new SourceRow(a.SourceIp, a.Volume, a.SpfResult.ToString(), a.DkimResult.ToString(), a.Disposition.ToString(), a.OverrideReasonTypes, a.AuthDetails, a.InferredReason, a.ForwarderInferredReason))
             .OrderByDescending(s => s.Volume)
             .ToList();
 
@@ -2207,7 +2211,7 @@ else
     public void OnDnsPushPopupBlocked() =>
         Snackbar.Add("Your browser blocked the pop-up. Allow pop-ups for this site and try again, or add the record manually.", Severity.Warning);
 
-    private sealed class SourceRow(string sourceIp, int volume, string spfResult, string dkimResult, string disposition, IReadOnlyList<DmarcPolicyOverrideType> overrideReasonTypes, IReadOnlyList<AuthDetailSummary> authDetails, string? inferredReason)
+    private sealed class SourceRow(string sourceIp, int volume, string spfResult, string dkimResult, string disposition, IReadOnlyList<DmarcPolicyOverrideType> overrideReasonTypes, IReadOnlyList<AuthDetailSummary> authDetails, string? inferredReason, string? forwarderInferredReason)
     {
         public string SourceIp { get; } = sourceIp;
         public int Volume { get; } = volume;
@@ -2217,6 +2221,7 @@ else
         public IReadOnlyList<DmarcPolicyOverrideType> OverrideReasonTypes { get; } = overrideReasonTypes;
         public IReadOnlyList<AuthDetailSummary> AuthDetails { get; } = authDetails;
         public string? InferredReason { get; } = inferredReason;
+        public string? ForwarderInferredReason { get; } = forwarderInferredReason;
         public string? Organization { get; set; }
         public string? Country { get; set; }
         public bool IsEnrichmentPending { get; set; } = true;
@@ -2233,9 +2238,9 @@ else
         // Prefer the receiver's own reason when it gave one; otherwise fall back to our
         // extrapolated explanation (marked "Inferred" so it's not mistaken for receiver-reported
         // data) rather than showing nothing at all.
-        public string ReasonSummary => OverrideReasonTypes.Count > 0
+        public string ReasonSummary(bool forwarder) => OverrideReasonTypes.Count > 0
             ? string.Join(", ", OverrideReasonTypes.Select(t => t.ToString()))
-            : InferredReason is { } inferred ? $"Inferred: {inferred}" : "";
+            : (forwarder ? ForwarderInferredReason : InferredReason) is { } inferred ? $"Inferred: {inferred}" : "";
 
         public string AuthDetailTooltip(DmarcAuthMechanism mechanism)
         {

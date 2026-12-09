@@ -20,9 +20,7 @@ namespace DotMarc.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropColumn(
-                name: "MinimumDomainAgeDays",
-                table: "AlertRules");
+            migrationBuilder.Sql("DO $$ BEGIN RAISE EXCEPTION 'Cannot downgrade alert rule domain age conditions; restore a pre-upgrade backup instead.'; END $$;");
         }
     }
 }

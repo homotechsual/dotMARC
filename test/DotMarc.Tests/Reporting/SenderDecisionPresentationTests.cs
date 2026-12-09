@@ -87,11 +87,26 @@ public sealed class SenderDecisionPresentationTests
             TodaysFix,
             SenderDecisionPresentation.FixFor(Row(0, 40, 0), new ResolvedSenderDecision(SenderDecisionStatus.Unauthorised, SenderDecisionLevel.Domain, null, null), DmarcPolicyLevel.None));
 
+    [Fact]
+    public void MixedForwarderRowKeepsFailuresVisibleWithoutCallingAllMailUnauthorised()
+    {
+        var row = Row(10, 40, 0) with { SourceIps = ["203.0.113.1", "203.0.113.2"] };
+        var text = SenderDecisionPresentation.FixForSources(row, Decided(SenderDecisionStatus.Unauthorised), DmarcPolicyLevel.None,
+            ip => ip == "203.0.113.1" ? Decided(SenderDecisionStatus.Forwarder) : Decided(SenderDecisionStatus.Unauthorised));
+        Assert.Contains("40 messages in this row fail DMARC", text);
+        Assert.Contains("investigate them separately", text);
+        Assert.Contains("do not add the forwarding IP to SPF", text);
+        Assert.Contains("individual IP decisions override", text);
+        Assert.DoesNotContain("40 messages were still delivered", text);
+        Assert.Equal(TodaysFix, SenderDecisionPresentation.FixForSources(row, Unreviewed, DmarcPolicyLevel.None, _ => Unreviewed));
+    }
+
     [Theory]
     [InlineData(null, "Unreviewed")]
     [InlineData(SenderDecisionStatus.Authorised, "Authorised")]
     [InlineData(SenderDecisionStatus.UnderReview, "Under review")]
     [InlineData(SenderDecisionStatus.Unauthorised, "Unauthorised")]
+    [InlineData(SenderDecisionStatus.Forwarder, "Forwarder")]
     public void StatusLabel_ReadsLikeThePage(SenderDecisionStatus? status, string expected) =>
         Assert.Equal(expected, SenderDecisionPresentation.StatusLabel(status));
 

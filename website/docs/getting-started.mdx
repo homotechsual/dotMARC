@@ -142,6 +142,7 @@ On Sources, expand a service's **Source IPs (count)** button to inspect its evid
 The **Decision** column is where your team records what it has decided about a sender on this domain:
 
 * **Authorised**: it should send as this domain.
+* **Forwarder**: this source IP is authorised to forward mail for this domain, rather than being authorised as an original sender. This option is only available on a domain's individual source IPs.
 * **Unauthorised**: it should not.
 * **Under review**: you are still finding out, for example waiting for the client to answer.
 * **Unreviewed**: nobody has decided yet. This is the default.
@@ -166,12 +167,15 @@ The **Fix** column changes with the decision:
 * An **Unauthorised** sender is not asked to be fixed. If its failing mail is all blocked, the row says your policy is blocking it. If some was still delivered, it says how much and what your policy means for that: at `none` nothing is blocked, at `quarantine` it goes to spam, and at `reject` receivers should refuse it.
 * An **Unauthorised** sender whose mail passes DMARC is flagged first, because it means the sender authenticates as your domain. Decide whether it should be authorised, or remove its access.
 * An **Authorised** sender gets no fix while its mail passes. If some of it fails, the row says you authorised it but it is failing, and keeps the fix.
+* A **Forwarder** keeps its reported failures visible. Forwarding can break SPF or DKIM alignment: investigate the original sender's aligned DKIM and message changes rather than adding the forwarder's IP to SPF just to fix forwarding. A row containing forwarding and other IPs asks you to investigate them separately; the per-IP inferred reason uses the same forwarding guidance.
 
 Open a service row to decide on a single IP address. An IP decision overrides the decision on its service, and the other IPs show "same as the service". A source in the Not matched row has no service, so you decide on its IPs.
 
+Forwarder is a decision for that IP on that domain only; it cannot be set on a service, group or baseline. Resetting it restores the service, group or baseline decision. It counts as reviewed for an unmatched IP and prevents an unauthorised-delivered alert for that IP, even if its service is marked Unauthorised. A recognised service still needs its own review decision, and other IPs retain their own or inherited decisions. SPF, DKIM, DMARC, receiver dispositions, failure totals and unrelated alert rules are never changed or suppressed by marking a forwarder. Older versions do not understand this new decision; before rolling back, restore a pre-upgrade backup or remove Forwarder decisions.
+
 Changing decisions needs the **SenderReview** permission, which the Admin role has. Custom roles can be given it on the Access page. Anyone who can see the domain can see the decisions.
 
-The domain's Overview tab shows how many senders still have no decision, with a **Review** button that opens the Sources tab, and it goes away once every sender has one. The sources API returns each source's decision in a read-only `decision` field: `Authorised`, `UnderReview`, `Unauthorised` or `Unreviewed`. [Client reports](./client-reports.mdx) say how much mail from unauthorised senders was blocked or delivered.
+The domain's Overview tab shows how many senders still have no decision, with a **Review** button that opens the Sources tab, and it goes away once every sender has one. The sources API returns each source's decision in a read-only `decision` field: `Authorised`, `Forwarder`, `UnderReview`, `Unauthorised` or `Unreviewed`. [Client reports](./client-reports.mdx) say how much mail from unauthorised senders was blocked or delivered.
 
 dotMARC also raises two [sender alerts](./alerts.mdx#sender-alerts): one when a new sender appears that nobody has reviewed, and one when mail from a sender you marked Unauthorised is being delivered.
 

@@ -73,7 +73,7 @@ Two alerts watch the services that send as a domain, using the decisions your te
 **New sender to review** (`NewUnreviewedSender`) is raised once for a domain, listing its new senders:
 
 > shop.example has 1 new sender that nobody has reviewed: SendGrid (274 messages). Open the domain's
-> Sources tab and mark it Authorised, Unauthorised or Under review.
+> Sources tab and mark it Authorised, Unauthorised or Under review. A source IP can also be marked Forwarder.
 
 * A sender is **new** only if it first appeared on that domain within the configured number of days. A domain's existing senders never alert, so turning this on doesn't flood you. A sender that returns after a quiet spell isn't new either, because new means the first time ever.
 * A service is new only if all of its sending IPs are new, so a known service gaining an IP isn't a new sender. A source dotMARC can't match to a service is judged on its own, by its IP.
@@ -87,6 +87,8 @@ Two alerts watch the services that send as a domain, using the decisions your te
 
 * **Delivered** means receivers didn't quarantine or reject it, whether it passes DMARC or fails it. An unauthorised sender whose mail passes DMARC is the more serious case, because it authenticates as your domain.
 * It closes when the delivered volume falls below the minimum, for example after the policy moves to quarantine or reject.
+
+An IP marked **Forwarder** counts as reviewed when unmatched, and overrides an inherited Unauthorised decision for the delivered alert only for that IP. A recognised service still needs a service-level decision for the new-sender alert. Other IPs and metric, DNS and unexpected-activity alerts remain unaffected; recorded authentication failures and receiver dispositions remain unchanged.
 
 Neither alert is raised for a domain explicitly configured not to send, which has its own unexpected-activity alert. Null SPF alone does not suppress sender alerts. Switch a rule off, or change its thresholds, under [Alert rules](./alert-rules.mdx). Switching a rule off closes the alerts it has open. The new sender alert doesn't create tickets by default, and the delivered alert does.
 

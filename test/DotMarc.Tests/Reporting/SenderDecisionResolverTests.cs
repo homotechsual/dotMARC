@@ -53,6 +53,18 @@ public sealed class SenderDecisionResolverTests
     }
 
     [Fact]
+    public void ForwarderOverridesServiceOnlyForThatIpAndDomain()
+    {
+        var forwarder = OnDomain(DomainId, SenderDecisionStatus.Forwarder, "198.51.100.7", SenderDecisionKind.Ip);
+        var decisions = new[] { OnBaseline(SenderDecisionStatus.Unauthorised), forwarder };
+        Assert.Equal(SenderDecisionStatus.Forwarder, Resolve(decisions).Status);
+        Assert.Equal(SenderDecisionStatus.Unauthorised, Resolve(decisions, ip: "198.51.100.8").Status);
+        Assert.Equal(SenderDecisionStatus.Unauthorised,
+            SenderDecisionResolver.Resolve(decisions, OtherDomainId, [], "Mailchimp", "198.51.100.7", GroupNames).Status);
+        Assert.Equal(SenderDecisionStatus.Unauthorised, Resolve([decisions[0]]).Status);
+    }
+
+    [Fact]
     public void ADomainServiceDecision_BeatsAGroupDecision_WhichBeatsTheBaseline()
     {
         var withDomain = Resolve([OnBaseline(SenderDecisionStatus.Authorised), OnGroup(AuroraGroupId, SenderDecisionStatus.UnderReview), OnDomain(DomainId, SenderDecisionStatus.Unauthorised)]);

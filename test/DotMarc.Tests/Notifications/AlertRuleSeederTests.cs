@@ -69,7 +69,13 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
         await using (var before = new DotMarcDbContext(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options))
         {
             await before.GetService<IMigrator>().MigrateAsync("20261204094548_AddScheduledTicketDelivery");
-            await AlertRuleSeeder.EnsureDefaultPackAsync(before, CancellationToken.None);
+            foreach (var rule in AlertRuleSeeder.DefaultPack())
+            {
+                await before.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "AlertRules" ("Kind", "Name", "Severity", "Enabled", "Position", "StopProcessing", "DefaultKey", "ParametersJson")
+                    VALUES ({rule.Kind}, {rule.Name}, {rule.Severity}, {rule.Enabled}, {rule.Position}, {rule.StopProcessing}, {rule.DefaultKey}, {rule.ParametersJson})
+                    """);
+            }
             await before.Database.ExecuteSqlRawAsync("""
                 INSERT INTO "Groups" ("Name") VALUES ('Halo group'), ('ConnectWise group');
                 INSERT INTO "Domains" (
@@ -94,19 +100,18 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
             haloGroupId = await before.Database.SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "Groups" WHERE "Name" = 'Halo group'""").SingleAsync();
             var cwGroupId = await before.Database.SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "Groups" WHERE "Name" = 'ConnectWise group'""").SingleAsync();
 
-            var customRule = new AlertRule
-            {
-                Kind = AlertTypes.MissedReport, Name = "Custom missing report", Severity = "Critical", Position = -10,
-                TicketMode = AlertTicketMode.FollowRules, CooldownMinutes = 45, ParametersJson = """{"days":"5"}""",
-                QuietMode = AlertQuietMode.Hold, QuietStartMinutes = 60, QuietEndMinutes = 120,
-                EscalateAfterMinutes = 90,
-                Scope = [new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Group, TargetId = haloGroupId }]
-            };
-            before.AlertRules.Add(customRule);
-            (await before.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport)).TicketMode = AlertTicketMode.Always;
-            var never = await before.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.NameserversChanged);
-            never.Enabled = true;
-            never.TicketMode = AlertTicketMode.Never;
+            await before.Database.ExecuteSqlRawAsync("""
+                INSERT INTO "AlertRules" ("Kind", "Name", "Severity", "Enabled", "Position", "StopProcessing",
+                    "CooldownMinutes", "ParametersJson", "QuietMode", "QuietStartMinutes", "QuietEndMinutes", "EscalateAfterMinutes")
+                VALUES ('MissedReport', 'Custom missing report', 'Critical', true, -10, true, 45, '{{"days":"5"}}', 'Hold', 60, 120, 90);
+                UPDATE "AlertRules" SET "TicketMode" = 'Always' WHERE "DefaultKey" = 'MissedReport';
+                UPDATE "AlertRules" SET "Enabled" = true, "TicketMode" = 'Never' WHERE "DefaultKey" = 'NameserversChanged';
+                """);
+            customRuleId = await before.Database.SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "AlertRules" WHERE "Name" = 'Custom missing report'""").SingleAsync();
+            await before.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "AlertRuleScopeEntries" ("AlertRuleId", "Target", "TargetId", "Exclude")
+                VALUES ({customRuleId}, 'Group', {haloGroupId}, false)
+                """);
             before.AlertTicketRules.AddRange(
                 new AlertTicketRule { AlertType = AlertTypes.MissedReport, CreateTicket = false },
                 new AlertTicketRule { AlertType = AlertTypes.MissedReport, GroupId = haloGroupId, CreateTicket = false },
@@ -116,7 +121,6 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
                 new AlertTicketRule { AlertType = AlertTypes.NameserversChanged, CreateTicket = true },
                 new AlertTicketRule { AlertType = "RetiredType", CreateTicket = false });
             await before.SaveChangesAsync();
-            customRuleId = customRule.Id;
             var existing = NewAlert("historic.example", AlertTypes.MissedReport, resolved: false, ruleId: customRuleId);
             before.AlertEvents.Add(existing);
             await before.SaveChangesAsync();
@@ -136,6 +140,7 @@ public sealed class AlertRuleSeederTests : IAsyncLifetime
         Assert.Equal(-10, custom.Position);
         Assert.True(custom.StopProcessing);
         Assert.Equal(45, custom.CooldownMinutes);
+        Assert.Null(custom.MinimumDomainAgeDays);
         Assert.Equal("""{"days":"5"}""", custom.ParametersJson);
         Assert.Equal(AlertQuietMode.Hold, custom.QuietMode);
         Assert.Equal(60, custom.QuietStartMinutes);

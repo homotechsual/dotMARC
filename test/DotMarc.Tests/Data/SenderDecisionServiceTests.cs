@@ -45,6 +45,28 @@ public sealed class SenderDecisionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ForwarderIsAuditedAndStoredOnlyForADomainSourceIp()
+    {
+        var domainId = await SeedDomainAsync();
+        await using (var context = CreateContext())
+        {
+            await SenderDecisionService.SetAsync(context, TestActors.Admin, domainId, SenderDecisionKind.Ip, "203.0.113.9", SenderDecisionStatus.Forwarder, "Trusted route");
+            await Assert.ThrowsAsync<ArgumentException>(() => SenderDecisionService.SetAsync(context, TestActors.Admin, domainId, SenderDecisionKind.Service, "Mailchimp", SenderDecisionStatus.Forwarder, null));
+            await Assert.ThrowsAsync<ArgumentException>(() => SenderDecisionService.SetAsync(context, TestActors.Admin, domainId, SenderDecisionKind.Ip, "not-an-ip", SenderDecisionStatus.Forwarder, null));
+            await Assert.ThrowsAsync<ArgumentException>(() => SenderDecisionService.SetBaselineAsync(context, TestActors.Admin, "Mailchimp", SenderDecisionStatus.Forwarder, null));
+        }
+        await using (var verify = CreateContext())
+        {
+            var decision = await verify.SenderDecisions.SingleAsync();
+            Assert.Equal((SenderDecisionKind.Ip, SenderDecisionStatus.Forwarder, "Trusted route"), (decision.Kind, decision.Status, decision.Note));
+            Assert.Contains((await verify.AuditEntries.SingleAsync()).Changes, change => change is { Field: "Status", Old: "Unreviewed", New: "Forwarder" });
+            await SenderDecisionService.ResetAsync(verify, TestActors.Admin, domainId, SenderDecisionKind.Ip, "203.0.113.9");
+        }
+        await using var afterReset = CreateContext();
+        Assert.Empty(await afterReset.SenderDecisions.ToListAsync());
+    }
+
+    [Fact]
     public async Task SetAsync_CreatesADomainDecision_WithTheActorsNameAndKey_AndAuditsIt()
     {
         var domainId = await SeedDomainAsync();
