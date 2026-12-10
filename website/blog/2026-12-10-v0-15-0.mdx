@@ -1,0 +1,67 @@
+---
+slug: v0-15-0
+date: 2026-12-10T12:01:00Z
+title: "dotMARC v0.15.0: domain baselines and rule-based ticketing"
+description: Set reusable domain expectations, find configuration drift, and route alert tickets by rule.
+authors: [mikey]
+tags: [release, minor, new-features, fixes, stability, security]
+---
+
+This release adds reusable domain baselines, a baseline-aware security score, and per-rule PSA ticketing. It also brings reviewed DNS intent, DKIM selector discovery, forwarding decisions and selected rule alerts on the Dashboard.
+
+{/* truncate */}
+
+## Set expectations for your domains
+
+The **Domain** tab under Baselines lets you define reusable expectations for sending, receiving, DMARC report destinations, regular reports and DMARC policy targets. Assign a baseline to a group or domain, and use domain overrides for exceptions. Conflicting group expectations are shown for review rather than silently choosing one.
+
+Active, Parked and Alias are editable starting points. On a new installation, Parked expects no sending or receiving and targets DMARC reject; Active expects regular reports, while Parked and Alias do not. Existing baseline definitions are not silently replaced on upgrade: baseline managers can review recommendations and their effects before applying them.
+
+These are expectations, not DNS changes or mail-blocking controls. A null SPF record alone does not establish that a domain cannot send mail: a different Return-Path and aligned DKIM can support legitimate sending. Monitoring and regular-report expectations remain separate.
+
+See [Baselines](/docs/baselines) for inheritance, conflicts and permissions.
+
+## Find drift and understand the score
+
+The Domains page compares effective expectations with saved DNS observations. Filter the estate, expand a count and inspect the affected domains and evidence. Missing, invalid, unknown, stale and failed lookups remain distinct; an old observation is not proof of current compliance.
+
+The Dashboard security score shows monitored domains passing their applicable configured checks, with a distribution of confirmed issues and domains needing checking. Unknown or stale required checks do not count as passing, and unassessed domains are not called healthy. The score describes configured checks, not a guarantee of security, and does not count traffic, sender decisions or alert deliveries.
+
+Existing DNS health alerts use the same baseline comparisons where applicable. Unverified observations do not confirm or resolve a baseline-dependent alert.
+
+## Review intent before publishing DNS
+
+Review DMARC target and record-tag changes for a domain or group alongside the proposed DNS changes. DKIM reviews can also save shared group selectors and each domain's own record values. Confirming saves the reviewed intent before provider authorization; it does not change unrelated shared baselines or automatically push DNS for future group members.
+
+Saved intent and a provider accepting a write are not proof that DNS has propagated. Check DNS again to verify the result. Domains without an available provider remain visible for manual attention.
+
+**Find provider records** can list TXT and CNAME names under `_domainkey` in accessible Cloudflare, Azure DNS and Google Cloud DNS zones. Results and report-observed selectors are suggestions, not proof that keys work; additions still require review and saving, and old selectors are not automatically retired. Inaccessible zones and incomplete listings are identified. Ordinary DNS cannot enumerate all selectors.
+
+Existing provider OAuth clients need the new discovery callback URL before selector discovery can be used; Google Cloud also needs the read-only DNS scope. See [DNS provider push](/docs/dns-provider-push) for the provider-specific setup.
+
+## Route tickets and choose Dashboard alerts
+
+Alert rules can choose which PSAs receive tickets, override provider-specific ticket fields and follow, suppress or force the ticket decision. Eligible tickets can open immediately, after a delay or on escalation. An alert resolved or acknowledged before its trigger does not open a delayed ticket. Pending and failed or unknown deliveries are visible on Alerts; inspect the PSA before creating another ticket after an uncertain result.
+
+Rules can also require a minimum domain age. Age is measured in complete days from when dotMARC first created the domain; adding the condition to one rule does not mute other applicable rules.
+
+Turn on **Show on Dashboard** for a rule to display its open alerts in the action centre. Domain alerts follow access scope and Dashboard filters; global system alerts require unrestricted access and the relevant permission. The default PSA connection rule is selected on upgrade and on a fresh install. Mailbox polling problems continue to use the existing polling status. Dashboard selection does not change notifications or ticket delivery; eligible alerts are acknowledged on the Alerts page.
+
+See [Alert rules](/docs/alert-rules) for ticket timing, escalation and Dashboard behaviour.
+
+## Forwarders, Return-Paths and domain management
+
+* Mark an individual source IP as **Forwarder** for a domain to distinguish an authorised forwarding path from an original sender. Observed SPF, DKIM and DMARC results, receiver dispositions and unrelated alerts remain unchanged. Other IPs and recognised services retain their own review decisions.
+* Domain Overview shows Return-Path domains observed in reports and their SPF evidence. DNS health and receiver-reported alignment are separate; an SPF pass is not approval of a sender.
+* The MX editor previews a replacement record set before a reviewed provider push. A null MX requires explicit confirmation and can prevent inbound mail.
+* Selected domains can be removed with the `DomainsDelete` permission and typed confirmation. Removal permanently deletes their DMARC and TLS report history; DNS and externally provisioned hosting are not removed.
+
+## Upgrading
+
+* Back up PostgreSQL before upgrading. Startup applies migrations, and rollback requires both the older application and a database backup from before the upgrade; several migrations cannot safely discard the new settings.
+* Older alert thresholds and ticket settings are migrated into the rule model before retired settings columns are removed. Existing configured rules and saved missing-report intervals are preserved. A setting changed by an earlier upgrade cannot be reconstructed by this migration.
+* Existing baseline definitions remain in place until their recommendations are reviewed. New baseline checks can reveal gaps that were not previously assessed.
+* Upgrading does not infer no-sending or no-receiving intent from existing DNS. Previously null-SPF-derived DKIM and reporting checks are invalidated for rechecking; accepted DMARC policy history is preserved.
+* Forwarder decisions are not understood by older versions. Restore a pre-upgrade backup when rolling back, or remove those decisions if using an otherwise compatible older database.
+
+Direct packages have been refreshed within the supported .NET 10 line, including fixes for reported dependency advisories. Framework-coupled packages that require .NET 11 remain on their supported 10.x versions.
