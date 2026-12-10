@@ -79,7 +79,7 @@ async function signedInPage(user, dark) {
 
 async function settle(page) {
   await page.waitForFunction(() => document.querySelector('.mud-main-content')?.dataset.interactive === 'true');
-  await page.locator('.mud-progress-circular, .mud-progress-linear').first().waitFor({state: 'detached', timeout: 15000});
+  await page.waitForFunction(() => !document.querySelector('.mud-progress-circular.mud-progress-indeterminate, .mud-progress-linear.mud-progress-indeterminate'), null, {timeout: 15000});
   await page.waitForTimeout(1500);
 }
 

@@ -16,8 +16,8 @@ public sealed record DnsPushReview(
     public IReadOnlyList<string> Notes { get; init; } = [];
     public string? IntentSnapshot { get; init; }
 
-    /// <summary>True when DNS already holds everything the plan would write, so there is nothing to push.</summary>
-    public bool NothingToChange => Additions.Count == 0;
+    /// <summary>True when the plan has no records to add or remove.</summary>
+    public bool NothingToChange => Additions.Count == 0 && Removals.Count == 0;
 
     public static DnsPushReview From(DnsChangePlan plan)
     {

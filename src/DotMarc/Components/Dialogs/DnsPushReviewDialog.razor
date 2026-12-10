@@ -21,10 +21,13 @@
         }
         else
         {
-            <MudText Typo="Typo.body1" Class="mb-2">
-                dotMARC will add the following DNS records@(Review.ZoneName is null ? "" : " to ")@if (Review.ZoneName is not null){<b>@Review.ZoneName</b>}:
-            </MudText>
-            @RecordTable(Review.Additions)
+            @if (Review.Additions.Count > 0)
+            {
+                <MudText Typo="Typo.body1" Class="mb-2">
+                    dotMARC will add the following DNS records@(Review.ZoneName is null ? "" : " to ")@if (Review.ZoneName is not null){<b>@Review.ZoneName</b>}:
+                </MudText>
+                @RecordTable(Review.Additions)
+            }
 
             @if (Review.Removals.Count > 0)
             {
@@ -53,7 +56,7 @@
         @if (!Review.NothingToChange || AllowIntentOnly)
         {
             <MudButton Color="@(Review.Removals.Count > 0 ? Color.Warning : Color.Primary)" Variant="Variant.Filled" OnClick="Confirm">
-                @(Review.NothingToChange ? "Save intended configuration" : Review.Removals.Count > 0 ? "Replace and continue" : "Continue")
+                @(Review.NothingToChange ? "Save intended configuration" : Review.Removals.Count == 0 ? "Continue" : Review.Additions.Count == 0 ? "Remove and continue" : "Replace and continue")
             </MudButton>
         }
     </DialogActions>

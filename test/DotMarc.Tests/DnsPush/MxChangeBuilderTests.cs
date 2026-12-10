@@ -45,6 +45,18 @@ public sealed class MxChangeBuilderTests
     }
 
     [Fact]
+    public async Task RemovingOnlyABackupMxStillRequiresReview()
+    {
+        var lookup = new Lookup(["10 mail.example.", "20 backup.example."]);
+        var plan = await BuildAsync(lookup, ["10 mail.example."], lookup.Values);
+        var review = DnsPushReview.From(plan);
+
+        Assert.False(review.NothingToChange);
+        Assert.Empty(review.Additions);
+        Assert.Equal("20 backup.example.", Assert.Single(review.Removals).Content);
+    }
+
+    [Fact]
     public async Task RefusesChangedRecordsButIgnoresOrderCaseAndTrailingDots()
     {
         var lookup = new Lookup(["10 mail.example", "20 BACKUP.example."]);
