@@ -1613,6 +1613,9 @@ namespace DotMarc.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<bool>("ShowOnDashboard")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("StopProcessing")
                         .HasColumnType("boolean");
 

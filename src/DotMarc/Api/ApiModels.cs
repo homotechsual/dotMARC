@@ -165,7 +165,7 @@ public sealed record ApiAlertRule(
     ApiQuietHours QuietHours, ApiEscalation Escalation, string AppliesTo, IReadOnlyList<ApiRuleScopeEntry> Scope,
     DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
     DotMarc.Notifications.AlertTicketPolicyOverrides? TicketPolicy = null,
-    string TicketTrigger = "Immediate", int? TicketDelayMinutes = null, int? MinimumDomainAgeDays = null);
+    string TicketTrigger = "Immediate", int? TicketDelayMinutes = null, int? MinimumDomainAgeDays = null, bool ShowOnDashboard = false);
 
 /// <summary>Mode is Off, Hold or Mute. Start and End are null when there is no window.</summary>
 public sealed record ApiQuietHours(string Mode, string? Start, string? End, bool IgnoredForCritical);

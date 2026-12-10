@@ -27,6 +27,8 @@ public sealed class QuietHoursMigrationTests(PostgresContainerFixture fixture)
             await context.Database.MigrateAsync();
             var rule = await context.AlertRules.AsNoTracking().SingleAsync(candidate => candidate.Name == "Before age");
             Assert.Null(rule.MinimumDomainAgeDays);
+            Assert.False(rule.ShowOnDashboard);
+            Assert.True((await context.AlertRules.AsNoTracking().SingleAsync(candidate => candidate.DefaultKey == AlertTypes.PsaConnectionLost)).ShowOnDashboard);
         }
     }
 

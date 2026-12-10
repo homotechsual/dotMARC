@@ -149,7 +149,7 @@ public static class AlertRulePresentation
             rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)],
             rule.TicketOverridesJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<DotMarc.Psa.PsaTicketOverrides>(rule.TicketOverridesJson),
             rule.TicketPolicyJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(rule.TicketPolicyJson),
-            rule.TicketTrigger, rule.TicketDelayMinutes, rule.MinimumDomainAgeDays);
+            rule.TicketTrigger, rule.TicketDelayMinutes, rule.MinimumDomainAgeDays, rule.ShowOnDashboard);
     }
 
     public static bool IsDeadTarget(AlertRuleScopeEntry entry, AlertScopeNames names) => entry.Target switch

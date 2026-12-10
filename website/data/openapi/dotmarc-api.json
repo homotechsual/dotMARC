@@ -281,6 +281,10 @@
           "severity": {
             "type": "string"
           },
+          "showOnDashboard": {
+            "default": false,
+            "type": "boolean"
+          },
           "stopProcessing": {
             "type": "boolean"
           },

@@ -47,7 +47,7 @@ public sealed class AlertRuleEndpointTests : IAsyncLifetime
             AlertTicketPsaMode.Selected, [PsaKind.HaloPsa, PsaKind.ConnectWise],
             new PsaTicketOverrides { Halo = new HaloTicketOverrides { PriorityId = 3 } },
             new AlertTicketPolicyOverrides { Default = false, Groups = new() { [group.Id] = true } },
-            MinimumDomainAgeDays: 7));
+            MinimumDomainAgeDays: 7, ShowOnDashboard: true));
         return (rule.Id, teams.Id, group.Id);
     }
 
@@ -64,6 +64,7 @@ public sealed class AlertRuleEndpointTests : IAsyncLifetime
         Assert.Equal(("MissedReport", "Aurora weekly", true, "Critical", true, 90, (int?)null), (rule.Kind, rule.Name, rule.Enabled, rule.Severity, rule.StopProcessing, rule.CooldownMinutes, rule.AutoCloseDays));
         Assert.Equal("5", rule.Parameters[AlertRuleParameterKeys.MissingDays]);
         Assert.Equal(7, rule.MinimumDomainAgeDays);
+        Assert.True(rule.ShowOnDashboard);
         Assert.Equal(("Selected", "Always"), (rule.DestinationMode, rule.TicketMode));
         Assert.Equal("Selected", rule.TicketPsaMode);
         Assert.Equal(["ConnectWise", "HaloPsa"], rule.TicketPsas.OrderBy(psa => psa).ToList());

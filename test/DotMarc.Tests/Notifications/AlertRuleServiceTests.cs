@@ -3,6 +3,7 @@ using DotMarc.Audit;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Psa;
+using DotMarc.Reporting;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -69,6 +70,63 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
     private static Dictionary<string, string> ParametersOf(AlertRule rule) => JsonSerializer.Deserialize<Dictionary<string, string>>(rule.ParametersJson!)!;
 
     // ---- Create ----
+
+    [Fact]
+    public async Task DashboardSelectionIsStoredAuditedAndReset()
+    {
+        var input = Input() with { ShowOnDashboard = true };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using var context = CreateContext();
+        var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+        Assert.True(AlertRulePresentation.ToInput(rule).ShowOnDashboard);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, rule.Id, input with { ShowOnDashboard = false });
+        var psa = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.PsaConnectionLost);
+        Assert.True(psa.ShowOnDashboard);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, psa.Id, AlertRulePresentation.ToInput(psa) with { ShowOnDashboard = false });
+        await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, psa.Id);
+        Assert.True(psa.ShowOnDashboard);
+        Assert.Contains(await AuditAsync(AuditActions.AlertRuleChanged), entry => entry.Changes.Any(change => change.Field == "Show on dashboard"));
+    }
+
+    [Fact]
+    public async Task DashboardShowsOnlySelectedOpenAlertsInScopeAndDeduplicatesCopies()
+    {
+        await using var context = CreateContext();
+        var selected = await AlertRuleService.CreateAsync(context, TestActors.Admin, AlertTypes.MissedReport, Input() with { ShowOnDashboard = true });
+        var hidden = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        var psa = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.PsaConnectionLost);
+        var group = new Group { Name = "Visible group" };
+        context.Domains.Add(new Domain { Name = "allowed.example", Groups = [group] });
+        context.Domains.Add(new Domain { Name = "other.example" });
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        AlertEvent Event(AlertRule rule, string subject, string severity, int minutes, bool resolved = false) => new()
+        {
+            AlertRuleId = rule.Id, AlertType = rule.Kind, DomainName = subject, Severity = severity,
+            Title = subject, Message = "problem", CreatedUtc = now.AddMinutes(minutes), IsResolved = resolved
+        };
+        context.AlertEvents.AddRange(
+            Event(selected, "allowed.example", "Warning", -10), Event(selected, "allowed.example", "Warning", -1),
+            Event(selected, "other.example", "Critical", 0), Event(hidden, "allowed.example", "Critical", 0),
+            Event(selected, "resolved.example", "Critical", 0, true), Event(psa, "PSA connection", "Critical", -5));
+        await context.SaveChangesAsync();
+
+        Assert.Equal(["allowed.example"], await AlertAccess.Visible(context, [group.Id]).Select(alert => alert.DomainName).Distinct().ToListAsync());
+        Assert.Contains("PSA connection", await AlertAccess.Visible(context, []).Select(alert => alert.DomainName).ToListAsync());
+        var scoped = await DashboardRuleAlerts.LoadAsync(context, ["allowed.example", "resolved.example"], includeSystem: false);
+        Assert.Single(scoped);
+        Assert.Equal(now.AddMinutes(-1), scoped[0].CreatedUtc);
+        var unrestricted = await DashboardRuleAlerts.LoadAsync(context, ["allowed.example"], includeSystem: true);
+        Assert.Equal(["PSA connection", "allowed.example"], unrestricted.Select(alert => alert.DomainName));
+        Assert.Equal(["PSA connection"], DashboardRuleAlerts.ForDomains(unrestricted, new HashSet<string>()).Select(alert => alert.DomainName));
+
+        context.AlertEvents.Add(Event(psa, "allowed.example", "Critical", 0));
+        await context.SaveChangesAsync();
+        Assert.DoesNotContain(await AlertAccess.Visible(context, [group.Id]).ToListAsync(), alert => alert.AlertType == AlertTypes.PsaConnectionLost);
+        Assert.Single(await DashboardRuleAlerts.LoadAsync(context, ["allowed.example"], includeSystem: false));
+
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, selected.Id, Input() with { ShowOnDashboard = false });
+        Assert.Empty(await DashboardRuleAlerts.LoadAsync(context, ["allowed.example"], includeSystem: false));
+    }
 
     [Fact]
     public async Task MinimumDomainAgeRoundTripsAndResetRemovesIt()

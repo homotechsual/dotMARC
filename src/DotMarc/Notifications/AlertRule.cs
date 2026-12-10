@@ -57,6 +57,9 @@ public sealed class AlertRule
     /// <summary>Null applies at any age; otherwise the domain must have been known for this many full days.</summary>
     public int? MinimumDomainAgeDays { get; set; }
 
+    /// <summary>Show this rule's open alerts on the dashboard without changing notification delivery.</summary>
+    public bool ShowOnDashboard { get; set; }
+
     /// <summary>{"key":"value"} overrides of the kind's parameters. Missing parameters use the kind's defaults.</summary>
     public string? ParametersJson { get; set; }
 

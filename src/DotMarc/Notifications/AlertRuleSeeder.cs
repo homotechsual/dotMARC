@@ -20,6 +20,7 @@ public static class AlertRuleSeeder
                 Position = index * 10,
                 StopProcessing = true,
                 DefaultKey = kind.Key,
+                ShowOnDashboard = kind.Key == AlertTypes.PsaConnectionLost,
                 ParametersJson = JsonSerializer.Serialize(kind.Parameters.ToDictionary(parameter => parameter.Key, parameter => parameter.Default))
             })
             .ToList();

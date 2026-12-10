@@ -31,7 +31,8 @@ public sealed record AlertRuleInput(
     AlertTicketPolicyOverrides? TicketPolicy = null,
     AlertTicketTrigger TicketTrigger = AlertTicketTrigger.Immediate,
     int? TicketDelayMinutes = null,
-    int? MinimumDomainAgeDays = null);
+    int? MinimumDomainAgeDays = null,
+    bool ShowOnDashboard = false);
 
 /// <summary>Checks a rule against its kind's description. Every problem is a sentence that names the field, so a person can fix it
 /// without guessing; all problems are returned, not just the first.</summary>

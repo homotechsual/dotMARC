@@ -44,6 +44,7 @@ public static class AlertRuleService
             CooldownMinutes = input.CooldownMinutes,
             AutoCloseDays = input.AutoCloseDays,
             MinimumDomainAgeDays = input.MinimumDomainAgeDays,
+            ShowOnDashboard = input.ShowOnDashboard,
             ParametersJson = JsonSerializer.Serialize(FullParameters(kind, input.Parameters)),
             Scope = [.. input.Scope.Select(entry => new AlertRuleScopeEntry { Target = entry.Target, TargetId = entry.TargetId, Exclude = entry.Exclude })],
             DestinationMode = input.DestinationMode,
@@ -94,6 +95,7 @@ public static class AlertRuleService
             .Field("Cooldown (minutes)", rule.CooldownMinutes, input.CooldownMinutes)
             .Field("Close after (days)", rule.AutoCloseDays, input.AutoCloseDays)
             .Field("Minimum domain age (days)", rule.MinimumDomainAgeDays, input.MinimumDomainAgeDays)
+            .Field("Show on dashboard", rule.ShowOnDashboard, input.ShowOnDashboard)
             .Field("Ticket mode", rule.TicketMode.ToString(), input.TicketMode.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), input.TicketPsaMode.ToString())
             .Field("Ticket timing", rule.TicketTrigger.ToString(), input.TicketTrigger.ToString())
@@ -143,6 +145,7 @@ public static class AlertRuleService
         rule.CooldownMinutes = input.CooldownMinutes;
         rule.AutoCloseDays = input.AutoCloseDays;
         rule.MinimumDomainAgeDays = input.MinimumDomainAgeDays;
+        rule.ShowOnDashboard = input.ShowOnDashboard;
         rule.ParametersJson = JsonSerializer.Serialize(newParameters);
         rule.TicketMode = input.TicketMode;
         rule.TicketPsaMode = input.TicketPsaMode;
@@ -222,7 +225,8 @@ public static class AlertRuleService
 
         var kind = AlertRuleKinds.Find(rule.Kind)!;
         var shipped = new AlertRuleInput(kind.DisplayName, Enabled: kind.EnabledByDefault, kind.DefaultSeverity, StopProcessing: true, CooldownMinutes: null, AutoCloseDays: null,
-            kind.Parameters.ToDictionary(definition => definition.Key, definition => definition.Default), []);
+            kind.Parameters.ToDictionary(definition => definition.Key, definition => definition.Default), [],
+            ShowOnDashboard: kind.Key == AlertTypes.PsaConnectionLost);
         var oldParameters = ParseParameters(rule.ParametersJson);
         var oldDestinationIds = rule.Destinations.Select(link => link.AlertDestinationId).ToList();
         var resetNames = await DestinationNamesAsync(context, oldDestinationIds, cancellationToken).ConfigureAwait(false);
@@ -235,6 +239,7 @@ public static class AlertRuleService
             .Field("Cooldown (minutes)", rule.CooldownMinutes, shipped.CooldownMinutes)
             .Field("Close after (days)", rule.AutoCloseDays, shipped.AutoCloseDays)
             .Field("Minimum domain age (days)", rule.MinimumDomainAgeDays, (int?)null)
+            .Field("Show on dashboard", rule.ShowOnDashboard, shipped.ShowOnDashboard)
             .Field("Ticket mode", rule.TicketMode.ToString(), AlertTicketMode.FollowRules.ToString())
             .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), AlertTicketPsaMode.All.ToString())
             .Field("Ticket timing", rule.TicketTrigger.ToString(), AlertTicketTrigger.Immediate.ToString())
@@ -261,6 +266,7 @@ public static class AlertRuleService
         rule.CooldownMinutes = null;
         rule.AutoCloseDays = null;
         rule.MinimumDomainAgeDays = null;
+        rule.ShowOnDashboard = shipped.ShowOnDashboard;
         rule.ParametersJson = JsonSerializer.Serialize(shipped.Parameters);
         rule.TicketMode = AlertTicketMode.FollowRules;
         rule.TicketPsaMode = AlertTicketPsaMode.All;

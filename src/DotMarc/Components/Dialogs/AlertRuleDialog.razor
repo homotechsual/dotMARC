@@ -149,6 +149,9 @@
             </MudGrid>
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Where it goes</MudText>
+            <FieldWithHelp Topic="Show on Dashboard" Help="Show open alerts from this rule on the Dashboard for people allowed to see them. This does not change notifications or tickets.">
+                <MudSwitch T="bool" @bind-Value="_showOnDashboard" Color="Color.Primary" Label="Show on Dashboard" />
+            </FieldWithHelp>
             <MudRadioGroup T="AlertDestinationMode" @bind-Value="_destinationMode">
                 <MudRadio T="AlertDestinationMode" Value="AlertDestinationMode.All" Color="Color.Primary">All destinations</MudRadio>
                 <MudRadio T="AlertDestinationMode" Value="AlertDestinationMode.Selected" Color="Color.Primary">Only the destinations I choose</MudRadio>
@@ -411,6 +414,7 @@
     private int? _cooldown;
     private int? _autoCloseDays;
     private int? _minimumDomainAgeDays;
+    private bool _showOnDashboard;
     private AlertDestinationMode _destinationMode = AlertDestinationMode.All;
     private readonly HashSet<int> _selectedDestinations = [];
     private AlertTicketMode _ticketMode = AlertTicketMode.FollowRules;
@@ -486,6 +490,7 @@
             var input = AlertRulePresentation.ToInput(rule);
             (_name, _enabled, _severity, _stop, _cooldown, _autoCloseDays) = (input.Name, input.Enabled, input.Severity, input.StopProcessing, input.CooldownMinutes, input.AutoCloseDays);
             _minimumDomainAgeDays = input.MinimumDomainAgeDays;
+            _showOnDashboard = input.ShowOnDashboard;
             _parameters = input.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value);
             (_destinationMode, _ticketMode) = (input.DestinationMode, input.TicketMode);
             (_ticketTrigger, _ticketDelayMinutes) = (input.TicketTrigger, input.TicketDelayMinutes);
@@ -681,7 +686,8 @@
                 _kind.HasDomainScope ? TicketPolicy() : null,
                 _kind.HasDomainScope ? _ticketTrigger : AlertTicketTrigger.Immediate,
                 _kind.HasDomainScope ? _ticketDelayMinutes : null,
-                _kind.HasDomainScope ? _minimumDomainAgeDays : null);
+                _kind.HasDomainScope ? _minimumDomainAgeDays : null,
+                _showOnDashboard);
             await using var db = await DbFactory.CreateDbContextAsync();
             var problems = AlertRuleValidator.Problems(Kind, input);
             if (problems.Count > 0) throw new AlertRuleValidationException(problems);

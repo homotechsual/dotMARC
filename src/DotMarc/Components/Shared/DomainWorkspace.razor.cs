@@ -87,6 +87,8 @@ public partial class DomainWorkspace : IAsyncDisposable
     private List<DashboardDomainRow> _allRows = [], _rows = [];
     private IReadOnlyList<DashboardDomainGroup> _grouped = [];
     private DashboardActionCentre? _actionCentre;
+    private IReadOnlyList<AlertEvent> _dashboardAlerts = [];
+    private bool _canViewAlerts;
     private Dictionary<int, int> _senderReviews = [];
     private DateTimeOffset _snapshotUtc;
     private DnsRecordSettings _settings = new();
@@ -197,6 +199,10 @@ public partial class DomainWorkspace : IAsyncDisposable
             var counts = await db.Reports.Where(report => ids.Contains(report.DomainId)).GroupBy(report => report.DomainId).ToDictionaryAsync(group => group.Key, group => group.Count());
             var settings = await DnsRecordSettingsService.GetAsync(db);
             var alertRules = await AlertRuleSet.LoadAsync(db, CancellationToken.None);
+            var canViewAlerts = !Inventory && (await Authorization.AuthorizeAsync(user, nameof(Permission.AlertsView))).Succeeded;
+            var dashboardAlerts = canViewAlerts
+                ? await DashboardRuleAlerts.LoadAsync(db, domains.Select(domain => domain.Name).ToArray(), AlertRuleAccess.MayView(user))
+                : [];
             var parseFailures = (await Authorization.AuthorizeAsync(user, "DomainsWrite")).Succeeded ? await db.ParseFailures.CountAsync() : 0;
             var canEdit = (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsEdit))).Succeeded;
             var senderReviews = new Dictionary<int, int>();
@@ -226,6 +232,7 @@ public partial class DomainWorkspace : IAsyncDisposable
                 .OfType<DomainBaseline>().DistinctBy(baseline => baseline.Id).OrderBy(baseline => baseline.Name).ToList();
             _senderReviews = senderReviews; _snapshotUtc = snapshotUtc;
             _alertRules = alertRules;
+            _canViewAlerts = canViewAlerts; _dashboardAlerts = dashboardAlerts;
             _domainsById = domains.ToDictionary(domain => domain.Id); _reportCounts = counts; _settings = settings; _parseFailures = parseFailures;
             _canReorder = (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsReorder))).Succeeded;
             _canBulkDns = !ClientPortalGate.IsPortalUser(user) && (canEdit || (await Authorization.AuthorizeAsync(user, nameof(Permission.MtaStsManage))).Succeeded);

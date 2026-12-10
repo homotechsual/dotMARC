@@ -42,7 +42,13 @@ The optional **Minimum domain age** accepts 1 to 3650 days and counts complete 2
 
 Age is part of rule matching, not a global alert mute. While an age-limited rule is waiting, later rules (including the default rule) can still apply. To give a domain a grace period for a kind of alert, set the age condition on every rule that could otherwise apply, or adjust their scopes. Existing open alerts for a rule that no longer matches close on the next alert check; queued tickets and held notifications follow the normal resolution behavior. Periodic checks raise still-relevant alerts after the threshold on the next cycle. Event-driven alerts require a new event after the threshold.
 
-The domain-age migration cannot be downgraded without losing rule conditions. To roll back, restore the older application and a database backup from before the upgrade.
+The domain-age and Dashboard-selection migrations cannot be downgraded without losing rule settings. To roll back, restore the older application and a database backup from before the upgrade.
+
+### Dashboard alerts
+
+Turn on **Show on Dashboard** for a rule to display its open alerts in the action centre. This does not change alert evaluation, notifications or tickets. The default PSA connection rule is selected on upgrade and on a fresh install; other rules are not selected by default. Mailbox polling problems use the existing polling status, not an alert rule.
+
+The Dashboard shows the latest open copy per rule, alert type and subject, ordered by severity and then newest first. Domain alerts follow both access scope and Dashboard filters. Global system alerts need AlertsView and unrestricted domain access; polling diagnostics also need LogsView. There is no separate dismissal: an alert disappears when resolved or its rule is deselected. Acknowledge eligible alerts on the Alerts page, which also respects domain access scope; other alerts resolve when the underlying condition clears. Refresh the Dashboard to load changes.
 
 ## Default rules
 

@@ -180,6 +180,7 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
     [InlineData("20261204224424_AddDnsCheckFailureTimes")]
     [InlineData("20261205151939_AddBaselineRecommendationReview")]
     [InlineData("20261205213050_AddDmarcRecordIntent")]
+    [InlineData("20261209093514_AddAlertRuleMinimumDomainAge")]
     public async Task Downgrade_RequiresRestoringABackup(string target)
     {
         await using var context = CreateContext();
@@ -198,7 +199,7 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
         });
         context.AlertRules.Add(new AlertRule
         {
-            Kind = AlertTypes.MissedReport, Name = "Age-limited rule", Severity = "Warning", MinimumDomainAgeDays = 30
+            Kind = AlertTypes.MissedReport, Name = "Age-limited rule", Severity = "Warning", MinimumDomainAgeDays = 30, ShowOnDashboard = true
         });
         await context.SaveChangesAsync();
 
@@ -207,7 +208,9 @@ public sealed class AlertRuleMaterialisationTests : IAsyncLifetime
         Assert.Contains("restore a pre-upgrade backup", error.Message);
         Assert.Empty(await context.Database.GetPendingMigrationsAsync());
         context.ChangeTracker.Clear();
-        Assert.Equal(30, (await context.AlertRules.SingleAsync(rule => rule.Name == "Age-limited rule")).MinimumDomainAgeDays);
+        var ageRule = await context.AlertRules.SingleAsync(rule => rule.Name == "Age-limited rule");
+        Assert.Equal(30, ageRule.MinimumDomainAgeDays);
+        Assert.True(ageRule.ShowOnDashboard);
         var domain = await context.Domains.SingleAsync(item => item.Name == "rollback.example");
         Assert.Equal(failedUtc, domain.DmarcCheckFailedUtc);
         Assert.Equal(failedUtc, domain.SpfCheckFailedUtc);

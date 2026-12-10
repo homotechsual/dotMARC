@@ -90,6 +90,8 @@ Each attention row separates the domain name, labelled issue descriptions, actio
 
 Authorised users also see **Integration and ingestion status**, explicitly global and unaffected by domain filters: the latest mailbox poll result, retained parse failures and enabled PSA configuration problems. It stays in place but collapses to a status icon and heading when the available checks show no problems; unknown polling, failures, parse errors, missing PSA configuration or recent warnings leave it expanded. Recent integration warnings/errors come from this instance's retained log buffer (up to five events in the last 24 hours), may already be resolved and reset on restart. A ready configuration or an empty log buffer is not a successful live connection test. Polling diagnostics stay below the queues, collapsed after a successful poll without parse failures and expanded for unknown or failed polling.
 
+The **Open rule alerts** section shows active alerts from rules selected for the Dashboard. Domain alerts follow your scope and filters; global alerts require unrestricted access. The default PSA connection rule is selected, and polling status is shown separately to unrestricted users with LogsView. See [Dashboard alerts](./alert-rules.mdx#dashboard-alerts) for ordering and resolution.
+
 Drill into any domain for a 30-day pass/quarantine/reject chart, its DMARC record status, and a breakdown of why any rejected/quarantined mail happened - a benign forwarder tripping alignment reads very differently from no reason given at all:
 
 <ThemedImage

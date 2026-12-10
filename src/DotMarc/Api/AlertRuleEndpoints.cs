@@ -153,7 +153,7 @@ public static class AlertRuleEndpoints
                 new ApiEscalation(rule.EscalateAfterMinutes, Named(rule.EscalationDestinations.Select(link => link.AlertDestinationId))),
                 AlertRulePresentation.DescribeScope(rule, names, hasDomainScope),
                 [.. rule.Scope.Select(entry => new ApiRuleScopeEntry(entry.Target.ToString(), entry.TargetId, entry.Exclude))],
-                input.TicketOverrides, input.TicketPolicy, rule.TicketTrigger.ToString(), rule.TicketDelayMinutes, rule.MinimumDomainAgeDays);
+                input.TicketOverrides, input.TicketPolicy, rule.TicketTrigger.ToString(), rule.TicketDelayMinutes, rule.MinimumDomainAgeDays, rule.ShowOnDashboard);
         })];
     }
 }
