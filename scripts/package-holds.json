@@ -12,6 +12,14 @@
     "major": 10,
     "reason": "11.x needs net11.0"
   },
+  "Microsoft.Bcl.Cryptography": {
+    "major": 10,
+    "reason": "Pinned for security fixes, versioned with the runtime: 11.x needs net11.0"
+  },
+  "Microsoft.Extensions.Validation": {
+    "major": 10,
+    "reason": "Pinned for security fixes, versioned with ASP.NET Core: 11.x needs net11.0"
+  },
   "Microsoft.EntityFrameworkCore": {
     "major": 10,
     "reason": "11.x needs net11.0"
