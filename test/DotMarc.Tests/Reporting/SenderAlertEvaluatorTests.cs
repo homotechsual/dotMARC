@@ -93,6 +93,18 @@ public sealed class SenderAlertEvaluatorTests
     }
 
     [Fact]
+    public void ForwarderIsReviewedButDoesNotResolveTheRecognisedService()
+    {
+        var unknown = ReportOf(Now.AddDays(-1), Mail(UnrecognisedIp, 40, passing: false));
+        var unknownForwarder = Decision(SenderDecisionScope.Domain, SenderDecisionStatus.Forwarder, UnrecognisedIp, SenderDecisionKind.Ip);
+        Assert.Empty(SenderAlertEvaluator.Evaluate(Inputs([unknown], [unknownForwarder], [UnrecognisedIp])).NewUnreviewed);
+
+        var recognisedForwarder = Decision(SenderDecisionScope.Domain, SenderDecisionStatus.Forwarder, MailchimpIp, SenderDecisionKind.Ip);
+        var result = SenderAlertEvaluator.Evaluate(Inputs([MailchimpReport(40, passing: false)], [recognisedForwarder], [MailchimpIp]));
+        Assert.Equal("Mailchimp", Assert.Single(result.NewUnreviewed).Sender);
+    }
+
+    [Fact]
     public void AnAlignedMicrosoftSender_FoundByOwner_IsNamedAsTheService_NotAsAnIp()
     {
         var microsoftIp = "40.107.0.1";
@@ -176,6 +188,15 @@ public sealed class SenderAlertEvaluatorTests
     }
 
     [Fact]
+    public void ForwarderOverridesUnauthorisedServiceOnlyForItsOwnIp()
+    {
+        var reports = new[] { ReportOf(Now.AddDays(-1), Mail(MailchimpIp, 40, passing: false, details: MailchimpSigned), Mail(OtherMailchimpIp, 25, passing: false, details: MailchimpSigned)) };
+        var forwarder = Decision(SenderDecisionScope.Domain, SenderDecisionStatus.Forwarder, MailchimpIp, SenderDecisionKind.Ip);
+        var result = SenderAlertEvaluator.Evaluate(Inputs(reports, [UnauthorisedMailchimp, forwarder]));
+        Assert.Equal(25, Assert.Single(result.UnauthorisedDelivered).Messages);
+    }
+
+    [Fact]
     public void Findings_AreBusiestFirst()
     {
         var reports = new[]
@@ -215,14 +236,14 @@ public sealed class SenderAlertEvaluatorTests
 
         Assert.Equal(
             "example.com has 2 new senders that nobody has reviewed: Mailchimp (1,200 messages), 203.0.113.9 (40 messages). " +
-            "Open the domain's Sources tab and mark each one Authorised, Unauthorised or Under review.",
+            "Open the domain's Sources tab and mark each one Authorised, Unauthorised or Under review. A source IP can also be marked Forwarder.",
             text);
     }
 
     [Fact]
     public void TheNewSenderMessage_HasASingularForm() =>
         Assert.Equal(
-            "example.com has 1 new sender that nobody has reviewed: Mailchimp (1 message). Open the domain's Sources tab and mark it Authorised, Unauthorised or Under review.",
+            "example.com has 1 new sender that nobody has reviewed: Mailchimp (1 message). Open the domain's Sources tab and mark it Authorised, Unauthorised or Under review. A source IP can also be marked Forwarder.",
             SenderAlertMessages.NewSenders("example.com", [new("Mailchimp", 1)]));
 
     [Theory]

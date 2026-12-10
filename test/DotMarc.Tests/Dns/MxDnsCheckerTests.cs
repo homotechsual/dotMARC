@@ -39,6 +39,17 @@ public sealed class MxDnsCheckerTests
         Assert.NotNull(result.Detail);
     }
 
+    [Theory]
+    [InlineData("""{"Status":0,"Answer":[{"type":15,"data":"10 ."}]}""")]
+    [InlineData("""{"Status":0,"Answer":[{"type":15,"data":"0 ."},{"type":15,"data":"10 mail.example.com."}]}""")]
+    public async Task RejectsInvalidNullMxWithoutResolvingOtherTargets(string response)
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = response;
+        Assert.Equal(MxCheckStatus.Misconfigured, (await checker.CheckAsync("example.com", default)).Status);
+        Assert.Single(handler.Requests);
+    }
+
     [Fact]
     public async Task CheckAsync_ReturnsOk_WhenTheMxTargetResolves()
     {
@@ -66,5 +77,25 @@ public sealed class MxDnsCheckerTests
 
         Assert.Equal(MxCheckStatus.UnresolvableTarget, result.Status);
         Assert.Contains("mail.contoso.io", result.Detail);
+    }
+
+    [Theory]
+    [InlineData("""{"Status":2}""")]
+    [InlineData("""{"Status":0,"TC":true}""")]
+    [InlineData("""{"Status":0,"Answer":[{"type":15,"data":"malformed"}]}""")]
+    public async Task ResolverFailuresAreNotReportedAsMissingRecords(string response)
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = response;
+        await Assert.ThrowsAsync<HttpRequestException>(() => checker.CheckAsync("example.com", default));
+    }
+
+    [Fact]
+    public async Task TargetResolverFailureIsNotReportedAsUnresolvable()
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBodies.Enqueue("""{"Status":0,"Answer":[{"type":15,"data":"10 mail.example.com."}]}""");
+        handler.ResponseBodies.Enqueue("""{"Status":2}""");
+        await Assert.ThrowsAsync<HttpRequestException>(() => checker.CheckAsync("example.com", default));
     }
 }

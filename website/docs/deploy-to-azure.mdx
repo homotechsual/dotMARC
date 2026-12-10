@@ -12,6 +12,16 @@ import AzureDetails from '@site/src/components/AzureDetails';
 
 This page takes you from nothing to a running dotMARC on Azure Container Apps, in order. Every value the deployment form asks for is explained in [step 2](#2-deploy), next to the button that opens it, so you don't need to jump between pages. Start with [what you'll need](#what-youll-need), including an Azure subscription with billing set up.
 
+## Architecture at a glance
+
+The included Bicep template deploys the application and its supporting Azure resources. The app uses managed identity to read its startup secrets; users still sign in through the separate dashboard Entra app registration, and mailbox polling uses the mailbox app registration.
+
+<img src="/img/deploy-architecture-azure.svg" alt="Azure deployment architecture: the browser, Entra ID, and Exchange Online are outside the Azure resource group. The browser reaches the public HTTPS ingress of a single-replica Container App inside the resource group. The app uses Entra ID for sign-in, Microsoft Graph to read the Exchange Online reports mailbox, managed identity to read startup secrets from Key Vault, and a connection to PostgreSQL Flexible Server. The Container Apps environment sends logs to Log Analytics." />
+
+[Open the Azure architecture diagram full size](/img/deploy-architecture-azure.svg).
+
+The PostgreSQL Flexible Server has public network access enabled with the template's **Allow Azure Services** firewall rule; this deployment does not create a private endpoint. The app's HTTP port is the Container Apps ingress target, not a separately exposed public endpoint. MTA-STS custom-domain and managed-certificate permissions are an optional add-on, off by default; see [MTA-STS hosting](./mta-sts.mdx#hosting-infrastructure-one-time).
+
 <Checklist id="deploy-to-azure" items={[
   {text: "Created the mailbox and dashboard Entra app registrations (Microsoft Entra setup)", step: "microsoft-entra-setup"},
   {text: "Chose the Azure subscription and resource group (step 1)", step: "1-choose-the-subscription-and-resource-group"},

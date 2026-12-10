@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using DotMarc.Api;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -32,8 +33,27 @@ public sealed class DomainReadEndpointTests : IAsyncLifetime
         using var client = _host.ClientFor(secret);
         var detail = await client.GetFromJsonAsync<ApiDomainDetail>($"/api/v1/domains/{id}");
         Assert.Equal(status.ToString(), detail!.Health.Dkim.Status);
+        Assert.False(detail.MailExpectations.SendingProhibited);
+        Assert.True(detail.MailExpectations.RequireDmarcReporting);
         var page = await client.GetFromJsonAsync<ApiPage<ApiDomain>>($"/api/v1/domains?dkim={status}");
         Assert.Equal(id, Assert.Single(page!.Items).Id);
+    }
+
+    [Fact]
+    public async Task DomainDetailShowsEffectiveProfileAndReportExpectation()
+    {
+        var id = await _host.SeedDomainAsync("profile-api.example", configure: domain =>
+        {
+            domain.IntentProfile = DomainIntentProfile.Parked;
+            domain.ExpectRegularReportsOverride = true;
+        });
+        var (_, secret) = await _host.CreateKeyAsync([Permission.DomainsView]);
+        using var client = _host.ClientFor(secret);
+        var detail = await client.GetFromJsonAsync<ApiDomainDetail>($"/api/v1/domains/{id}");
+        Assert.Equal("Parked", detail!.MailExpectations.IntentProfile);
+        Assert.Equal("domain", detail.MailExpectations.IntentProfileSource);
+        Assert.True(detail.MailExpectations.ExpectRegularReportsOverride);
+        Assert.True(detail.MailExpectations.ExpectRegularReports);
     }
 
     private static Report ReportWith(DateTimeOffset receivedUtc, params (string SourceIp, int MessageCount, AuthResult Spf, AuthResult Dkim)[] records)
@@ -97,6 +117,29 @@ public sealed class DomainReadEndpointTests : IAsyncLifetime
 
         Assert.Equal(2, firstPage!.TotalCount);
         Assert.Equal(["api-page-a.example", "api-page-b.example"], firstPage.Items.Concat(secondPage!.Items).Select(domain => domain.Name).Order());
+    }
+
+    [Fact]
+    public async Task IntentTagFilteringRespectsDomainScope()
+    {
+        var ownGroup = await _host.SeedGroupAsync("intent-api-visible");
+        var otherGroup = await _host.SeedGroupAsync("intent-api-hidden");
+        var visible = await _host.SeedDomainAsync("intent-visible.example", groupIds: [ownGroup],
+            configure: domain => domain.IntentProfile = DomainIntentProfile.Active);
+        await _host.SeedDomainAsync("intent-hidden.example", groupIds: [otherGroup],
+            configure: domain => domain.IntentProfile = DomainIntentProfile.Active);
+        await _host.SeedDomainAsync("intent-parked.example", groupIds: [ownGroup],
+            configure: domain => domain.IntentProfile = DomainIntentProfile.Parked);
+        int tagId;
+        await using (var db = _host.CreateContext())
+            tagId = await db.Tags.Where(tag => tag.SystemIntentProfile == DomainIntentProfile.Active).Select(tag => tag.Id).SingleAsync();
+        var (_, secret) = await _host.CreateKeyAsync([Permission.DomainsView], scopedGroupIds: [ownGroup]);
+        using var client = _host.ClientFor(secret);
+
+        var page = await client.GetFromJsonAsync<ApiPage<ApiDomain>>($"/api/v1/domains?tag={tagId}");
+
+        Assert.Equal(visible, Assert.Single(page!.Items).Id);
+        Assert.Contains(page.Items[0].Tags, tag => tag.Id == tagId);
     }
 
     [Theory]

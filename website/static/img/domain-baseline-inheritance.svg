@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 610" role="img" aria-labelledby="title description">
+  <title id="title">Domain baseline expectation inheritance</title>
+  <desc id="description">For each mail expectation, an explicit domain override wins, followed by a specified domain baseline value. Otherwise, specified group baseline values are compared. Agreement supplies the value; disagreement is shown as a conflict and the previous domain setting remains in use. If no group supplies a value, the previous domain setting is used.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#43556b"/>
+    </marker>
+    <style>
+      text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #172b4d; }
+      .box { fill: #edf6ff; stroke: #1672b8; stroke-width: 2; rx: 12; }
+      .decision { fill: #f4f8f6; stroke: #41835b; }
+      .conflict { fill: #fff8e8; stroke: #b57d12; }
+      .heading { font-size: 19px; font-weight: 700; }
+      .detail { font-size: 15px; }
+      .label { font-size: 14px; fill: #43556b; }
+      .line { fill: none; stroke: #43556b; stroke-width: 2.5; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect x="50" y="24" width="510" height="82" class="box"/>
+  <text x="305" y="56" text-anchor="middle" class="heading">Domain override</text>
+  <text x="305" y="82" text-anchor="middle" class="detail">An explicit choice for this expectation wins.</text>
+  <path d="M305 106 V145" class="line"/>
+  <text x="320" y="130" class="label">If not set</text>
+  <rect x="50" y="154" width="510" height="82" class="box"/>
+  <text x="305" y="186" text-anchor="middle" class="heading">Domain baseline</text>
+  <text x="305" y="212" text-anchor="middle" class="detail">Use its value if it specifies one.</text>
+  <path d="M305 236 V275" class="line"/>
+  <text x="320" y="260" class="label">If not specified</text>
+  <rect x="50" y="284" width="510" height="95" class="box decision"/>
+  <text x="305" y="316" text-anchor="middle" class="heading">Group baselines</text>
+  <text x="305" y="343" text-anchor="middle" class="detail">Compare only groups that specify this expectation.</text>
+  <text x="305" y="365" text-anchor="middle" class="detail">If they agree, use their shared value.</text>
+  <path d="M560 331 H615" class="line"/>
+  <text x="588" y="317" text-anchor="middle" class="label">Disagree</text>
+  <rect x="624" y="284" width="255" height="95" class="box conflict"/>
+  <text x="751" y="316" text-anchor="middle" class="heading">Conflict</text>
+  <text x="751" y="341" text-anchor="middle" class="detail">Show the conflict and</text>
+  <text x="751" y="364" text-anchor="middle" class="detail">retain the existing value.</text>
+  <path d="M305 379 V425" class="line"/>
+  <text x="320" y="408" class="label">If none specify a value</text>
+  <rect x="50" y="434" width="510" height="82" class="box"/>
+  <text x="305" y="466" text-anchor="middle" class="heading">Existing domain setting</text>
+  <text x="305" y="492" text-anchor="middle" class="detail">Used as the fallback; no new intent is inferred.</text>
+  <text x="50" y="561" class="label">This applies separately to each mail expectation. DMARC targets use their own strictest-group rule.</text>
+</svg>

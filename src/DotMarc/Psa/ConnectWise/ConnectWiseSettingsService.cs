@@ -10,8 +10,9 @@ namespace DotMarc.Psa.ConnectWise;
 /// on the row; <see cref="ConnectWiseSettings.PrivateKeyConfigured"/> says whether one is saved.</summary>
 public static class ConnectWiseSettingsService
 {
-    public static Task<ConnectWiseSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
-        context.ConnectWiseSettings.SingleAsync(cancellationToken);
+    public static async Task<ConnectWiseSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
+        await context.ConnectWiseSettings.FindAsync([1], cancellationToken).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("The seeded ConnectWise settings row is missing.");
 
     public static async Task SaveAsync(DotMarcDbContext context, AuditActor actor, ISecretStore secretStore, ConnectWiseSettings updated, string? newPrivateKey, CancellationToken cancellationToken = default)
     {

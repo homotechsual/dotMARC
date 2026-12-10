@@ -3,7 +3,8 @@ using DotMarc.Data;
 namespace DotMarc.Psa;
 
 /// <summary>One PSA, as the shared ticket code sees it. Each implementation reads its own settings row from the
-/// context it's given. Pick-lists for the settings page (boards, queues, statuses) stay on each PSA's own client,
+/// context it's given, reusing its tracked singleton settings for that unit of work. The poller creates a fresh context
+/// per provider per cycle, so no settings cache survives a cycle. Pick-lists (boards, queues, statuses) stay on each PSA's own client,
 /// because they differ per PSA and only its settings tab uses them.</summary>
 public interface IPsaProvider
 {

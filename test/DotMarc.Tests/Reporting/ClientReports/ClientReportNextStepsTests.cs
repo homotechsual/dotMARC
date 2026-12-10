@@ -9,10 +9,11 @@ public sealed class ClientReportNextStepsTests
 {
     [Theory]
     [InlineData(DkimCheckStatus.Missing, "Recheck configured DKIM selectors")]
-    [InlineData(DkimCheckStatus.UnexpectedSendingKey, "Remove or revoke unused DKIM keys")]
+    [InlineData(DkimCheckStatus.UnexpectedSendingKey, "Review sending intent and unused DKIM keys")]
     public void NullDomainsAreNotToldToPublishReplacementSendingKeys(DkimCheckStatus dkim, string expected)
     {
         var domain = Healthy();
+        domain.SendingProhibited = true;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = dkim;
         var steps = ClientReportNextSteps.For([domain], [Row(domain.Name, 100)]);
@@ -134,5 +135,13 @@ public sealed class ClientReportNextStepsTests
     {
         Assert.Equal(["No DMARC reports arrived for aurora-retail.example. Check its DMARC record's reporting address."],
             ClientReportNextSteps.For([Healthy()], [Row("aurora-retail.example", 0)]));
+    }
+
+    [Fact]
+    public void NoRegularReportExpectationDoesNotGenerateAMissingReportsStep()
+    {
+        var domain = Healthy();
+        domain.IsMonitored = false;
+        Assert.Equal([ClientReportNextSteps.NothingToDo], ClientReportNextSteps.For([domain], [Row(domain.Name, 0)]));
     }
 }

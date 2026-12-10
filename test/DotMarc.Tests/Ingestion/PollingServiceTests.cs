@@ -146,14 +146,17 @@ public class PollingServiceTests : IAsyncLifetime
             Messages.Add(formatter(state, exception));
     }
 
-    [Fact]
-    public async Task PollOnceAsync_FlagsUnexpectedActivity_WhenAReportArrivesForANullRoutedDomain()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PollOnceAsync_OnlyFlagsUnexpectedActivityForExplicitNoSendingIntent(bool sendingProhibited)
     {
         using (var seed = CreateContext())
         {
             seed.Domains.Add(new Domain
             {
                 Name = "contoso.io",
+                SendingProhibited = sendingProhibited,
                 FirstSeenUtc = DateTimeOffset.UtcNow,
                 SpfCheckStatus = SpfCheckStatus.NullSpf
             });
@@ -171,7 +174,7 @@ public class PollingServiceTests : IAsyncLifetime
             await service.PollOnceAsync(CancellationToken.None);
         }
 
-        Assert.Contains("contoso.io", alertingService.FlaggedNullRoutedDomains);
+        Assert.Equal(sendingProhibited, alertingService.FlaggedNullRoutedDomains.Contains("contoso.io"));
     }
 
     [Fact]
@@ -516,7 +519,7 @@ public class PollingServiceTests : IAsyncLifetime
     {
         using (var seed = CreateContext())
         {
-            seed.Domains.Add(new Domain { Name = "contoso.io", FirstSeenUtc = DateTimeOffset.UtcNow, SpfCheckStatus = SpfCheckStatus.NullSpf });
+            seed.Domains.Add(new Domain { Name = "contoso.io", SendingProhibited = true, FirstSeenUtc = DateTimeOffset.UtcNow, SpfCheckStatus = SpfCheckStatus.NullSpf });
             await seed.SaveChangesAsync();
         }
 

@@ -1,0 +1,99 @@
+@using DotMarc.Baselines
+@using DotMarc.Reporting
+
+<MudPaper Outlined="true" Class="pa-4 mb-4">
+    <MudText Typo="Typo.h6">Baseline security score</MudText>
+    <MudText Typo="Typo.body2" Class="mud-text-secondary">
+        Monitored domains meeting every configured check in the current filters and authorised scope.
+        This is configuration compliance, not a guarantee of protection.
+    </MudText>
+    @if (Score.Total == 0)
+    {
+        <MudAlert Severity="Severity.Info" Class="mt-3">No monitored domains in the current scope. There is no score to calculate.</MudAlert>
+    }
+    else
+    {
+        <MudText Typo="Typo.h4" Class="mt-3">@(Score.Percentage?.ToString("P1"))</MudText>
+        <MudText Typo="Typo.body2">@Score.Passing.ToString("N0") of @Score.Total.ToString("N0") monitored domains meet their configured checks.</MudText>
+        <MudGrid Spacing="2" Class="mt-2">
+            @foreach (var category in Categories)
+            {
+                var count = Score.Domains.Count(domain => domain.Health == category.Key);
+                <MudItem xs="6" md="3">
+                    <MudButton FullWidth="true" Variant="@(_selected == category.Key ? Variant.Filled : Variant.Outlined)"
+                               Color="Color.Primary" OnClick="@(() => Select(category.Key))"
+                               aria-expanded="@(_selected == category.Key ? "true" : "false")" aria-controls="@(_selected == category.Key ? "security-score-domains" : null)">
+                        @category.Value: @count.ToString("N0") (@(((double)count / Score.Total).ToString("P0")))
+                    </MudButton>
+                    <MudProgressLinear Value="@((double)count * 100 / Score.Total)" Color="Color.Primary" aria-hidden="true" />
+                </MudItem>
+            }
+        </MudGrid>
+        <MudText Typo="Typo.caption" Class="d-block mt-2">
+            @Score.Domains.Count(domain => domain.NeedsChecking).ToString("N0") @(Score.Domains.Count(domain => domain.NeedsChecking) == 1 ? "domain has" : "domains have") unverified checks; this includes domains with confirmed issues.
+            @Score.Domains.Count(domain => domain.Checks.All(check => check.Item != "DMARC policy")).ToString("N0") have no DMARC policy target, so policy strength is not assessed for them.
+            Only configured DKIM selectors are checked; other selectors may exist.
+        </MudText>
+        @if (_selected is { } selected)
+        {
+            var rows = Score.Domains.Where(domain => domain.Health == selected).ToList();
+            <section id="security-score-domains" class="mt-3" aria-live="polite">
+                <MudText Typo="Typo.subtitle1">@Categories.Single(category => category.Key == selected).Value: @rows.Count @(rows.Count == 1 ? "domain" : "domains")</MudText>
+                @if (rows.Count == 0)
+                {
+                    <MudText Typo="Typo.body2">No monitored domains in this category.</MudText>
+                }
+                else
+                {
+                    <MudTable T="DomainSecurityAssessment" Items="rows" Dense="true" Hover="true" RowsPerPage="5">
+                        <HeaderContent><MudTh>Domain</MudTh><MudTh>Checks and evidence</MudTh></HeaderContent>
+                        <RowTemplate Context="row">
+                            <MudTd DataLabel="Domain"><a href="@DashboardActionCentre.DomainUrl(row.Domain)" data-domain-link>@row.Domain.Name</a></MudTd>
+                            <MudTd DataLabel="Checks and evidence">
+                                @if (row.Checks.Count == 0)
+                                {
+                                    <span>No required checks are configured; this domain is not assessed.</span>
+                                }
+                                @foreach (var check in row.Checks)
+                                {
+                                    <div>
+                                        <strong>@check.Item: @Label(check.State)</strong>
+                                        <span> — expected @check.Expected; observed @check.Observed.</span>
+                                        @if (check.CheckedUtc is { } checkedUtc) { <span> Checked @checkedUtc.ToUniversalTime().ToString("u").</span> }
+                                        @if (check.FailedUtc is { } failedUtc) { <span> Lookup failed @failedUtc.ToUniversalTime().ToString("u").</span> }
+                                        @if (check.Detail is not null) { <span> @check.Detail</span> }
+                                    </div>
+                                }
+                            </MudTd>
+                        </RowTemplate>
+                        <PagerContent><MudTablePager PageSizeOptions="@([5, 10, 25])" /></PagerContent>
+                    </MudTable>
+                }
+            </section>
+        }
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public BaselineSecurityScore Score { get; set; } = null!;
+
+    private DomainHealth? _selected;
+    private static readonly KeyValuePair<DomainHealth, string>[] Categories =
+    [
+        new(DomainHealth.Healthy, "Healthy"), new(DomainHealth.OneIssue, "1 issue"),
+        new(DomainHealth.MultipleIssues, "2 or more issues"), new(DomainHealth.NeedsChecking, "Needs checking")
+    ];
+
+    private void Select(DomainHealth category) => _selected = _selected == category ? null : category;
+    private static string Label(BaselineDriftState state) => state switch
+    {
+        BaselineDriftState.Meets => "Meets",
+        BaselineDriftState.Differs => "Differs",
+        BaselineDriftState.Missing => "Missing",
+        BaselineDriftState.Invalid => "Invalid",
+        BaselineDriftState.Stale => "Stale",
+        BaselineDriftState.LookupFailed => "Lookup failed",
+        BaselineDriftState.Conflict => "Conflicting expectations",
+        _ => "Needs checking"
+    };
+}

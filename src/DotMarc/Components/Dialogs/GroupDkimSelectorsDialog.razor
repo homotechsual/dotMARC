@@ -1,0 +1,21 @@
+<MudDialog>
+    <TitleContent>Group DKIM selectors</TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2">Enter one selector per line. Members inherit the combined selectors of their groups unless they have a domain override. Each member keeps its own TXT or CNAME values.</MudText>
+        <MudTextField T="string" @bind-Value="_text" Label="Selectors" Lines="4" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Continue">Continue to review</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public IReadOnlyList<string> Current { get; set; } = [];
+    private string _text = "";
+    protected override void OnInitialized() => _text = string.Join('\n', Current);
+    private void Cancel() => MudDialog.Cancel();
+    private void Continue() => MudDialog.Close(DialogResult.Ok(
+        _text.Split(['\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()));
+}

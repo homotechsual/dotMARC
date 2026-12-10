@@ -29,6 +29,15 @@ public static class DnsPlanFingerprint
             {
                 Append(text, value);
             }
+            if (change.DesiredValues is { Count: > 0 } desiredValues)
+            {
+                Append(text, "desired-values");
+                Append(text, desiredValues.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                foreach (var value in desiredValues)
+                {
+                    Append(text, value);
+                }
+            }
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));

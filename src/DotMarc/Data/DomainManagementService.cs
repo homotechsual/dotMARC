@@ -14,6 +14,47 @@ public static class DomainManagementService
 {
     public enum AddDomainResult { Added, InvalidName, AlreadyMonitored }
 
+    public static async Task SetMailExpectationsAsync(DotMarcDbContext context, AuditActor actor, int domainId,
+        bool sendingProhibited, bool receivingProhibited, bool requireDmarcReporting, bool expectRegularReports,
+        CancellationToken cancellationToken = default,
+        bool updateExpectRegularReportsOverride = false, bool? expectRegularReportsOverride = null,
+        bool updateSendingOverride = true, bool updateReceivingOverride = true, bool updateReportingOverride = true,
+        bool useNullableOverrides = false, bool? sendingOverride = null, bool? receivingOverride = null, bool? reportingOverride = null)
+    {
+        var domain = await context.Domains.Include(d => d.DomainBaseline).Include(d => d.Groups).ThenInclude(g => g.DomainBaseline)
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var before = DotMarc.Baselines.DomainBaselineResolver.Resolve(domain);
+        var newSending = useNullableOverrides ? sendingOverride : sendingProhibited;
+        var newReceiving = useNullableOverrides ? receivingOverride : receivingProhibited;
+        var newReporting = useNullableOverrides ? reportingOverride : requireDmarcReporting;
+        var changes = new AuditChanges()
+            .Field("Monitoring enabled", domain.IsMonitored, expectRegularReports);
+        if (updateSendingOverride)
+            changes.Field("No sending override", domain.SendingProhibitedOverride, newSending);
+        if (updateReceivingOverride)
+            changes.Field("No receiving override", domain.ReceivingProhibitedOverride, newReceiving);
+        if (updateReportingOverride)
+            changes.Field("Reporting destination override", domain.RequireDmarcReportingOverride, newReporting);
+        if (updateExpectRegularReportsOverride)
+        {
+            changes.Field("Regular reports override", domain.ExpectRegularReportsOverride?.ToString() ?? "inherit",
+                expectRegularReportsOverride?.ToString() ?? "inherit");
+        }
+        if (!changes.Any) return;
+        if (updateSendingOverride) { if (newSending is { } value) domain.SendingProhibited = value; domain.SendingProhibitedOverride = newSending; }
+        if (updateReceivingOverride) { if (newReceiving is { } value) domain.ReceivingProhibited = value; domain.ReceivingProhibitedOverride = newReceiving; }
+        if (updateReportingOverride) { if (newReporting is { } value) domain.RequireDmarcReporting = value; domain.RequireDmarcReportingOverride = newReporting; }
+        domain.IsMonitored = expectRegularReports;
+        if (updateExpectRegularReportsOverride)
+        {
+            domain.ExpectRegularReportsOverride = expectRegularReportsOverride;
+        }
+        DotMarc.Baselines.DomainBaselineAssignmentService.Invalidate(domain, before, DotMarc.Baselines.DomainBaselineResolver.Resolve(domain));
+        AuditLog.Record(context, actor, AuditActions.DomainMailExpectationsChanged, AuditTarget.For(domain),
+            $"Changed mail expectations for {domain.Name}. DNS was not changed.", changes);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Creates a monitored Domain row with no reports yet, so it immediately shows as
     /// "Missing" on the Dashboard (Dashboard.razor's existing IsMonitored &amp;&amp;
     /// LastReportReceivedUtc-is-null check) until its first real report arrives.</summary>
@@ -141,6 +182,11 @@ public static class DomainManagementService
             domain.MtaStsCheckDetail = null;
             domain.MtaStsCheckedUtc = null;
         }
+        else if (enabled)
+        {
+            domain.MtaStsCheckedUtc = null;
+        }
+        domain.MtaStsCheckFailedUtc = null;
 
         domain.MtaStsEnabled = enabled;
         domain.MtaStsMode = mode;
@@ -155,10 +201,16 @@ public static class DomainManagementService
     /// selectors" dialog. Does not itself trigger a recheck - the dialog's own save handler does
     /// that immediately afterward via PollingService.RunSingleDkimCheckAsync, matching the "enable
     /// MTA-STS" flow's immediate-check-after-save pattern.</summary>
-    public static async Task SetDkimSelectorsAsync(DotMarcDbContext context, AuditActor actor, int domainId, List<string> selectors, CancellationToken cancellationToken = default)
+    public static async Task SetDkimSelectorsAsync(DotMarcDbContext context, AuditActor actor, int domainId, List<string> selectors, CancellationToken cancellationToken = default, bool inherit = false)
     {
-        var domain = await context.Domains.Include(d => d.DkimRecords).SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
-        var changes = new AuditChanges().Set("DKIM selectors", domain.DkimSelectors, selectors);
+        var domain = await context.Domains.Include(d => d.DkimRecords).Include(d => d.Groups).AsSplitQuery()
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        if (inherit && !DotMarc.Baselines.DkimSelectorResolver.FromGroups(domain).SequenceEqual(selectors, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The inherited DKIM selectors changed. Review them again.");
+        var storedSelectors = inherit ? new List<string>() : selectors;
+        var changes = new AuditChanges().Set("DKIM selectors", domain.DkimSelectors, storedSelectors)
+            .Field("DKIM selector source", DotMarc.Baselines.DkimSelectorResolver.HasDomainOverride(domain) ? "Domain override" : "Groups",
+                inherit ? "Groups" : "Domain override");
         if (!changes.Any)
         {
             return;
@@ -171,7 +223,12 @@ public static class DomainManagementService
             domain.DkimRecords.Remove(orphan);
         }
 
-        domain.DkimSelectors = selectors;
+        domain.DkimSelectors = storedSelectors;
+        domain.DkimSelectorsOverride = !inherit;
+        domain.DkimCheckedUtc = null;
+        domain.DkimCheckFailedUtc = null;
+        domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
+        domain.DkimCheckDetail = null;
         AuditLog.Record(context, actor, AuditActions.DomainDkimSelectorsChanged, AuditTarget.For(domain), $"Changed the DKIM selectors for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -181,9 +238,10 @@ public static class DomainManagementService
     /// ArgumentException naming its selector, and nothing is saved.</summary>
     public static async Task SetDkimRecordsAsync(DotMarcDbContext context, AuditActor actor, int domainId, IReadOnlyList<DkimRecordInput> records, CancellationToken cancellationToken = default)
     {
-        var domain = await context.Domains.Include(d => d.DkimRecords).SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var domain = await context.Domains.Include(d => d.DkimRecords).Include(d => d.Groups).AsSplitQuery()
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
         var changes = new AuditChanges();
-        foreach (var selector in domain.DkimSelectors)
+        foreach (var selector in DotMarc.Baselines.DkimSelectorResolver.Resolve(domain))
         {
             var input = records.FirstOrDefault(candidate => string.Equals(candidate.Selector, selector, StringComparison.OrdinalIgnoreCase));
             var existing = domain.DkimRecords.FirstOrDefault(record => string.Equals(record.Selector, selector, StringComparison.OrdinalIgnoreCase));
@@ -225,6 +283,10 @@ public static class DomainManagementService
             return;
         }
 
+        domain.DkimCheckedUtc = null;
+        domain.DkimCheckFailedUtc = null;
+        domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
+        domain.DkimCheckDetail = null;
         AuditLog.Record(context, actor, AuditActions.DomainDkimRecordsChanged, AuditTarget.For(domain), $"Changed the DKIM records for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

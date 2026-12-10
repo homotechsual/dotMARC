@@ -49,6 +49,107 @@ public sealed class GoogleCloudDnsPushProviderTests : IAsyncLifetime
 
     private sealed record ForeignSession : IDnsPushSession;
 
+    [Fact]
+    public async Task DiscoveryRequestsReadOnlyScopes()
+    {
+        var provider = await CreateProviderAsync(new FakeHttpMessageHandler());
+        var url = await provider.BuildDkimDiscoveryAuthorizationUrlAsync("state", "challenge", "https://dotmarc.example/callback", default);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(url).Query);
+        Assert.Equal("https://www.googleapis.com/auth/ndev.clouddns.readonly https://www.googleapis.com/auth/cloudplatformprojects.readonly",
+            query["scope"].ToString());
+    }
+
+    [Fact]
+    public async Task DiscoveryReportsRepeatedRecordPageAndPreservesEvidence()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""",
+            """{"projects":[{"projectId":"p1"}]}""",
+            """{"managedZones":[{"name":"z1","dnsName":"example.com."}]}""",
+            """{"rrsets":[{"name":"s._domainkey.example.com.","type":"TXT"}],"nextPageToken":"same"}""",
+            """{"rrsets":[],"nextPageToken":"same"}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("repeated a record page", result.Error);
+        Assert.Equal([new("s", "TXT")], result.Records);
+    }
+
+    [Fact]
+    public async Task DiscoveryReadsProjectZoneAndRecordPages()
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[]
+        {
+            """{"access_token":"token"}""",
+            """{"projects":[{"projectId":"p1"}],"nextPageToken":"project-next"}""",
+            """{"managedZones":[],"nextPageToken":"zone-next"}""",
+            """{"managedZones":[{"name":"z1","dnsName":"example.com."}]}""",
+            """{"projects":[{"projectId":"p2"}]}""",
+            """{"managedZones":[]}""",
+            """{"rrsets":[{"name":"s._domainkey.example.com.","type":"TXT"}],"nextPageToken":"record-next"}""",
+            """{"rrsets":[{"name":"next._domainkey.example.com.","type":"CNAME"},{"name":"s._domainkey.other.example.com.","type":"TXT"}]}"""
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.True(result.Complete);
+        Assert.Equal([new("s", "TXT"), new("next", "CNAME")], result.Records);
+        Assert.Contains("pageToken=record-next", handler.Requests.Last().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task DiscoveryDoesNotTreatInaccessibleProjectAsComplete()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.ResponseBodies.Enqueue("""{"access_token":"token"}""");
+        handler.ResponseBodies.Enqueue("""{"projects":[{"projectId":"p1"}]}""");
+        handler.ResponseBodies.Enqueue("{}");
+        handler.StatusCodes.Enqueue(System.Net.HttpStatusCode.OK);
+        handler.StatusCodes.Enqueue(System.Net.HttpStatusCode.OK);
+        handler.StatusCodes.Enqueue(System.Net.HttpStatusCode.Forbidden);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.DiscoverDkimAsync(session.Session!, "example.com", "example.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("denied zone listing", result.Error);
+        Assert.Empty(result.Records);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MxReplacementChecksLiveSetAndUsesOneTransaction(bool changed)
+    {
+        var handler = new FakeHttpMessageHandler();
+        foreach (var body in new[] {
+            """{"access_token":"token"}""", """{"projects":[{"projectId":"p1"}]}""",
+            """{"managedZones":[{"name":"z1","dnsName":"contoso.com."}]}""",
+            """{"rrsets":[{"name":"contoso.com.","type":"MX","ttl":7200,"rrdatas":["10 mail.contoso.com."]}]}""", "{}"
+        }) handler.ResponseBodies.Enqueue(body);
+        var provider = await CreateProviderAsync(handler);
+        var session = await provider.ExchangeAsync("code", "verifier", "https://dotmarc.example/callback", default);
+        var result = await provider.PushAsync(session.Session!,
+            [new(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", null, "contoso.com",
+                ValuesToRemove: changed ? [] : ["10 mail.contoso.com."], DesiredValues: ["0 ."])], default);
+        Assert.Equal(changed ? DnsPushOutcome.ProviderError : DnsPushOutcome.Pushed, result.Outcome);
+        if (changed) Assert.Equal(4, handler.Requests.Count);
+        else
+        {
+            Assert.EndsWith("/changes", handler.Requests.Last().RequestUri!.AbsolutePath);
+            var body = System.Text.Json.JsonDocument.Parse(handler.RequestBodies.Last()).RootElement;
+            var added = Assert.Single(body.GetProperty("additions").EnumerateArray());
+            Assert.Equal("MX", added.GetProperty("type").GetString());
+            Assert.Equal(7200, added.GetProperty("ttl").GetInt32());
+            Assert.Equal("0 .", Assert.Single(added.GetProperty("rrdatas").EnumerateArray()).GetString());
+            Assert.Equal("10 mail.contoso.com.", Assert.Single(Assert.Single(body.GetProperty("deletions").EnumerateArray()).GetProperty("rrdatas").EnumerateArray()).GetString());
+        }
+    }
+
     private static DnsRecordChange DkimCname(string zoneName) =>
         new(DnsRecordChangeKind.Create, "CNAME", $"selector1._domainkey.{zoneName}", $"selector1-{zoneName.Replace('.', '-')}._domainkey.example.onmicrosoft.com", null, zoneName);
 

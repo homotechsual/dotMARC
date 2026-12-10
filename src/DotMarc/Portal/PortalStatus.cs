@@ -1,4 +1,5 @@
 using System.Globalization;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Reporting;
@@ -15,18 +16,24 @@ public static class PortalStatus
 {
     public const string MonitoringOnlyReason = "The DMARC policy only monitors, so mail spoofing this domain isn't blocked yet.";
     public const string NoReportsYetReason = "No DMARC reports have arrived yet. They usually start within a few days.";
+    public const string NoReportsExpectedReason = "No DMARC reports have arrived yet. Regular reports are not expected for this domain.";
 
     public static PortalDomainStatus For(Domain domain, bool hasReports, IReadOnlyList<AlertEvent> openAlerts)
     {
         var problems = FailingChecks(domain).Concat(openAlerts.Select(alert => alert.Title)).Distinct().ToList();
+        var expectations = DomainBaselineResolver.Resolve(domain);
+        if (expectations.SendingProhibited.Conflict || expectations.ReceivingProhibited.Conflict
+            || expectations.RequireDmarcReporting.Conflict || expectations.ExpectRegularReports.Conflict)
+            problems.Add("Domain expectations conflict; ask an administrator to review the assigned baselines.");
         if (problems.Count > 0)
         {
             return new PortalDomainStatus(PortalHealth.NeedsAttention, problems);
         }
 
-        if (!hasReports)
+        if (!hasReports && domain.IsMonitored)
         {
-            return new PortalDomainStatus(PortalHealth.NoReportsYet, [NoReportsYetReason]);
+            var reason = DomainBaselineResolver.OperationalExpectRegularReports(domain) ? NoReportsYetReason : NoReportsExpectedReason;
+            return new PortalDomainStatus(PortalHealth.NoReportsYet, [reason]);
         }
 
         return domain.DmarcPolicy is DmarcPolicyLevel.Quarantine or DmarcPolicyLevel.Reject
@@ -45,10 +52,14 @@ public static class PortalStatus
             yield return $"DMARC reporting: {DmarcAuthorizationStatusPresentation.GetLabel(domain.DmarcAuthorizationCheckStatus)}";
         if (domain.SpfCheckStatus is not (SpfCheckStatus.NotChecked or SpfCheckStatus.Ok or SpfCheckStatus.NullSpf))
             yield return $"SPF: {SpfStatusPresentation.GetLabel(domain.SpfCheckStatus)}";
-        if (domain.MxCheckStatus is MxCheckStatus.MissingRecord or MxCheckStatus.UnresolvableTarget)
+        if (DomainBaselineResolver.OperationalSending(domain) && domain.SpfCheckStatus == SpfCheckStatus.Ok)
+            yield return "SPF: authorizes senders despite no-sending intent.";
+        if (domain.MxCheckStatus is MxCheckStatus.MissingRecord or MxCheckStatus.UnresolvableTarget or MxCheckStatus.Misconfigured)
             yield return $"MX: {MxStatusPresentation.GetLabel(domain.MxCheckStatus)}";
+        if (DomainBaselineResolver.OperationalReceiving(domain) && domain.MxCheckStatus == MxCheckStatus.Ok)
+            yield return "MX: accepts mail despite no-receiving intent; use sole null MX (0 .).";
         if (domain.DkimCheckStatus is DkimCheckStatus.Misconfigured or DkimCheckStatus.UnexpectedSendingKey
-            || domain.DkimCheckStatus == DkimCheckStatus.Missing && domain.SpfCheckStatus != SpfCheckStatus.NullSpf)
+            || domain.DkimCheckStatus == DkimCheckStatus.Missing && !DomainBaselineResolver.OperationalSending(domain))
             yield return $"DKIM: {DkimStatusPresentation.GetLabel(domain.DkimCheckStatus)}";
         if (domain.TlsrptCheckStatus is TlsrptCheckStatus.MissingOwnRecord or TlsrptCheckStatus.Misconfigured)
             yield return $"TLS reporting: {TlsrptStatusPresentation.GetLabel(domain.TlsrptCheckStatus)}";

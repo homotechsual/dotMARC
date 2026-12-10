@@ -95,6 +95,12 @@ public static class SenderDecisionService
             throw new ArgumentException($"The sender must be between 1 and {SenderDecision.MaxKeyLength} characters.", nameof(key));
         }
 
+        if (status == SenderDecisionStatus.Forwarder
+            && (scope != SenderDecisionScope.Domain || kind != SenderDecisionKind.Ip || !System.Net.IPAddress.TryParse(key, out _)))
+        {
+            throw new ArgumentException("Forwarder can only be set on a source IP for one domain.", nameof(status));
+        }
+
         note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
         if (note is { Length: > SenderDecision.MaxNoteLength })
         {

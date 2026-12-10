@@ -67,7 +67,7 @@ public sealed class AlertSeverityTests(PostgresContainerFixture fixture)
                 await context.Database.MigrateAsync();
                 await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
                 {
-                    Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook"
+                    Enabled = true
                 });
                 await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
                 context.AlertRules.Add(new AlertRule { Kind = AlertTypes.MissedReport, Name = "Critical missing report", Severity = "Critical", Position = -10 });

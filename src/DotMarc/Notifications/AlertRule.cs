@@ -17,6 +17,13 @@ public sealed class AlertRuleScopeEntry
     public bool Exclude { get; set; }
 }
 
+/// <summary>Links a rule to one PSA it may raise tickets in. Ignored when TicketPsaMode is All.</summary>
+public sealed class AlertRulePsa
+{
+    public int AlertRuleId { get; set; }
+    public DotMarc.Psa.PsaKind Psa { get; set; }
+}
+
 /// <summary>A configured alert: a built-in kind (an <see cref="AlertTypes"/> key) with its own settings, scope and severity.
 /// Rules of a kind are processed in <see cref="Position"/> order. See docs/superpowers/specs/2026-11-19-alert-rules-design.md.</summary>
 public sealed class AlertRule
@@ -44,14 +51,27 @@ public sealed class AlertRule
     /// <summary>Null uses the global cooldown.</summary>
     public int? CooldownMinutes { get; set; }
 
-    /// <summary>Null uses the global setting where the kind has one.</summary>
+    /// <summary>Null means the alert does not close automatically.</summary>
     public int? AutoCloseDays { get; set; }
 
-    /// <summary>{"key":"value"} overrides of the kind's parameters. Null means every parameter is inherited from the global settings.</summary>
+    /// <summary>Null applies at any age; otherwise the domain must have been known for this many full days.</summary>
+    public int? MinimumDomainAgeDays { get; set; }
+
+    /// <summary>Show this rule's open alerts on the dashboard without changing notification delivery.</summary>
+    public bool ShowOnDashboard { get; set; }
+
+    /// <summary>{"key":"value"} overrides of the kind's parameters. Missing parameters use the kind's defaults.</summary>
     public string? ParametersJson { get; set; }
 
     public AlertDestinationMode DestinationMode { get; set; } = AlertDestinationMode.All;
     public AlertTicketMode TicketMode { get; set; } = AlertTicketMode.FollowRules;
+    public AlertTicketPsaMode TicketPsaMode { get; set; } = AlertTicketPsaMode.All;
+    public AlertTicketTrigger TicketTrigger { get; set; } = AlertTicketTrigger.Immediate;
+    public int? TicketDelayMinutes { get; set; }
+    public List<AlertRulePsa> TicketPsas { get; set; } = [];
+    public string? TicketOverridesJson { get; set; }
+    public string? TicketPolicyJson { get; set; }
+    public List<AlertTicketRule> SharedTicketRules { get; set; } = [];
 
     public AlertQuietMode QuietMode { get; set; } = AlertQuietMode.Off;
 

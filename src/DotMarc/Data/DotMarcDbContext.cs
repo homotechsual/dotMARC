@@ -14,6 +14,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     }
 
     public DbSet<Domain> Domains => Set<Domain>();
+    public DbSet<ReturnPathSpfCheck> ReturnPathSpfChecks => Set<ReturnPathSpfCheck>();
     public DbSet<Report> Reports => Set<Report>();
     public DbSet<ReportRecord> ReportRecords => Set<ReportRecord>();
     public DbSet<ReportRecordAuthDetail> ReportRecordAuthDetails => Set<ReportRecordAuthDetail>();
@@ -26,6 +27,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<PollCycle> PollCycles => Set<PollCycle>();
     public DbSet<PollCycleDailySummary> PollCycleDailySummaries => Set<PollCycleDailySummary>();
     public DbSet<Group> Groups => Set<Group>();
+    public DbSet<DotMarc.Baselines.DomainBaseline> DomainBaselines => Set<DotMarc.Baselines.DomainBaseline>();
     public DbSet<Tag> Tags => Set<Tag>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<UserAccess> UserAccesses => Set<UserAccess>();
@@ -35,9 +37,11 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<IpInfo> IpInfos => Set<IpInfo>();
     public DbSet<IpRange> IpRanges => Set<IpRange>();
     public DbSet<AlertEvent> AlertEvents => Set<AlertEvent>();
+    public DbSet<AlertTicketDelivery> AlertTicketDeliveries => Set<AlertTicketDelivery>();
     public DbSet<AlertTicketRule> AlertTicketRules => Set<AlertTicketRule>();
     public DbSet<AlertRule> AlertRules => Set<AlertRule>();
     public DbSet<AlertRuleScopeEntry> AlertRuleScopeEntries => Set<AlertRuleScopeEntry>();
+    public DbSet<AlertRulePsa> AlertRulePsas => Set<AlertRulePsa>();
     public DbSet<AlertDestination> AlertDestinations => Set<AlertDestination>();
     public DbSet<AlertRuleDestination> AlertRuleDestinations => Set<AlertRuleDestination>();
     public DbSet<AlertRuleEscalationDestination> AlertRuleEscalationDestinations => Set<AlertRuleEscalationDestination>();
@@ -71,9 +75,27 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<DotMarc.Baselines.DomainBaseline>(entity =>
+        {
+            entity.Property(baseline => baseline.Name).HasMaxLength(128);
+            entity.HasIndex(baseline => baseline.Name).IsUnique();
+            entity.Property(baseline => baseline.SystemIntentProfile).HasConversion<string>().HasMaxLength(16);
+            entity.HasIndex(baseline => baseline.SystemIntentProfile).IsUnique()
+                .HasFilter("\"SystemIntentProfile\" IS NOT NULL");
+            entity.Property(baseline => baseline.TargetDmarcPolicy).HasConversion<string>();
+            entity.Property(baseline => baseline.TargetDmarcSubdomainPolicy).HasConversion<string>();
+        });
+        modelBuilder.Entity<ReturnPathSpfCheck>(entity =>
+        {
+            entity.HasIndex(check => new { check.DomainId, check.Name }).IsUnique();
+            entity.Property(check => check.Status).HasConversion<string>();
+            entity.HasOne(check => check.Domain).WithMany().HasForeignKey(check => check.DomainId).OnDelete(DeleteBehavior.Cascade);
+        });
         modelBuilder.Entity<Domain>(entity =>
         {
+            entity.HasOne(d => d.DomainBaseline).WithMany().HasForeignKey(d => d.DomainBaselineId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(d => d.Name).IsUnique();
+            entity.Property(d => d.IntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.Property(d => d.DmarcCheckStatus).HasConversion<string>();
             entity.Property(d => d.TlsrptCheckStatus).HasConversion<string>();
             entity.Property(d => d.MtaStsStatus).HasConversion<string>();
@@ -139,6 +161,8 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
                     c => c.Aggregate(0, (hash, h) => HashCode.Combine(hash, h)),
                     c => c.ToList()));
         });
+        modelBuilder.Entity<Group>().HasOne(group => group.DomainBaseline).WithMany()
+            .HasForeignKey(group => group.DomainBaselineId).OnDelete(DeleteBehavior.Restrict);
 
         modelBuilder.Entity<Report>(entity =>
         {
@@ -250,17 +274,33 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
 
         modelBuilder.Entity<Group>(entity =>
         {
+            entity.Property(g => g.IntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.HasIndex(g => g.Name).IsUnique();
             entity.Property(g => g.TargetDmarcPolicy).HasConversion<string>();
             entity.Property(g => g.AdditionalRuaAddress).HasMaxLength(DotMarc.Notifications.DnsRecordSettings.MaxAdditionalRuaAddressLength);
             entity.Property(g => g.TargetDmarcSubdomainPolicy).HasConversion<string>();
+            entity.Property(g => g.DkimSelectors)
+                .HasConversion(selectors => selectors.ToArray(), stored => stored.ToList())
+                .Metadata.SetValueComparer(new ValueComparer<List<string>>(
+                    (a, b) => (a ?? new()).SequenceEqual(b ?? new()),
+                    selectors => selectors.Aggregate(0, (hash, value) => HashCode.Combine(hash, value)),
+                    selectors => selectors.ToList()));
         });
 
         modelBuilder.Entity<Tag>(entity =>
         {
-            entity.HasIndex(t => t.Name).IsUnique();
+            entity.HasIndex(t => t.Name).IsUnique().HasFilter("\"SystemIntentProfile\" IS NULL");
+            entity.HasIndex(t => t.SystemIntentProfile).IsUnique().HasFilter("\"SystemIntentProfile\" IS NOT NULL");
+            entity.Property(t => t.SystemIntentProfile).HasConversion<string>().HasMaxLength(16);
             entity.Property(t => t.Color).HasConversion<string>();
         });
+
+        // The join is a view: database cascades remove only manual memberships from its backing
+        // table, while derived memberships disappear automatically with their domain.
+        modelBuilder.Entity<Domain>().HasMany(domain => domain.Tags).WithMany(tag => tag.Domains)
+            .UsingEntity<Dictionary<string, object>>("DomainTag",
+                right => right.HasOne<Tag>().WithMany().HasForeignKey("TagsId").OnDelete(DeleteBehavior.ClientNoAction),
+                left => left.HasOne<Domain>().WithMany().HasForeignKey("DomainsId").OnDelete(DeleteBehavior.ClientNoAction));
 
         modelBuilder.Entity<Role>(entity =>
         {
@@ -370,6 +410,16 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.HasIndex(e => new { e.DomainName, e.AlertType, e.AlertRuleId });
             // Deleting a rule keeps the alerts it raised: they are history.
             entity.HasOne<AlertRule>().WithMany().HasForeignKey(e => e.AlertRuleId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(e => e.TicketDelivery).WithOne().HasForeignKey<AlertTicketDelivery>(delivery => delivery.AlertEventId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AlertTicketDelivery>(entity =>
+        {
+            entity.HasKey(delivery => delivery.AlertEventId);
+            entity.Property(delivery => delivery.Trigger).HasConversion<string>().HasMaxLength(20);
+            entity.Property(delivery => delivery.State).HasConversion<string>().HasMaxLength(20);
+            entity.Property(delivery => delivery.Failure).HasMaxLength(500);
+            entity.HasIndex(delivery => delivery.State);
         });
 
         modelBuilder.Entity<AlertRule>(entity =>
@@ -384,7 +434,10 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.HasMany(rule => rule.Scope).WithOne().HasForeignKey(entry => entry.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
             entity.Property(rule => rule.DestinationMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertDestinationMode.All);
             entity.Property(rule => rule.TicketMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketMode.FollowRules);
+            entity.Property(rule => rule.TicketPsaMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketPsaMode.All);
+            entity.Property(rule => rule.TicketTrigger).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertTicketTrigger.Immediate);
             entity.HasMany(rule => rule.Destinations).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(rule => rule.TicketPsas).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
             entity.Property(rule => rule.QuietMode).HasConversion<string>().HasMaxLength(20).HasDefaultValue(AlertQuietMode.Off);
             entity.Property(rule => rule.QuietIgnoredForCritical).HasDefaultValue(true);
             entity.HasMany(rule => rule.EscalationDestinations).WithOne().HasForeignKey(link => link.AlertRuleId).OnDelete(DeleteBehavior.Cascade);
@@ -405,6 +458,7 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(batch => batch.Target).HasMaxLength(50);
             entity.Property(batch => batch.Status).HasConversion<string>().HasMaxLength(20);
             entity.HasIndex(batch => batch.ExpiresUtc);
+            entity.HasIndex(batch => new { batch.StartedBy, batch.ScopeGroupId, batch.CreatedUtc });
             entity.HasMany(batch => batch.Domains).WithOne().HasForeignKey(row => row.BatchId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -432,6 +486,12 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.HasOne<AlertDestination>().WithMany().HasForeignKey(link => link.AlertDestinationId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<AlertRulePsa>(entity =>
+        {
+            entity.HasKey(link => new { link.AlertRuleId, link.Psa });
+            entity.Property(link => link.Psa).HasConversion<string>().HasMaxLength(20);
+        });
+
         modelBuilder.Entity<AlertRuleScopeEntry>(entity =>
         {
             entity.Property(entry => entry.Target).HasConversion<string>().HasMaxLength(10);
@@ -441,6 +501,8 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
         modelBuilder.Entity<AlertTicketRule>(entity =>
         {
             entity.Property(rule => rule.AlertType).HasMaxLength(100);
+            entity.HasOne<AlertRule>().WithMany(rule => rule.SharedTicketRules)
+                .HasForeignKey(rule => rule.AlertRuleId).OnDelete(DeleteBehavior.Restrict);
 
             // Deleting a group deletes its overrides. The global rows have no group and are never touched.
             entity.HasOne<Group>().WithMany().HasForeignKey(rule => rule.GroupId).OnDelete(DeleteBehavior.Cascade);
@@ -455,6 +517,8 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
                 .HasDatabaseName("IX_AlertTicketRules_AlertType_Global")
                 .HasFilter("\"GroupId\" IS NULL");
         });
+
+        modelBuilder.Entity<AlertRule>().HasIndex(rule => new { rule.Id, rule.DefaultKey }).IsUnique();
 
         modelBuilder.Entity<DotMarc.Psa.PsaCompanyLink>(entity =>
         {
@@ -503,17 +567,6 @@ public sealed class DotMarcDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(settings => settings.TargetDmarcPolicy).HasConversion<string>();
             entity.Property(settings => settings.TargetDmarcSubdomainPolicy).HasConversion<string>();
             entity.Property(settings => settings.AdditionalRuaAddress).HasMaxLength(DotMarc.Notifications.DnsRecordSettings.MaxAdditionalRuaAddressLength);
-        });
-
-        modelBuilder.Entity<NotificationSettings>(entity =>
-        {
-            entity.Property(settings => settings.DmarcAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.DmarcAuthorizationAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.TlsrptAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.SpfAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.MxAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.DkimAlertMode).HasConversion<string>().HasMaxLength(20);
-            entity.Property(settings => settings.MtaStsAlertMode).HasConversion<string>().HasMaxLength(20);
         });
 
         modelBuilder.Entity<EncryptedSecret>(entity =>

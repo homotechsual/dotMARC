@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 590" role="img" aria-labelledby="title description">
+  <title id="title">dotMARC Azure deployment architecture</title>
+  <desc id="description">A browser reaches the public HTTPS ingress of a single-replica Azure Container App. The app uses Entra ID for sign-in, Microsoft Graph to read an Exchange Online reports mailbox, managed identity to read startup secrets from Key Vault, and a connection to PostgreSQL Flexible Server. Container Apps sends logs to Log Analytics.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#43556b"/>
+    </marker>
+    <style>
+      text { font-family: Inter, "Segoe UI", Arial, sans-serif; fill: #172b4d; }
+      .box { fill: #fff; stroke: #536b84; stroke-width: 2; rx: 12; }
+      .azure { fill: #edf6ff; stroke: #1672b8; }
+      .external { fill: #f7f4ff; stroke: #7455a6; }
+      .resource { fill: #f4f8f6; stroke: #41835b; }
+      .heading { font-size: 19px; font-weight: 700; }
+      .detail { font-size: 15px; }
+      .small { font-size: 13px; fill: #43556b; }
+      .line { fill: none; stroke: #43556b; stroke-width: 2.5; marker-end: url(#arrow); }
+      .boundary { fill: none; stroke: #7890a8; stroke-width: 2; stroke-dasharray: 8 6; rx: 18; }
+      .label { font-size: 13px; font-weight: 600; fill: #43556b; }
+    </style>
+  </defs>
+
+  <rect x="28" y="185" width="1024" height="370" class="boundary"/>
+  <text x="50" y="208" class="small">Azure resource group</text>
+
+  <rect x="55" y="82" width="215" height="76" class="box external"/>
+  <text x="162" y="113" text-anchor="middle" class="heading">Browser</text>
+  <text x="162" y="138" text-anchor="middle" class="detail">dashboard user</text>
+
+  <rect x="425" y="74" width="255" height="92" class="box external"/>
+  <text x="552" y="108" text-anchor="middle" class="heading">Microsoft Entra ID</text>
+  <text x="552" y="134" text-anchor="middle" class="detail">dashboard OIDC sign-in</text>
+  <text x="552" y="154" text-anchor="middle" class="small">dashboard app registration</text>
+
+  <rect x="790" y="74" width="232" height="92" class="box external"/>
+  <text x="906" y="108" text-anchor="middle" class="heading">Exchange Online</text>
+  <text x="906" y="134" text-anchor="middle" class="detail">reports mailbox</text>
+  <text x="906" y="154" text-anchor="middle" class="small">mailbox app registration</text>
+
+  <rect x="292" y="198" width="496" height="194" class="boundary"/>
+  <text x="314" y="222" class="small">Container Apps environment</text>
+
+  <rect x="337" y="237" width="405" height="58" class="box azure"/>
+  <text x="539" y="263" text-anchor="middle" class="heading">Public Container Apps ingress</text>
+  <text x="539" y="284" text-anchor="middle" class="detail">HTTPS / TLS termination · generated FQDN</text>
+
+  <rect x="337" y="315" width="405" height="60" class="box azure"/>
+  <text x="539" y="341" text-anchor="middle" class="heading">dotMARC Container App</text>
+  <text x="539" y="363" text-anchor="middle" class="detail">HTTP :8080 · 1 replica · system-assigned identity</text>
+
+  <rect x="54" y="438" width="276" height="92" class="box resource"/>
+  <text x="192" y="472" text-anchor="middle" class="heading">PostgreSQL Flexible Server</text>
+  <text x="192" y="498" text-anchor="middle" class="detail">dotmarc database · public endpoint</text>
+  <text x="192" y="518" text-anchor="middle" class="small">Allow Azure Services firewall rule</text>
+
+  <rect x="402" y="438" width="276" height="92" class="box resource"/>
+  <text x="540" y="472" text-anchor="middle" class="heading">Azure Key Vault</text>
+  <text x="540" y="498" text-anchor="middle" class="detail">startup secrets</text>
+  <text x="540" y="518" text-anchor="middle" class="small">Key Vault Secrets User via identity</text>
+
+  <rect x="750" y="438" width="276" height="92" class="box resource"/>
+  <text x="888" y="472" text-anchor="middle" class="heading">Log Analytics workspace</text>
+  <text x="888" y="498" text-anchor="middle" class="detail">container app logs</text>
+  <text x="888" y="518" text-anchor="middle" class="small">30-day retention</text>
+
+  <path d="M270 112 H412" class="line"/>
+  <text x="340" y="101" text-anchor="middle" class="label">OIDC redirect</text>
+  <path d="M425 146 H280" class="line"/>
+  <text x="350" y="164" text-anchor="middle" class="label">sign-in response</text>
+  <path d="M162 158 V266 H329" class="line"/>
+  <text x="176" y="211" class="label">HTTPS</text>
+  <path d="M539 295 V307" class="line"/>
+  <text x="552" y="307" class="label">HTTP :8080</text>
+  <path d="M742 345 H760 V120 H782" class="line"/>
+  <text x="775" y="223" class="label">Microsoft Graph</text>
+  <path d="M430 375 V411 H192 V430" class="line"/>
+  <text x="260" y="407" class="label">database connection</text>
+  <path d="M539 375 V430" class="line"/>
+  <text x="550" y="410" class="label">secret reads</text>
+  <path d="M770 385 V418 H888 V430" class="line"/>
+  <text x="779" y="412" class="label">environment logs</text>
+</svg>

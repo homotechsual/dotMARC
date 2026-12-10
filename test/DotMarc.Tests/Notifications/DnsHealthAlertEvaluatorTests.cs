@@ -1,6 +1,7 @@
 using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Notifications;
+using DotMarc.Tests.Internal;
 using Xunit;
 
 namespace DotMarc.Tests.Notifications;
@@ -26,8 +27,25 @@ public sealed class DnsHealthAlertEvaluatorTests
         DnsNameservers = ["ns1.example.net", "ns2.example.net"], DnsProviderCheckedUtc = Now.AddHours(-1),
     };
 
-    private static List<DnsHealthAlertAction> Run(Domain domain, List<DomainAlertState> states, NotificationSettings? settings = null, DateTimeOffset? now = null) =>
-        DnsHealthAlertEvaluator.Evaluate(domain, states, AlertRuleSet.Defaults(settings ?? new NotificationSettings()), now ?? Now).ToList();
+    private static List<DnsHealthAlertAction> Run(Domain domain, List<DomainAlertState> states, AlertRuleSet? rules = null, DateTimeOffset? now = null) =>
+        DnsHealthAlertEvaluator.Evaluate(domain, states, rules ?? AlertRuleSet.Defaults(), now ?? Now).ToList();
+
+    private static AlertRuleSet Rules(params (string Kind, DnsHealthAlertMode Mode)[] changes)
+    {
+        var pack = AlertRuleSeeder.DefaultPack();
+        for (var index = 0; index < pack.Count; index++)
+        {
+            pack[index].Id = index + 1;
+        }
+        foreach (var (kind, mode) in changes)
+        {
+            var rule = pack.Single(candidate => candidate.Kind == kind);
+            rule.Enabled = mode != DnsHealthAlertMode.Off;
+            if (mode != DnsHealthAlertMode.Off)
+                AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.Mode, mode.ToString());
+        }
+        return new AlertRuleSet(pack);
+    }
 
     private static IEnumerable<string> Raised(IEnumerable<DnsHealthAlertAction> actions) =>
         actions.Where(action => action.Kind == DnsHealthActionKind.Raise).Select(action => action.AlertType);
@@ -107,16 +125,18 @@ public sealed class DnsHealthAlertEvaluatorTests
     }
 
     [Fact]
-    public void NullSpf_HealthyNoSenderRecordsDoNotRequireReportingOrSendingKeys()
+    public void ExplicitNoSenderWithOptionalReportingAcceptsConfirmedAbsentKeys()
     {
         var domain = HealthyDomain();
+        domain.SendingProhibited = true;
+        domain.RequireDmarcReporting = false;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
-        domain.DmarcCheckStatus = DmarcCheckStatus.Misconfigured;
+        domain.DmarcCheckStatus = DmarcCheckStatus.Ok;
         domain.DmarcRecords = ["v=DMARC1; p=reject"];
-        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Missing;
+        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotApplicable;
         var states = new List<DomainAlertState>();
-        var actions = Run(domain, states, new NotificationSettings { DmarcAlertMode = DnsHealthAlertMode.WheneverItFails, DkimAlertMode = DnsHealthAlertMode.WheneverItFails }, Now);
+        var actions = Run(domain, states, Rules((AlertTypes.DmarcRecordBroken, DnsHealthAlertMode.WheneverItFails), (AlertTypes.DkimRecordBroken, DnsHealthAlertMode.WheneverItFails)), Now);
         domain.DmarcCheckedUtc = domain.DkimCheckedUtc = Now.AddMinutes(16);
         Assert.Empty(Raised(actions.Concat(Run(domain, states, now: Now.AddMinutes(20)))));
         Assert.True(State(states, DnsHealthItems.Dkim).HasPassed);
@@ -140,9 +160,37 @@ public sealed class DnsHealthAlertEvaluatorTests
     }
 
     [Fact]
+    public void NullSpfCanHaveUsableDkimButStillRequiresValidReportingWhenConfigured()
+    {
+        var domain = HealthyDomain();
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.DkimSelectors = ["selector1"];
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        var dkim = DnsHealthChecks.For(DnsHealthItems.Dkim);
+        Assert.Equal(DnsCheckHealth.Passing, dkim.Health(domain));
+        domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Missing;
+        Assert.Equal(DnsCheckHealth.Failing, DnsHealthChecks.For(DnsHealthItems.DmarcAuthorization).Health(domain));
+    }
+
+    [Fact]
+    public void ExplicitIntentConflictsFailSpfAndMxHealthIndependently()
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibited = true;
+        domain.ReceivingProhibited = true;
+        Assert.Equal(DnsCheckHealth.Failing, DnsHealthChecks.For(DnsHealthItems.Spf).Health(domain));
+        Assert.Equal(DnsCheckHealth.Failing, DnsHealthChecks.For(DnsHealthItems.Mx).Health(domain));
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
+        Assert.Equal(DnsCheckHealth.Passing, DnsHealthChecks.For(DnsHealthItems.Spf).Health(domain));
+        Assert.Equal(DnsCheckHealth.Passing, DnsHealthChecks.For(DnsHealthItems.Mx).Health(domain));
+    }
+
+    [Fact]
     public void NullSpf_GenuinePolicyDowngradeAndUnexpectedSendingKeysStillAlertAfterConfirmation()
     {
         var domain = HealthyDomain();
+        domain.SendingProhibited = true;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
         var states = new List<DomainAlertState>();
@@ -165,6 +213,7 @@ public sealed class DnsHealthAlertEvaluatorTests
     public void NullDomainsStillAlertOnTestingOrNonExistentSubdomainDowngrades(bool testing)
     {
         var domain = HealthyDomain();
+        domain.SendingProhibited = true;
         domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
         domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
         var states = new List<DomainAlertState>();
@@ -294,7 +343,7 @@ public sealed class DnsHealthAlertEvaluatorTests
     [Fact]
     public void WheneverItFails_AlertsOnACheckThatHasNeverPassed()
     {
-        var settings = new NotificationSettings { DkimAlertMode = DnsHealthAlertMode.WheneverItFails };
+        var settings = Rules((AlertTypes.DkimRecordBroken, DnsHealthAlertMode.WheneverItFails));
         var states = new List<DomainAlertState>();
         var domain = WithStatus(DnsHealthItems.Dkim, "Missing");
         domain.DkimCheckedUtc = Now;
@@ -314,7 +363,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         // Whenever it fails raised alerts for a domain that was never set up; switching back must quiet them.
         var states = new List<DomainAlertState>();
         var domain = WithStatus(DnsHealthItems.Spf, "MissingRecord");
-        Run(domain, states, new NotificationSettings { SpfAlertMode = DnsHealthAlertMode.WheneverItFails });
+        Run(domain, states, Rules((AlertTypes.SpfRecordBroken, DnsHealthAlertMode.WheneverItFails)));
 
         var actions = Run(domain, states, now: Now.AddMinutes(20));
 
@@ -330,7 +379,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         var domain = WithStatus(DnsHealthItems.Dmarc, "MissingOwnRecord");
         Run(domain, states);
 
-        var actions = Run(domain, states, new NotificationSettings { DmarcAlertMode = DnsHealthAlertMode.Off }, Now.AddMinutes(20));
+        var actions = Run(domain, states, Rules((AlertTypes.DmarcRecordBroken, DnsHealthAlertMode.Off)), Now.AddMinutes(20));
 
         Assert.Empty(Raised(actions));
         Assert.True(Resolves(actions, AlertTypes.DmarcRecordBroken));
@@ -403,7 +452,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         var domain = HealthyDomain();
         domain.DmarcPolicy = DmarcPolicyLevel.None;
 
-        var actions = Run(domain, states, new NotificationSettings { DmarcPolicyWeakenedEnabled = false });
+        var actions = Run(domain, states, Rules((AlertTypes.DmarcPolicyWeakened, DnsHealthAlertMode.Off)));
 
         Assert.True(Resolves(actions, AlertTypes.DmarcPolicyWeakened));
         Assert.Empty(Raised(actions));
@@ -472,7 +521,7 @@ public sealed class DnsHealthAlertEvaluatorTests
         new(DmarcPolicyLevel.Reject, DmarcPolicyLevel.Reject, DmarcTargetSource.Group, ["Contoso"], "Contoso", "Contoso");
 
     private static List<DnsHealthAlertAction> RunWithTarget(Domain domain, List<DomainAlertState> states, EffectiveDmarcTarget? target, DateTimeOffset? now = null) =>
-        DnsHealthAlertEvaluator.Evaluate(domain, states, AlertRuleSet.Defaults(new NotificationSettings()), now ?? Now, target).ToList();
+        DnsHealthAlertEvaluator.Evaluate(domain, states, AlertRuleSet.Defaults(), now ?? Now, target).ToList();
 
     [Fact]
     public void WithNoTarget_TheBelowTargetAlertResolves_AndRaisesNothing()
@@ -554,5 +603,133 @@ public sealed class DnsHealthAlertEvaluatorTests
 
         Assert.True(Resolves(actions, AlertTypes.DmarcPolicyBelowTarget));
         Assert.Null(State(states, DnsHealthItems.DmarcTarget).PendingSinceUtc);
+    }
+
+    [Theory]
+    [InlineData("stale")]
+    [InlineData("failed")]
+    [InlineData("invalid")]
+    public void UnverifiedTargetObservationDoesNotRaiseOrResolveUntilFresh(string observation)
+    {
+        var domain = HealthyDomain();
+        domain.DmarcPolicy = DmarcPolicyLevel.None;
+        domain.DmarcSubdomainPolicy = DmarcPolicyLevel.None;
+        domain.DmarcCheckedUtc = Now;
+        var states = new List<DomainAlertState>();
+        RunWithTarget(domain, states, RejectTargetFromGroup());
+        var pending = State(states, DnsHealthItems.DmarcTarget);
+
+        domain.DmarcCheckedUtc = observation == "stale" ? Now.AddDays(-3) : Now;
+        if (observation == "failed") domain.DmarcCheckFailedUtc = Now.AddMinutes(16);
+        if (observation == "invalid") domain.DmarcProblems = ["RepeatedTag:p"];
+        var actions = RunWithTarget(domain, states, RejectTargetFromGroup(), Now.AddMinutes(20));
+        Assert.DoesNotContain(actions, action => action.AlertType == AlertTypes.DmarcPolicyBelowTarget);
+        Assert.Equal(Now, pending.PendingSinceUtc);
+
+        domain.DmarcCheckedUtc = Now.AddMinutes(21);
+        domain.DmarcProblems = [];
+        actions = RunWithTarget(domain, states, RejectTargetFromGroup(), Now.AddMinutes(22));
+        Assert.Contains(actions, action => action.Kind == DnsHealthActionKind.Raise && action.AlertType == AlertTypes.DmarcPolicyBelowTarget);
+        domain.DmarcPolicy = domain.DmarcSubdomainPolicy = DmarcPolicyLevel.Reject;
+        Assert.True(Resolves(RunWithTarget(domain, states, RejectTargetFromGroup(), Now.AddMinutes(22)), AlertTypes.DmarcPolicyBelowTarget));
+    }
+
+    [Theory]
+    [InlineData(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken)]
+    [InlineData(DnsHealthItems.Mx, AlertTypes.MxRecordBroken)]
+    [InlineData(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken)]
+    public void MailBaselineAlertUsesSharedEvidenceAndWaitsForFreshConfirmation(string item, string alertType)
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibitedOverride = true;
+        domain.ReceivingProhibitedOverride = true;
+        domain.DkimCheckStatus = DkimCheckStatus.UnexpectedSendingKey;
+        domain.SpfCheckedUtc = domain.MxCheckedUtc = domain.DkimCheckedUtc = Now;
+        var states = new List<DomainAlertState>();
+        var rules = Rules((alertType, DnsHealthAlertMode.WheneverItFails));
+        Run(domain, states, rules);
+        Assert.Equal(Now, State(states, item).PendingSinceUtc);
+
+        domain.SpfCheckFailedUtc = domain.MxCheckFailedUtc = domain.DkimCheckFailedUtc = Now.AddMinutes(16);
+        var actions = Run(domain, states, rules, Now.AddMinutes(20));
+        Assert.DoesNotContain(actions, action => action.AlertType == alertType);
+
+        domain.SpfCheckedUtc = domain.MxCheckedUtc = domain.DkimCheckedUtc = Now.AddMinutes(21);
+        actions = Run(domain, states, rules, Now.AddMinutes(22));
+        Assert.Contains(actions, action => action.Kind == DnsHealthActionKind.Raise && action.AlertType == alertType);
+
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
+        domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
+        Assert.True(Resolves(Run(domain, states, rules, Now.AddMinutes(22)), alertType));
+    }
+
+    [Fact]
+    public void ConflictingIntentDoesNotRaiseOrResolveIntentDependentMailAlerts()
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibited = domain.ReceivingProhibited = true;
+        domain.DkimCheckStatus = DkimCheckStatus.UnexpectedSendingKey;
+        domain.Groups = [
+            new() { Name = "A", DomainBaseline = new() { Name = "Prohibited", SendingProhibited = true, ReceivingProhibited = true } },
+            new() { Name = "B", DomainBaseline = new() { Name = "Allowed", SendingProhibited = false, ReceivingProhibited = false } }
+        ];
+        var rules = Rules(
+            (AlertTypes.SpfRecordBroken, DnsHealthAlertMode.WheneverItFails),
+            (AlertTypes.MxRecordBroken, DnsHealthAlertMode.WheneverItFails),
+            (AlertTypes.DkimRecordBroken, DnsHealthAlertMode.WheneverItFails));
+        var actions = Run(domain, [], rules);
+        Assert.DoesNotContain(actions, action => action.AlertType is AlertTypes.SpfRecordBroken or AlertTypes.MxRecordBroken or AlertTypes.DkimRecordBroken);
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        Assert.DoesNotContain(Run(domain, [], rules), action => action.AlertType == AlertTypes.DkimRecordBroken);
+
+        domain.SendingProhibitedOverride = true;
+        domain.ReceivingProhibitedOverride = true;
+        domain.DkimCheckStatus = DkimCheckStatus.UnexpectedSendingKey;
+        var states = new List<DomainAlertState>();
+        Run(domain, states, rules);
+        Assert.NotNull(State(states, DnsHealthItems.Spf).PendingSinceUtc);
+        Assert.NotNull(State(states, DnsHealthItems.Mx).PendingSinceUtc);
+        Assert.NotNull(State(states, DnsHealthItems.Dkim).PendingSinceUtc);
+    }
+
+    [Theory]
+    [InlineData(DnsHealthItems.Spf, AlertTypes.SpfRecordBroken)]
+    [InlineData(DnsHealthItems.Mx, AlertTypes.MxRecordBroken)]
+    [InlineData(DnsHealthItems.Dkim, AlertTypes.DkimRecordBroken)]
+    public void StaleMailEvidenceKeepsAlertOpenButDisabledRuleClosesIt(string item, string alertType)
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibitedOverride = domain.ReceivingProhibitedOverride = true;
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        domain.MxCheckStatus = MxCheckStatus.NullMx;
+        domain.DkimCheckStatus = DkimCheckStatus.NoSendingKeys;
+        domain.SpfCheckedUtc = domain.MxCheckedUtc = domain.DkimCheckedUtc = Now.AddDays(-3);
+        var states = new List<DomainAlertState> {
+            new() { DomainId = domain.Id, Item = item, PendingSinceUtc = Now.AddMinutes(-20), RecheckDueUtc = Now.AddMinutes(-5) }
+        };
+        var actions = Run(domain, states, Rules((alertType, DnsHealthAlertMode.WheneverItFails)));
+        Assert.DoesNotContain(actions, action => action.AlertType == alertType);
+        Assert.NotNull(State(states, item).PendingSinceUtc);
+
+        actions = Run(domain, states, Rules((alertType, DnsHealthAlertMode.Off)));
+        Assert.True(Resolves(actions, alertType));
+        Assert.Null(State(states, item).PendingSinceUtc);
+    }
+
+    [Fact]
+    public void HealthyMailCheckStillLearnsPassingHistoryWhileRuleIsOff()
+    {
+        var domain = HealthyDomain();
+        domain.SendingProhibitedOverride = true;
+        domain.SpfCheckStatus = SpfCheckStatus.NullSpf;
+        var states = new List<DomainAlertState>();
+        Run(domain, states, Rules((AlertTypes.SpfRecordBroken, DnsHealthAlertMode.Off)));
+        Assert.True(State(states, DnsHealthItems.Spf).HasPassed);
+
+        domain.SpfCheckStatus = SpfCheckStatus.Ok;
+        domain.SpfCheckedUtc = Now;
+        Run(domain, states, Rules((AlertTypes.SpfRecordBroken, DnsHealthAlertMode.WhenItBreaks)));
+        Assert.NotNull(State(states, DnsHealthItems.Spf).PendingSinceUtc);
     }
 }

@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Notifications;
 using DotMarc.Psa;
 using DotMarc.Tests.Internal;
@@ -28,7 +29,7 @@ public sealed class AlertRuleAlertingTests : IAsyncLifetime
         await context.Database.MigrateAsync();
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
-            Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook", MissingReportThresholdDays = 2, CooldownMinutes = 180
+            Enabled = true, CooldownMinutes = 180
         });
         await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
     }
@@ -111,6 +112,77 @@ public sealed class AlertRuleAlertingTests : IAsyncLifetime
     private static AlertRuleScopeEntry InGroup(int groupId) => new() { Target = AlertRuleScopeTarget.Group, TargetId = groupId };
 
     [Fact]
+    public async Task AddingAgeConditionResolvesOpenAlertAndAllowsItAfterGracePeriod()
+    {
+        var (domainId, _) = await SeedDomainAsync("grace.test", lastReportDaysAgo: 3);
+        var ruleId = await DefaultRuleIdAsync(AlertTypes.MissedReport);
+        await RunCycleAsync();
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.MissedReport, "grace.test")).IsResolved);
+
+        await UpdateRuleAsync(ruleId, rule => rule.MinimumDomainAgeDays = 100);
+        await RunCycleAsync();
+        Assert.True(Assert.Single(await AlertsAsync(AlertTypes.MissedReport, "grace.test")).IsResolved);
+
+        await using (var context = CreateContext())
+        {
+            var domain = await context.Domains.SingleAsync(candidate => candidate.Id == domainId);
+            domain.FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-101);
+            await context.SaveChangesAsync();
+        }
+        await RunCycleAsync();
+        var alerts = await AlertsAsync(AlertTypes.MissedReport, "grace.test");
+        Assert.Contains(alerts, alert => !alert.IsResolved && alert.AlertRuleId == ruleId);
+    }
+
+    [Fact]
+    public async Task TlsReportRequiresANewEventAfterTheDomainReachesMinimumAge()
+    {
+        var (domainId, _) = await SeedDomainAsync("tls-grace.test", lastReportDaysAgo: 3);
+        var ruleId = await DefaultRuleIdAsync(AlertTypes.TlsrptFailure);
+        await UpdateRuleAsync(ruleId, rule => rule.MinimumDomainAgeDays = 100);
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(),
+            PsaTestSupport.ForHalo(new NoOpHaloPsaClient()), NullLogger<AlertingService>.Instance);
+
+        await service.HandleTlsrptReportAsync("tls-grace.test", 1, ["certificate-expired"]);
+        Assert.Empty(await AlertsAsync(AlertTypes.TlsrptFailure, "tls-grace.test"));
+
+        await using (var context = CreateContext())
+        {
+            var domain = await context.Domains.SingleAsync(candidate => candidate.Id == domainId);
+            domain.FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-101);
+            await context.SaveChangesAsync();
+        }
+        await RunCycleAsync();
+        Assert.Empty(await AlertsAsync(AlertTypes.TlsrptFailure, "tls-grace.test"));
+
+        await service.HandleTlsrptReportAsync("tls-grace.test", 1, ["certificate-expired"]);
+        Assert.Equal(ruleId, Assert.Single(await AlertsAsync(AlertTypes.TlsrptFailure, "tls-grace.test")).AlertRuleId);
+    }
+
+    [Fact]
+    public async Task IntentTagScopeTracksGroupProfileChangesInAlertCycle()
+    {
+        var (_, groupId) = await SeedDomainAsync("intent-rule.test", lastReportDaysAgo: 3, groupName: "Intent rule");
+        int activeTagId;
+        await using (var context = CreateContext())
+        {
+            activeTagId = await context.Tags.Where(tag => tag.SystemIntentProfile == DomainIntentProfile.Active).Select(tag => tag.Id).SingleAsync();
+            await DomainIntentProfileService.SetGroupAsync(context, TestActors.Admin, groupId, DomainIntentProfile.Active);
+        }
+        await AddRuleAsync(AlertTypes.MissedReport, position: -10, parametersJson: "{\"days\":\"5\"}",
+            scope: new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Tag, TargetId = activeTagId });
+
+        await RunCycleAsync();
+        Assert.Empty(await AlertsAsync(AlertTypes.MissedReport, "intent-rule.test"));
+
+        await using (var context = CreateContext())
+            await DomainIntentProfileService.SetGroupAsync(context, TestActors.Admin, groupId, null);
+        await RunCycleAsync();
+        var alert = Assert.Single(await AlertsAsync(AlertTypes.MissedReport, "intent-rule.test"));
+        Assert.Equal(await DefaultRuleIdAsync(AlertTypes.MissedReport), alert.AlertRuleId);
+    }
+
+    [Fact]
     public async Task ARuleScopedToAGroup_WithAHigherThreshold_ReplacesTheDefaultForThatGroupOnly()
     {
         var (_, auroraGroupId) = await SeedDomainAsync("aurora.test", lastReportDaysAgo: 3, groupName: "Aurora");
@@ -155,6 +227,39 @@ public sealed class AlertRuleAlertingTests : IAsyncLifetime
         Assert.Equal(2, alerts.Count);
         Assert.False(alerts.Single(alert => alert.AlertRuleId == stackedRuleId).IsResolved);
         Assert.True(alerts.Single(alert => alert.AlertRuleId != stackedRuleId).IsResolved);
+    }
+
+    [Fact]
+    public async Task ResolvingARule_ClosesEveryCooldownCopyAndItsTicket_WhileOtherRulesRemainOpen()
+    {
+        var (domainId, _) = await SeedDomainAsync("copies.test", lastReportDaysAgo: 3);
+        var ruleId = await AddRuleAsync(AlertTypes.MissedReport, position: -10, stop: false, parametersJson: "{\"days\":\"2\"}", cooldownMinutes: 0);
+        var otherRuleId = await DefaultRuleIdAsync(AlertTypes.MissedReport);
+        await UpdateRuleAsync(otherRuleId, rule => AlertRuleTestSupport.SetParameter(rule, AlertRuleParameterKeys.MissingDays, "1"));
+        await RunCycleAsync();
+        await RunCycleAsync();
+
+        await using (var context = CreateContext())
+        {
+            var first = await context.AlertEvents.Where(alert => alert.AlertRuleId == ruleId).OrderBy(alert => alert.Id).FirstAsync();
+            context.AlertTickets.Add(new AlertTicket { AlertEventId = first.Id, Psa = PsaKind.HaloPsa, TicketId = "900", IsOpen = true });
+            await context.SaveChangesAsync();
+        }
+
+        await SetLastReportAsync(domainId, 1.5);
+        var provider = new FakePsaProvider(PsaKind.HaloPsa);
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(),
+            new PsaTicketService([provider], NullLogger<PsaTicketService>.Instance), NullLogger<AlertingService>.Instance);
+        await service.CheckPinnedDomainsAsync();
+
+        var alerts = await AlertsAsync(AlertTypes.MissedReport);
+        var copies = alerts.Where(alert => alert.AlertRuleId == ruleId).ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.All(copies, alert => Assert.True(alert.IsResolved));
+        Assert.False(alerts.Single(alert => alert.AlertRuleId == otherRuleId).IsResolved);
+        Assert.Equal(["900"], provider.Closed);
+        await using var verify = CreateContext();
+        Assert.False((await verify.AlertTickets.SingleAsync()).IsOpen);
     }
 
     [Fact]

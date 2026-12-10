@@ -1,5 +1,6 @@
 @using DotMarc.Data
 @using DotMarc.Psa
+@using DotMarc.Notifications
 @using DotMarc.ServerLogs
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
@@ -18,8 +19,10 @@
         <details open="@HasProblems">
         <summary class="dashboard-operation-summary">
             <MudIcon Icon="@(HasProblems ? Icons.Material.Filled.Warning : Icons.Material.Filled.CheckCircleOutline)" Color="@(HasProblems ? Color.Warning : Color.Success)" />
-            <span>Integration and ingestion status</span>
-            <span class="mud-typography-caption">@(HasProblems ? "Needs review" : "No current problems in available status")</span>
+            <span class="dashboard-operation-summary-text">
+                <span>Integration and ingestion status</span>
+                <span class="mud-typography-caption">@(HasProblems ? "Needs review" : "No current problems in available status")</span>
+            </span>
         </summary>
         <div class="domain-list-toolbar">
             <MudText Typo="Typo.caption" Class="mud-text-secondary">All domains · independent of domain filters</MudText>
@@ -119,9 +122,10 @@
     private async Task LoadAsync()
     {
         var user = (await Authentication.GetAuthenticationStateAsync()).User;
-        _canViewLogs = (await Authorization.AuthorizeAsync(user, "LogsView")).Succeeded;
-        _canManagePsa = (await Authorization.AuthorizeAsync(user, "AlertsManage")).Succeeded;
-        _canViewParseFailures = (await Authorization.AuthorizeAsync(user, "DomainsWrite")).Succeeded;
+        var unrestricted = AlertRuleAccess.MayView(user);
+        _canViewLogs = unrestricted && (await Authorization.AuthorizeAsync(user, "LogsView")).Succeeded;
+        _canManagePsa = unrestricted && (await Authorization.AuthorizeAsync(user, "AlertsManage")).Succeeded;
+        _canViewParseFailures = unrestricted && (await Authorization.AuthorizeAsync(user, "DomainsWrite")).Succeeded;
         _readiness = [];
         try
         {

@@ -12,7 +12,7 @@ public static class MxStatusPresentation
     {
         MxCheckStatus.Ok or MxCheckStatus.NullMx => Color.Success,
         MxCheckStatus.UnresolvableTarget => Color.Warning,
-        MxCheckStatus.MissingRecord => Color.Error,
+        MxCheckStatus.MissingRecord or MxCheckStatus.Misconfigured => Color.Error,
         _ => Color.Default
     };
 
@@ -22,6 +22,7 @@ public static class MxStatusPresentation
         MxCheckStatus.NullMx => "Null MX (no inbound mail)",
         MxCheckStatus.MissingRecord => "No MX record",
         MxCheckStatus.UnresolvableTarget => "Target does not resolve",
+        MxCheckStatus.Misconfigured => "Misconfigured",
         _ => "Not checked yet"
     };
 }

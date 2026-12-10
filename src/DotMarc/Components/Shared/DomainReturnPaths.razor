@@ -1,0 +1,120 @@
+@using DotMarc.Data
+@using DotMarc.Dns
+@using DotMarc.Reporting
+@using DotMarc.Portal
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<DotMarcDbContext> Factory
+@inject ISpfDnsChecker Checker
+@inject AuthenticationStateProvider Authentication
+@inject IAuthorizationService Authorization
+@inject ILogger<DomainReturnPaths> Logger
+@inject ISnackbar Snackbar
+
+<MudPaper Outlined="true" Class="pa-3 my-3" data-return-paths>
+    <MudText Typo="Typo.subtitle1">Observed Return-Paths (30d)</MudText>
+    <MudText Typo="Typo.body2">MAIL FROM domains reported by receivers, not a DNS inventory or sender approval. SPF authenticates the Return-Path; DMARC needs aligned SPF or DKIM. A custom subdomain can pass SPF but fail strict alignment with the visible From domain.</MudText>
+    @if (_routes.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="my-2">No explicit MAIL FROM evidence in the reports for this window. HELO and unspecified-scope SPF results are not assumed to be Return-Paths.</MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="d-block my-2">Counts are messages, not report rows. Alignment counts are the receiver's row-level verdicts, not inferred per-domain verdicts. Current DNS cannot explain historical failures conclusively.</MudText>
+        @foreach (var route in _routes)
+        {
+            var check = _checks.FirstOrDefault(candidate => candidate.Name == route.Name);
+            <MudPaper Outlined="true" Class="pa-3 my-2" style="overflow-wrap:anywhere">
+                <MudText Typo="Typo.subtitle2">@route.Name @(route.IsSubdomain ? "(custom subdomain observed)" : "")</MudText>
+                <MudText Typo="Typo.body2">@route.Messages messages; raw SPF passed: @route.RawSpfPass; aligned SPF: @route.AlignedSpfPass; aligned DKIM: @route.AlignedDkimPass; DMARC failed: @route.DmarcFailed.</MudText>
+                @if (route.RawSpfPass > route.AlignedSpfPass)
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Info">SPF passes without alignment on some messages. Aligned DKIM can still satisfy DMARC; changing apex SPF does not fix Return-Path alignment.</MudText>
+                }
+                <MudText Typo="Typo.caption">Last observed report period end: @route.LastSeenUtc.ToString("u")</MudText>
+                @if (check is not null)
+                {
+                    @if (check.Error is not null) { <MudAlert Severity="Severity.Warning" Dense="true">@check.Error</MudAlert> }
+                    <MudChip T="string" Size="Size.Small" Color="@SpfStatusPresentation.GetColor(check.Status)">@SpfStatusPresentation.GetLabel(check.Status)</MudChip>
+                    <MudText Typo="Typo.body2">@check.Detail</MudText>
+                    @if (check.Status == SpfCheckStatus.NullSpf)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true">This observed Return-Path now denies all SPF senders. Review the mail service's Return-Path configuration; aligned DKIM may still let DMARC pass. DNS may have changed since these messages.</MudAlert>
+                    }
+                    <MudText Typo="Typo.caption">Checked: @(check.CheckedUtc?.ToString("u") ?? "Not successfully checked")</MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2">@(route.IsSubdomain ? "Subdomain SPF not checked yet (or outside the current check limit)." : "Not automatically checked here. Only subdomains of this monitored name receive live SPF checks.")</MudText>
+                }
+            </MudPaper>
+        }
+        <MudText Typo="Typo.caption" Class="d-block">Automatic daily checks cover the @ReturnPathEvidence.MaxCheckedSubdomains most recently observed subdomains. External domains, HELO identities and unobserved routes are not checked. Shared services and SPF authentication do not establish your approval of a sender.</MudText>
+        @if (CanEdit)
+        {
+            <MudButton Variant="Variant.Outlined" Class="mt-2" Disabled="@(_checking || !RendererInfo.IsInteractive)" OnClick="RefreshAsync">Check Return-Path SPF</MudButton>
+        }
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public Domain Domain { get; set; } = default!;
+    [Parameter] public bool CanEdit { get; set; }
+    private IReadOnlyList<ReturnPathRoute> _routes = [];
+    private List<ReturnPathSpfCheck> _checks = [];
+    private bool _checking;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _routes = ReturnPathEvidence.Build(Domain);
+        await using var db = await Factory.CreateDbContextAsync();
+        var user = (await Authentication.GetAuthenticationStateAsync()).User;
+        var scope = PortalData.ScopedGroupIds(user);
+        if (!(await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsView))).Succeeded
+            || !await db.Domains.AnyAsync(domain => domain.Id == Domain.Id && (scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id)))))
+        {
+            _routes = [];
+            _checks = [];
+            return;
+        }
+        _checks = await db.ReturnPathSpfChecks.AsNoTracking().Where(check => check.DomainId == Domain.Id).ToListAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_checking || !CanEdit) return;
+        _checking = true;
+        try
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            if (ClientPortalGate.IsPortalUser(user) || !(await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsEdit))).Succeeded
+                || !(await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsView))).Succeeded)
+            {
+                Snackbar.Add("You no longer have permission to run DNS checks.", Severity.Error);
+                return;
+            }
+            await using var db = await Factory.CreateDbContextAsync();
+            var scope = PortalData.ScopedGroupIds(user);
+            var domain = await db.Domains.SingleOrDefaultAsync(candidate => candidate.Id == Domain.Id
+                && (scope.Count == 0 || candidate.Groups.Any(group => scope.Contains(group.Id))));
+            if (domain is null)
+            {
+                Snackbar.Add("Domain no longer exists or is outside your current scope.", Severity.Error);
+                return;
+            }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            await ReturnPathSpfMonitor.RefreshAsync(db, domain, Checker, Logger, timeout.Token, force: true);
+            await db.SaveChangesAsync(timeout.Token);
+            _checks = await db.ReturnPathSpfChecks.AsNoTracking().Where(check => check.DomainId == Domain.Id).ToListAsync();
+            Snackbar.Add(_checks.Any(check => check.Error is not null) ? "Some SPF lookups failed; review the route details." : "Return-Path SPF checks completed. Sender approval was not changed.",
+                _checks.Any(check => check.Error is not null) ? Severity.Warning : Severity.Success);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or Npgsql.NpgsqlException or DbUpdateException)
+        {
+            Logger.LogWarning(exception, "Return-Path SPF refresh failed for {Domain}", Domain.Name);
+            Snackbar.Add("Could not complete Return-Path SPF checks. Refresh before retrying.", Severity.Error);
+        }
+        finally { _checking = false; }
+    }
+}

@@ -97,6 +97,13 @@ public sealed class MxCheckCycleTests : IAsyncLifetime
         var verifyDomain = verify.Domains.Single();
         Assert.Equal(MxCheckStatus.MissingRecord, verifyDomain.MxCheckStatus);
         Assert.Null(verifyDomain.MxCheckedUtc);
+        Assert.NotNull(verifyDomain.MxCheckFailedUtc);
+
+        checker.ShouldThrow = false;
+        await service.RunMxCheckCycleAsync(context, checker, CancellationToken.None);
+        using var afterRetry = CreateContext();
+        Assert.Null(afterRetry.Domains.Single().MxCheckFailedUtc);
+        Assert.NotNull(afterRetry.Domains.Single().MxCheckedUtc);
     }
 
     [Fact]

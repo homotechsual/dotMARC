@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 
 # DNS Provider Push
 
-If a domain's DNS is hosted on Cloudflare, Azure DNS, or Google Cloud DNS, dotMARC can push its MTA-STS, DMARC, TLS reporting, SPF and DKIM records straight there instead of you copying them in by hand. Each push is authenticated fresh through that provider's own consent screen, with nothing about that authentication stored.
+If a domain's DNS is hosted on Cloudflare, Azure DNS, or Google Cloud DNS, dotMARC can push its MTA-STS, DMARC, TLS reporting, SPF, MX and DKIM records straight there instead of you copying them in by hand. Each push is authenticated fresh through that provider's own consent screen, with nothing about that authentication stored.
 
 All three providers are independently optional and configured the same way regardless of how you're running dotMARC ([Docker](./deploy-with-docker.mdx) or [Azure](./deploy-to-azure.mdx)): sign in with an account holding the `DnsPushManage` permission and go to **Manage → DNS push settings**, enter the OAuth client ID/secret for whichever provider(s) you registered below, and save. Leave any of them unconfigured and dotMARC simply reports it can't find a configured push option when you try to use it - the push action itself still appears, it just won't succeed for an unconfigured provider.
 
@@ -29,15 +29,17 @@ On **Domains**, select individual domains or choose **Select all**. With a searc
 
 The selection toolbar stays below the app bar while scrolling. **Recheck selected providers** runs read-only provider/zone detection immediately for domain editors, saves each result and refreshes Domains before DNS review. It reports successes, failures and checks not attempted. No provider sign-in or DNS write is involved. New domains added through the shared form or Import also attempt provider detection immediately after creation, rather than waiting behind the mailbox and other health checks in the scheduled polling cycle.
 
-Choose **Review selected DNS**, select **DMARC**, **TLS reporting** or **MTA-STS hosting**, then choose a provider. Each provider has a separate batch, limited to 50 distinct domains. Domains with no detected provider or no configured push option are listed for manual setup instead; their Overview has individual manual DNS controls.
+Choose **Review selected DNS**, select **DMARC**, **DKIM**, **TLS reporting** or **MTA-STS hosting**, then choose a provider. Each provider has a separate batch, limited to 50 distinct domains. Domains with no detected provider or no configured push option are listed for manual setup instead; their Overview has individual manual DNS controls.
 
 The review page stores the exact additions, removals and warnings for every domain, so refreshing does not silently substitute a new plan. Already-correct and refused domains are shown but not pushed. A CNAME delegation is unchecked by default and requires an explicit check for that domain because replacing it ends the delegation.
 
 **Authorize and push checked domains** saves the checked subset and opens one provider sign-in for the batch. The review expires after 30 minutes. Only its owner can view or authorize it, and current record-target permission and domain scope are rechecked. Before each write, dotMARC detects the provider again and compares the current plan with the reviewed fingerprint; changed plans are skipped rather than published.
 
+For individual DMARC and DKIM pushes, dotMARC also checks the reviewed plan and your current domain access after provider sign-in. If DNS or settings changed, or the review expired, start a new review; nothing is pushed from the old one.
+
 Results refresh automatically and survive a page reload. Each domain shows whether it was pushed, already correct, excluded, skipped after changes, refused, failed or not attempted. Provider acceptance is not verified DNS propagation. A failed replacement can leave missing or duplicate records: check the provider before retrying. **Create fresh review for unpushed domains** never reuses a sign-in or silently retries writes. Batches interrupted by an application restart are marked interrupted and require a fresh review/sign-in.
 
-DMARC/TLS reporting need `DomainsEdit`; MTA-STS hosting needs `MtaStsManage`. SPF, DKIM keys and external DMARC authorization are not bulk targets in 0.14.
+DMARC/DKIM/TLS reporting need `DomainsEdit`; MTA-STS hosting needs `MtaStsManage`. DKIM batches use each domain's own configured selector records, never another domain's key or CNAME target. Domains without records, configured not to send, or with conflicting sending expectations are excluded. Confirmation marks the selected domains' DKIM observations unverified; each must be checked again. SPF and external DMARC authorization are not bulk targets.
 
 ### Try the demo
 
@@ -82,6 +84,14 @@ The ending for new records is set under **Manage → DNS push settings → DNS r
 
 </details>
 
+## Editing MX
+
+**Edit MX** on a domain's MX check loads its live mail servers. Add or remove servers and set each priority (0-65535; lower numbers are tried first). The builder previews the complete replacement MX set and lets you copy it for manual setup, including when no push provider is configured.
+
+**This domain receives no mail** builds the explicit null MX `0 .`. It must be the only MX record and requires confirmation: it prevents inbound delivery and can also cause outbound messages using this domain to be rejected. Do not use it for a domain that needs replies or delivery failures. This edits DNS, not the domain's monitoring expectations.
+
+**Review changes** shows additions and removals before opening the provider authorization. Only MX records change; other record types are untouched. dotMARC checks both public DNS and the provider's records against what the editor loaded, and refuses changed records. Azure uses conditional writes and Google uses a record-set change transaction. Cloudflare submits a single batch after checking its current records, but cannot prevent another edit between that check and submission. DNS caches can briefly show mixed old/new results after any push.
+
 ## DMARC policy and your target
 
 If a [DMARC target](./baselines.mdx#domain) applies to a domain, the DMARC push uses it. A new record is written with the domain's effective target (`p`, and `sp` when it differs). An existing record that falls short is raised to the target: a weaker `p`, `sp` or `np` is raised, and a `pct` or `t=y` is removed. The other tags are kept in their order, and the record is written with "; " between tags, so its spacing may change. A record with problems, or one that sits below its target, is rebuilt as described under [Repairing a DMARC record](#repairing-a-dmarc-record). The plan shows the change like any other before anything is written.
@@ -89,6 +99,10 @@ If a [DMARC target](./baselines.mdx#domain) applies to a domain, the DMARC push 
 The push never lowers a policy. A record that is already stricter than the target is left as it is, and a record that already meets the target is unchanged. This holds for a single push and for a bulk push.
 
 With no target set at any level, the push behaves as it always has: a new record starts at `p=none`, and an existing record keeps its policy.
+
+**Review target and push** on an individual domain drafts a minimum target and optional record-tag overrides and previews both its baseline effect and DNS changes. Enter one `tag=value` per line, or `-tag` to explicitly remove a tag. Use the policy controls for `p` and `sp`; the version cannot be overridden. An `np` override or removal cannot weaken the existing or target policy. An explicit `rua` or `ruf` override replaces that entire list, so include every destination you want to keep. Confirmation saves the domain override before provider sign-in; cancellation or a failed save makes no DNS change. This does not edit a shared baseline. Unrelated DMARC tags and report destinations are preserved; if they cannot be preserved safely, the review stops and asks for separate review. A saved target or accepted provider write is not DNS verification.
+
+On **Manage groups**, **Review group DMARC and push** previews the effective target, record overrides and DNS plan for every current member. A domain's own target or baseline takes precedence for policy; its own record-tag overrides take precedence for those tags. Conflicting group values require a domain override or a group change. Domains without a configured provider are listed for manual attention. Confirmation saves the shared group intent and creates provider reviews before any sign-in; open **Recent group DNS reviews and results** to authorize each provider and track individual outcomes. A replaced CNAME delegation must be explicitly selected in its provider review. Later members inherit the group intent, but membership changes never trigger a DNS push. Changes to a domain's expectations after review require a fresh review. Drift and the secure score compare record overrides against retained DNS observations, not the provider response.
 
 ## Repairing a DMARC record
 
@@ -121,6 +135,12 @@ Selectors that already have a record in DNS are filled in from it, whatever the 
 
 Paste records as the console shows them: quotes and line breaks are tidied away. Once a selector has a record, the DKIM check also checks DNS matches it, and says so if a CNAME is in place but the mail platform hasn't published the key yet (turn on DKIM signing there). **Push DKIM records** then creates or updates the records that don't match, showing anything it would overwrite first.
 
+**Review selector changes and push** keeps edits in a draft until you confirm the DNS and expectation review. Confirmation saves the selectors and their records for this domain before opening provider sign-in; a failed save prevents the push. Other domains and shared baseline settings are unchanged. If DNS already matches, confirmation saves the expectations without opening a provider sign-in. Saved expectations and provider acceptance are not DNS verification: run a DKIM check to confirm the published records.
+
+On **Manage groups**, **Review group DKIM and push** drafts shared selectors and lets you enter each member's own TXT or CNAME values before reviewing DNS. Selectors from multiple groups combine; a domain-specific selector list, including an explicitly empty list, overrides them. Use **Inherit selectors from groups** in the domain editor to return to group inheritance while retaining domain-specific record values. Missing values and unavailable providers are shown for manual attention. Confirmation saves the group selectors and edited member records before provider sign-in; cancellation or a failed save writes neither intent nor DNS. Later members inherit selectors without an automatic push, and removed members cannot be pushed from the old group review. DNS checks, drift and score use the effective selectors and remain unverified until checked.
+
+Existing installations must add the new `/dns-discovery/<provider>/callback` URI to each configured provider's OAuth client before using selector discovery. Google Cloud also needs the read-only Cloud DNS scope on its consent screen. Existing DNS push callback URIs remain necessary.
+
 ## Cloudflare
 
 Register a self-managed OAuth client at **Manage account** → **OAuth clients** → **Create OAuth client** in the Cloudflare dashboard. dotMARC's push flow is a confidential, server-side exchange with PKCE as defense in depth, not a public/PKCE-only client, so two of the form's defaults need changing:
@@ -131,7 +151,7 @@ Register a self-managed OAuth client at **Manage account** → **OAuth clients**
 | Response Type | **Code** (the form may default to `Token` - that's the implicit flow, not what dotMARC uses) |
 | Grant type | **Authorization Code** |
 | Token Authentication Method | **client_secret_post** (the form may default to `None (PKCE)`, for public clients with no secret - dotMARC's callback sends the client secret as a token-exchange body parameter, so it needs a secret-bearing method) |
-| Redirect (Callback) URLs | `https://<your-deployment-host>/dns-push/cloudflare/callback` |
+| Redirect (Callback) URLs | `https://<your-deployment-host>/dns-push/cloudflare/callback` and `https://<your-deployment-host>/dns-discovery/cloudflare/callback` |
 | Client URL | Leave blank - only required to make a client *public*; dotMARC's stays private |
 
 :::tip[Redirect URL field]
@@ -152,6 +172,7 @@ After you click **Continue** on that step, a **second** step appears listing the
   "Created the OAuth client with Response Type = Code",
   "Set Token Authentication Method to client_secret_post",
   "Added the /dns-push/cloudflare/callback redirect URL, pressing Enter to add it",
+  "Added the /dns-discovery/cloudflare/callback redirect URL",
   "Selected DNS > Read and Edit, and Zone > Read under DNS & Zones",
   "Continued to the second permissions step and left all three marked Required",
   "Entered the Client ID/secret into dotMARC's DNS push settings",
@@ -171,7 +192,7 @@ The permission check is not a guarantee of a successful write: Azure still enfor
 
 For 0.14, live API validation used the production provider's confidential authorization-code exchange with PKCE: one delegated session created and read back temporary TXT records in three zones across two subscriptions in one tenant. A separate authorization validated a fourth zone in another tenant. All temporary records were deleted and their absence verified. These inactive Azure zones were tested through an isolated harness, not the normal public-provider detection flow, so this proves API discovery, permission preflight and TXT publishing, not public DNS propagation or every record-conversion path.
 
-Register a *third*, separate Entra app registration (do not reuse the mailbox or dashboard app from [your deployment's Entra setup](./getting-started.mdx#choose-how-to-run-it)). Go to **App registrations** → **New registration**, set **Supported account types** to the multitenant option (accounts in any organizational directory) - this flow lets each customer authorize a push into *their own* tenant, which is a different tenant than the one this app registration lives in, so it must not be restricted to a single tenant. Then **Authentication** → add a **Web** redirect URI of `https://<your-deployment-host>/dns-push/azure-dns/callback`, then **API permissions** → add the delegated **Azure Service Management** → `user_impersonation` permission.
+Register a *third*, separate Entra app registration (do not reuse the mailbox or dashboard app from [your deployment's Entra setup](./getting-started.mdx#choose-how-to-run-it)). Go to **App registrations** → **New registration**, set **Supported account types** to the multitenant option (accounts in any organizational directory) - this flow lets each customer authorize a push into *their own* tenant, which is a different tenant than the one this app registration lives in, so it must not be restricted to a single tenant. Then **Authentication** → add **Web** redirect URIs of `https://<your-deployment-host>/dns-push/azure-dns/callback` and `https://<your-deployment-host>/dns-discovery/azure-dns/callback`, then **API permissions** → add the delegated **Azure Service Management** → `user_impersonation` permission.
 
 :::tip[Set it up with a script]
 The `create-azure-dns-app` script does all of the above and prints the client ID and secret to enter in dotMARC. It makes changes in your tenant, so **download it and read it before you run it**. You can run it in Azure Cloud Shell, or anywhere with a signed-in Azure CLI:
@@ -216,7 +237,7 @@ bash create-azure-dns-app.sh dotmarc.contoso.example
 </TabItem>
 </Tabs>
 
-Running it again reuses the app rather than creating another, adding the redirect URI if it's missing and issuing a new secret alongside the old one.
+Running it again reuses the app rather than creating another, adding missing redirect URIs and issuing a new secret alongside the old one.
 :::
 
 <details>
@@ -245,6 +266,7 @@ https://github.com/homotechsual/dotMARC/blob/main/scripts/dns-push/create-azure-
   "Registered a separate, dedicated Entra app registration for this",
   "Set Supported account types to multitenant",
   "Added the /dns-push/azure-dns/callback Web redirect URI",
+  "Added the /dns-discovery/azure-dns/callback Web redirect URI",
   "Added the delegated Azure Service Management > user_impersonation permission",
   "Entered the Client ID/secret into dotMARC's DNS push settings",
 ]} />
@@ -255,12 +277,12 @@ One interactive authorization can cover multiple managed zones across projects t
 
 The supported workflow remains fresh interactive authorization: Azure across accessible subscriptions in one tenant context, and Google across accessible projects. Stored app-only credentials and unattended multi-customer publishing are separate future work. **Google Cloud DNS has not been live-validated for 0.14**, including multi-project publishing; its behavior is covered by automated tests and provider documentation, not a real-account publishing result.
 
-In a Google Cloud project, enable the **Cloud DNS API** and **Cloud Resource Manager API**, then create an OAuth client at **APIs & Services** → **Credentials** → **Create Credentials** → **OAuth client ID** (application type **Web application**), with an authorized redirect URI of `https://<your-deployment-host>/dns-push/google-cloud-dns/callback`. On the **OAuth consent screen**, add both scopes dotMARC requests: `.../auth/ndev.clouddns.readwrite` (read/write access to Cloud DNS) and `.../auth/cloudplatformprojects.readonly` (lets dotMARC list the customer's projects to find which one holds the target zone - it never needs a project ID entered manually).
+In a Google Cloud project, enable the **Cloud DNS API** and **Cloud Resource Manager API**, then create an OAuth client at **APIs & Services** → **Credentials** → **Create Credentials** → **OAuth client ID** (application type **Web application**), with authorized redirect URIs of `https://<your-deployment-host>/dns-push/google-cloud-dns/callback` and `https://<your-deployment-host>/dns-discovery/google-cloud-dns/callback`. On the **OAuth consent screen**, add the scopes dotMARC requests: `.../auth/ndev.clouddns.readwrite` for pushes, `.../auth/ndev.clouddns.readonly` for selector discovery, and `.../auth/cloudplatformprojects.readonly` to list projects.
 
 The Cloud DNS write scope is a Google-classified "sensitive" scope, so while your own account can authorize while the app is in **Testing** mode (add it to the consent screen's test users list), any other customer will need the consent screen submitted for Google's verification first - a one-time review in Google Cloud Console that can take several days to turn around. Budget for that lead time before relying on this provider for a customer outside your own test-user allowlist.
 
 :::tip[Get started with a script]
-The `prepare-google-cloud-dns` script enables both APIs in your project, then prints the redirect URI, the two scopes and a direct console link for each remaining step. gcloud can't create this kind of OAuth client, so the consent screen and client are still made in the console. It enables APIs in your project, so **download it and read it before you run it**. You can run it in Google Cloud Shell, or anywhere with a signed-in gcloud CLI:
+The `prepare-google-cloud-dns` script enables both APIs in your project, then prints the redirect URIs, scopes and a direct console link for each remaining step. gcloud can't create this kind of OAuth client, so the consent screen and client are still made in the console. It enables APIs in your project, so **download it and read it before you run it**. You can run it in Google Cloud Shell, or anywhere with a signed-in gcloud CLI:
 
 <Tabs groupId="shell" queryString="shell">
 <TabItem value="powershell" label="PowerShell" default>
@@ -325,7 +347,8 @@ https://github.com/homotechsual/dotMARC/blob/main/scripts/dns-push/prepare-googl
   "Enabled the Cloud DNS API and Cloud Resource Manager API",
   "Created the OAuth client (Web application type)",
   "Added the /dns-push/google-cloud-dns/callback redirect URI",
-  "Added both required scopes on the OAuth consent screen",
+  "Added the /dns-discovery/google-cloud-dns/callback redirect URI",
+  "Added the required scopes on the OAuth consent screen",
   "Added test users (or submitted for Google verification) as needed",
   "Entered the Client ID/secret into dotMARC's DNS push settings",
 ]} />

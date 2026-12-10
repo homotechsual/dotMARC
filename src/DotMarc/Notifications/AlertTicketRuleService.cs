@@ -46,11 +46,13 @@ public static class AlertTicketRuleService
 
         if (existing is null)
         {
-            context.AlertTicketRules.Add(new AlertTicketRule { AlertType = alertType, GroupId = null, CreateTicket = createTicket });
+            var defaultRuleId = await DefaultRuleIdAsync(context, alertType, cancellationToken).ConfigureAwait(false);
+            context.AlertTicketRules.Add(new AlertTicketRule { AlertType = alertType, AlertRuleId = defaultRuleId, GroupId = null, CreateTicket = createTicket });
         }
         else
         {
             existing.CreateTicket = createTicket;
+            existing.AlertRuleId ??= await DefaultRuleIdAsync(context, alertType, cancellationToken).ConfigureAwait(false);
         }
 
         if (changes.Any)
@@ -83,11 +85,13 @@ public static class AlertTicketRuleService
         }
         else if (existing is null)
         {
-            context.AlertTicketRules.Add(new AlertTicketRule { AlertType = alertType, GroupId = groupId, CreateTicket = createTicket.Value });
+            var defaultRuleId = await DefaultRuleIdAsync(context, alertType, cancellationToken).ConfigureAwait(false);
+            context.AlertTicketRules.Add(new AlertTicketRule { AlertType = alertType, AlertRuleId = defaultRuleId, GroupId = groupId, CreateTicket = createTicket.Value });
         }
         else
         {
             existing.CreateTicket = createTicket.Value;
+            existing.AlertRuleId ??= await DefaultRuleIdAsync(context, alertType, cancellationToken).ConfigureAwait(false);
         }
 
         var group = await context.Groups.AsNoTracking().SingleOrDefaultAsync(g => g.Id == groupId, cancellationToken).ConfigureAwait(false);
@@ -103,6 +107,9 @@ public static class AlertTicketRuleService
         true => "Always create tickets",
         false => "Never create tickets"
     };
+
+    private static Task<int?> DefaultRuleIdAsync(DotMarcDbContext context, string alertType, CancellationToken cancellationToken) =>
+        context.AlertRules.Where(rule => rule.DefaultKey == alertType).Select(rule => (int?)rule.Id).SingleOrDefaultAsync(cancellationToken);
 
     private static AlertTypeInfo RequireKnownAlertType(string alertType) =>
         AlertTypes.Find(alertType) ?? throw new ArgumentException($"'{alertType}' is not a known alert type.", nameof(alertType));

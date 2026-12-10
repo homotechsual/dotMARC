@@ -37,8 +37,9 @@ public sealed class ConnectWiseClient(HttpClient httpClient, ISecretStore secret
     public Task<IReadOnlyList<PsaOption>> ListBoardsAsync(ConnectWiseSettings settings, CancellationToken cancellationToken = default) =>
         ListOptionsAsync(settings, $"service/boards?conditions={Uri.EscapeDataString("inactiveFlag=false")}&pageSize={PageSize}", cancellationToken);
 
-    public Task<IReadOnlyList<PsaOption>> ListBoardStatusesAsync(ConnectWiseSettings settings, int boardId, CancellationToken cancellationToken = default) =>
-        ListOptionsAsync(settings, $"service/boards/{boardId}/statuses?pageSize={PageSize}", cancellationToken);
+    public async Task<IReadOnlyList<ConnectWiseBoardStatus>> ListBoardStatusesAsync(ConnectWiseSettings settings, int boardId, CancellationToken cancellationToken = default) =>
+        (await GetListAsync<ConnectWiseBoardStatus>(settings, $"service/boards/{boardId}/statuses?pageSize={PageSize}", cancellationToken).ConfigureAwait(false))
+            .OrderBy(status => status.Name, StringComparer.OrdinalIgnoreCase).ToList();
 
     public Task<IReadOnlyList<PsaOption>> ListBoardTypesAsync(ConnectWiseSettings settings, int boardId, CancellationToken cancellationToken = default) =>
         ListOptionsAsync(settings, $"service/boards/{boardId}/types?pageSize={PageSize}", cancellationToken);
@@ -53,9 +54,9 @@ public sealed class ConnectWiseClient(HttpClient httpClient, ISecretStore secret
             request.Body,
             new Reference(int.Parse(request.CompanyId, CultureInfo.InvariantCulture)),
             new Reference(settings.BoardId!.Value),
-            new Reference(settings.StatusId!.Value),
-            settings.TypeId is { } typeId ? new Reference(typeId) : null,
-            new Reference(settings.PriorityId!.Value));
+            new Reference((request.Overrides?.ConnectWise?.StatusId ?? settings.StatusId)!.Value),
+            (request.Overrides?.ConnectWise?.TypeId ?? settings.TypeId) is { } typeId ? new Reference(typeId) : null,
+            new Reference((request.Overrides?.ConnectWise?.PriorityId ?? settings.PriorityId)!.Value));
         using var response = await SendAsync(settings, HttpMethod.Post, "service/tickets", JsonContent.Create(ticket, options: JsonOptions), cancellationToken).ConfigureAwait(false);
         var created = await response.Content.ReadFromJsonAsync<IdOnly>(JsonOptions, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidDataException("ConnectWise created a ticket but didn't say its id.");

@@ -1,0 +1,50 @@
+@using DotMarc.Baselines
+
+<MudDialog>
+    <TitleContent>@Heading</TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">Intent describes how this domain should be used. Saving changes dotMARC's expectations only; it does not change DNS or mail delivery.</MudText>
+        <MudText Typo="Typo.body2" Class="mb-3">A domain override takes precedence. Otherwise, matching group profiles are inherited; different group profiles create a conflict that needs an explicit domain override or matching group assignments.</MudText>
+        <MudText Typo="Typo.body2" Class="mb-3">Active expects regular reports by default; Parked and Alias do not. Unassigned or conflicting profiles keep the existing monitoring expectation. Monitoring must be enabled for reports to be expected.</MudText>
+        <MudSelect T="DomainIntentProfile?" @bind-Value="_profile" Label="Intent profile" Variant="Variant.Outlined" Class="mb-3">
+            <MudSelectItem T="DomainIntentProfile?" Value="@((DomainIntentProfile?)null)">@(IsDomain ? "Inherit from groups" : "No group profile (inherit existing expectations)")</MudSelectItem>
+            @foreach (var profile in Enum.GetValues<DomainIntentProfile>())
+            {
+                <MudSelectItem T="DomainIntentProfile?" Value="@((DomainIntentProfile?)profile)">@profile</MudSelectItem>
+            }
+        </MudSelect>
+        @if (IsDomain)
+        {
+            <MudSelect T="bool?" @bind-Value="_expectRegularReports" Label="Regular DMARC reports" Variant="Variant.Outlined"
+                       HelperText="An explicit report expectation overrides the profile default, including when the profile is inherited.">
+                <MudSelectItem T="bool?" Value="@((bool?)null)">Inherit profile default</MudSelectItem>
+                <MudSelectItem T="bool?" Value="@((bool?)true)">Expect regular reports</MudSelectItem>
+                <MudSelectItem T="bool?" Value="@((bool?)false)">Do not expect regular reports</MudSelectItem>
+            </MudSelect>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">Save intent</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string Heading { get; set; } = "";
+    [Parameter] public bool IsDomain { get; set; }
+    [Parameter] public DomainIntentProfile? Current { get; set; }
+    [Parameter] public bool? ExpectRegularReportsOverride { get; set; }
+    private DomainIntentProfile? _profile;
+    private bool? _expectRegularReports;
+
+    protected override void OnInitialized()
+    {
+        _profile = Current;
+        _expectRegularReports = ExpectRegularReportsOverride;
+    }
+
+    private void Save() => MudDialog.Close(DialogResult.Ok(new Choice(_profile, _expectRegularReports)));
+
+    public sealed record Choice(DomainIntentProfile? Profile, bool? ExpectRegularReportsOverride);
+}

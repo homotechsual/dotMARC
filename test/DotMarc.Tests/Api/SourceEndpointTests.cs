@@ -155,6 +155,19 @@ public sealed class SourceEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ForwarderDecisionDoesNotChangeObservedAuthenticationResults()
+    {
+        var (domainId, _) = await SeedMailchimpDomainAsync("api-forwarder.example");
+        await DecideAsync(SenderDecisionScope.Baseline, SenderDecisionStatus.Unauthorised, "Mailchimp");
+        await DecideAsync(SenderDecisionScope.Domain, SenderDecisionStatus.Forwarder, "198.51.100.7", SenderDecisionKind.Ip, domainId: domainId);
+        var (_, secret) = await _host.CreateKeyAsync([Permission.DomainsView]);
+        using var client = _host.ClientFor(secret);
+        var page = await client.GetFromJsonAsync<ApiPage<ApiSourceDetail>>("/api/v1/domains/api-forwarder.example/sources?result=failing");
+        var source = Assert.Single(page!.Items);
+        Assert.Equal(("Forwarder", "Fail", "Fail", 0, 20), (source.Decision, source.Spf, source.Dkim, source.Passed, source.Failed));
+    }
+
+    [Fact]
     public async Task Sources_UseTheBaselineAndGroupDecisions()
     {
         var (_, groupId) = await SeedMailchimpDomainAsync("api-decision-levels.example");

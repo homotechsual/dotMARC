@@ -159,9 +159,9 @@ public sealed class HaloPsaClient : IHaloPsaClient
         }
     }
 
-    public async Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default)
+    public async Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default, DotMarc.Psa.HaloTicketOverrides? overrides = null)
     {
-        var ticket = new CreateTicketRequest(title, $"{message}\n\nDomain: {domainName}\nAlert type: {alertType}\nRaised automatically by dotMARC.", haloClientId, settings.TicketTypeId, settings.DefaultPriorityId, settings.AssignedAgentId);
+        var ticket = new CreateTicketRequest(title, $"{message}\n\nDomain: {domainName}\nAlert type: {alertType}\nRaised automatically by dotMARC.", haloClientId, overrides?.TicketTypeId ?? settings.TicketTypeId, overrides?.PriorityId ?? settings.DefaultPriorityId, overrides?.AgentId ?? settings.AssignedAgentId);
 
         // Halo's POST endpoints take an array of records, even for a single ticket; a bare object is
         // refused with "requires a JSON array".

@@ -5,7 +5,14 @@
     <TitleContent>@Heading</TitleContent>
     <DialogContent>
         <MudText Typo="Typo.body2" Class="mb-2">
-            Set the policy to measure against. Saving changes dotMARC's expectations and may change below-target alerts; it does not publish DNS or change how mail is handled. Review DNS changes separately.
+            @if (ReviewPush)
+            {
+                <text>Choose the minimum policy to measure against. The review will show the intended target and DNS changes; existing policies are never lowered by this push.</text>
+            }
+            else
+            {
+                <text>Set the policy to measure against. Saving changes dotMARC's expectations and may change below-target alerts; it does not publish DNS or change how mail is handled. Review DNS changes separately.</text>
+            }
         </MudText>
         @if (ScopeDescription is not null)
         {
@@ -24,10 +31,15 @@
             <MudSelectItem T="DmarcPolicyLevel?" Value="@((DmarcPolicyLevel?)DmarcPolicyLevel.Quarantine)">Quarantine</MudSelectItem>
             <MudSelectItem T="DmarcPolicyLevel?" Value="@((DmarcPolicyLevel?)DmarcPolicyLevel.Reject)">Reject</MudSelectItem>
         </MudSelect>
+        @if (ReviewPush)
+        {
+            <MudText Typo="Typo.body2" Class="mt-3">Optional record overrides, one per line: <code>adkim=s</code>. Use <code>-ruf</code> to explicitly remove a tag. Unlisted tags and report destinations are preserved. An explicit rua or ruf override replaces that entire destination list.</MudText>
+            <MudTextField T="string" @bind-Value="_overrides" Label="DMARC record overrides" Lines="4" Error="@(_error is not null)" ErrorText="_error" />
+        }
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="Cancel">Cancel</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">Save target</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">@(ReviewPush ? "Continue to review" : "Save target")</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -40,24 +52,37 @@
     [Parameter] public DmarcTarget? Current { get; set; }
     [Parameter] public string UnsetLabel { get; set; } = "Inherit group or system target";
     [Parameter] public string? ScopeDescription { get; set; }
+    [Parameter] public bool ReviewPush { get; set; }
+    [Parameter] public string? CurrentOverridesJson { get; set; }
 
     private DmarcPolicyLevel? _policy;
     private DmarcPolicyLevel? _subdomainPolicy;
+    private string _overrides = "";
+    private string? _error;
 
     protected override void OnInitialized()
     {
         _policy = Current?.Policy;
         _subdomainPolicy = Current?.SubdomainPolicy;
+        if (ReviewPush) _overrides = DmarcRecordOverrides.Format(CurrentOverridesJson);
     }
 
     /// <summary>A null target clears this level; cancelling leaves it unchanged.</summary>
     private void Save()
     {
-        DmarcTarget? target = _policy is { } policy ? new DmarcTarget(policy, _subdomainPolicy) : null;
-        MudDialog.Close(DialogResult.Ok(new DmarcTargetDialogResult(target)));
+        try
+        {
+            DmarcTarget? target = _policy is { } policy ? new DmarcTarget(policy, _subdomainPolicy) : null;
+            var overrides = ReviewPush ? DmarcRecordOverrides.ParseInput(_overrides) : null;
+            MudDialog.Close(DialogResult.Ok(new DmarcTargetDialogResult(target, overrides)));
+        }
+        catch (ArgumentException exception)
+        {
+            _error = exception.Message;
+        }
     }
 
     private void Cancel() => MudDialog.Cancel();
 
-    public sealed record DmarcTargetDialogResult(DmarcTarget? Target);
+    public sealed record DmarcTargetDialogResult(DmarcTarget? Target, string? OverridesJson = null);
 }

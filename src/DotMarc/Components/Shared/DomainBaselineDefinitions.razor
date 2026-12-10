@@ -1,0 +1,100 @@
+@using DotMarc.Baselines
+@using DotMarc.Components.Dialogs
+@using DotMarc.Data
+@using DotMarc.Notifications
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<DotMarcDbContext> DbFactory
+@inject IDialogService DialogService
+@inject IAuthorizationService AuthorizationService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject AuditActorAccessor AuditActorAccessor
+@inject ISnackbar Snackbar
+
+<MudPaper Outlined="true" Class="pa-4 mb-4">
+    <MudText Typo="Typo.h6">Reusable domain baselines</MudText>
+    <MudText Typo="Typo.body2" Class="mb-3">Assign baselines to groups or domains. Changes to a definition affect inheriting domains after preview. Monitoring and DNS are separate. Alias does not imply sending is prohibited.</MudText>
+    @if (_mayEdit && _baselines.Any(b => b.NeedsRecommendationReview))
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3">Updated baseline recommendations are available. Existing settings have not changed. Review each marked baseline, choose the recommendation or keep its current settings, then preview and save your decision.</MudAlert>
+    }
+    @if (_mayEdit)
+    {
+        <MudButton Variant="Variant.Outlined" OnClick="@(() => EditAsync(null))">Create baseline</MudButton>
+    }
+    <MudSimpleTable Dense="true">
+        <thead><tr><th>Name</th><th>Sending prohibited</th><th>Receiving prohibited</th><th>Report destination required</th><th>Regular reports</th><th>DMARC target</th><th></th></tr></thead>
+        <tbody>
+        @foreach (var baseline in _baselines)
+        {
+            <tr>
+                <td>@baseline.Name</td>
+                <td>@Describe(baseline.SendingProhibited)</td><td>@Describe(baseline.ReceivingProhibited)</td>
+                <td>@Describe(baseline.RequireDmarcReporting)</td><td>@Describe(baseline.ExpectRegularReports)</td>
+                <td>@(baseline.TargetDmarcPolicy?.ToString() ?? "Unspecified")@((baseline.TargetDmarcSubdomainPolicy is { } sub) ? $" / {sub}" : "")</td>
+                <td>@if (_mayEdit) { <MudButton Size="Size.Small" OnClick="@(() => EditAsync(baseline))">@(baseline.NeedsRecommendationReview ? "Review" : "Edit")</MudButton> }</td>
+            </tr>
+        }
+        </tbody>
+    </MudSimpleTable>
+</MudPaper>
+
+@code {
+    private List<DomainBaseline> _baselines = [];
+    private bool _mayEdit;
+    private static string Describe(bool? value) => value is null ? "Unspecified" : value.Value ? "Yes" : "No";
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        _mayEdit = await BaselineAccess.MayChangeSystemAsync(user, AuthorizationService);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _baselines = await db.DomainBaselines.AsNoTracking().OrderBy(b => b.Name).ToListAsync();
+    }
+
+    private async Task EditAsync(DomainBaseline? baseline)
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        if (!await BaselineAccess.MayChangeSystemAsync(user, AuthorizationService)) { await ReloadAsync(); return; }
+        var parameters = new DialogParameters<DomainBaselineDefinitionDialog> { { x => x.Current, baseline } };
+        var dialog = await DialogService.ShowAsync<DomainBaselineDefinitionDialog>("Baseline definition", parameters);
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not DomainBaselineInput input) return;
+        string review;
+        await using (var previewDb = await DbFactory.CreateDbContextAsync())
+        {
+            var affected = baseline is null ? [] : await previewDb.Domains.AsNoTracking().WithBaselineExpectations()
+                .Where(d => d.DomainBaselineId == baseline.Id || d.Groups.Any(g => g.DomainBaselineId == baseline.Id))
+                .AsSplitQuery().OrderBy(d => d.Name).ToListAsync();
+            var replacement = new DomainBaseline
+            {
+                Id = baseline?.Id ?? 0, Name = input.Name, SystemIntentProfile = baseline?.SystemIntentProfile,
+                SendingProhibited = input.SendingProhibited, ReceivingProhibited = input.ReceivingProhibited,
+                RequireDmarcReporting = input.RequireDmarcReporting, ExpectRegularReports = input.ExpectRegularReports,
+                TargetDmarcPolicy = input.TargetDmarcPolicy, TargetDmarcSubdomainPolicy = input.TargetDmarcSubdomainPolicy
+            };
+            var settings = await DnsRecordSettingsService.GetAsync(previewDb);
+            review = DomainBaselineReview.Definition(baseline, input, affected, settings);
+            var impacts = affected.Select(d => DomainBaselineChangePreview.ForDefinition(d, replacement, settings)).ToList();
+            var previewParameters = new DialogParameters<DomainBaselineImpactDialog> { { d => d.Impacts, impacts } };
+            var preview = await DialogService.ShowAsync<DomainBaselineImpactDialog>("Review baseline impact", previewParameters,
+                new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+            var previewResult = await preview.Result;
+            if (previewResult is null || previewResult.Canceled) return;
+        }
+        user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await DomainBaselineService.SaveAsync(db, user, AuthorizationService, await AuditActorAccessor.GetAsync(), baseline?.Id, input, preview: review);
+            await ReloadAsync();
+        }
+        catch (UnauthorizedAccessException) { Snackbar.Add("You no longer have permission to edit shared baselines.", Severity.Warning); await ReloadAsync(); }
+        catch (StaleBaselinePreviewException ex) { Snackbar.Add(ex.Message, Severity.Warning); await ReloadAsync(); }
+        catch (DbUpdateException) { Snackbar.Add("Could not save the baseline. Check that the name is unique and try again.", Severity.Error); }
+        catch (ArgumentException ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+}

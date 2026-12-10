@@ -158,7 +158,7 @@ public sealed class SenderAlertEvaluatorUnderReviewTests
         var message = SenderAlertMessages.NewSenders("example.com", [new SenderAlertFinding("SendGrid", 50)]);
 
         Assert.Equal(
-            "example.com has 1 new sender that nobody has reviewed: SendGrid (50 messages). Open the domain's Sources tab and mark it Authorised, Unauthorised or Under review.",
+            "example.com has 1 new sender that nobody has reviewed: SendGrid (50 messages). Open the domain's Sources tab and mark it Authorised, Unauthorised or Under review. A source IP can also be marked Forwarder.",
             message);
     }
 

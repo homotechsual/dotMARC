@@ -11,6 +11,9 @@ internal sealed class FakePsaProvider(PsaKind kind) : IPsaProvider
     public bool Ready { get; set; } = true;
     public List<string> Missing { get; } = [];
     public Exception? FailWith { get; set; }
+    public Exception? FailAfterCreate { get; set; }
+    public TaskCompletionSource? CreateStarted { get; set; }
+    public TaskCompletionSource? AllowCreate { get; set; }
 
     /// <summary>Tickets whose reads and closes throw, as when one ticket has been moved somewhere the API user can't see.</summary>
     public HashSet<string> FailingTickets { get; } = [];
@@ -32,13 +35,22 @@ internal sealed class FakePsaProvider(PsaKind kind) : IPsaProvider
         return Task.FromResult<IReadOnlyList<PsaCompany>>(Companies);
     }
 
-    public Task<string> CreateTicketAsync(DotMarcDbContext context, PsaTicketRequest request, CancellationToken cancellationToken = default)
+    public async Task<string> CreateTicketAsync(DotMarcDbContext context, PsaTicketRequest request, CancellationToken cancellationToken = default)
     {
         ThrowIfFailing();
+        CreateStarted?.TrySetResult();
+        if (AllowCreate is not null)
+        {
+            await AllowCreate.Task.WaitAsync(cancellationToken);
+        }
         Created.Add(request);
         var ticketId = (NextTicketNumber++).ToString(System.Globalization.CultureInfo.InvariantCulture);
         States[ticketId] = PsaTicketState.Open;
-        return Task.FromResult(ticketId);
+        if (FailAfterCreate is { } exception)
+        {
+            throw exception;
+        }
+        return ticketId;
     }
 
     public Task<PsaTicketState> GetTicketStateAsync(DotMarcDbContext context, string ticketId, CancellationToken cancellationToken = default)

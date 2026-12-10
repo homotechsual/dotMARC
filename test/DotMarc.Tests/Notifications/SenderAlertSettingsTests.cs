@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Notifications;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -28,10 +29,7 @@ public sealed class SenderAlertSettingsTests(PostgresContainerFixture fixture)
             }
 
             await using var verify = CreateContext(connectionString);
-            var settings = await verify.NotificationSettings.SingleAsync();
-            Assert.Equal((true, 20, 7, true, 10),
-                (settings.NewSenderAlertEnabled, settings.NewSenderMinVolume, settings.NewSenderDays,
-                 settings.UnauthorisedDeliveredAlertEnabled, settings.UnauthorisedDeliveredMinVolume));
+            await AssertSenderDefaultsAsync(verify);
         }
     }
 
@@ -49,10 +47,21 @@ public sealed class SenderAlertSettingsTests(PostgresContainerFixture fixture)
             }
 
             await using var verify = CreateContext(connectionString);
-            var settings = await verify.NotificationSettings.SingleAsync();
-            Assert.Equal((true, 20, 7, true, 10, 5),
-                (settings.NewSenderAlertEnabled, settings.NewSenderMinVolume, settings.NewSenderDays,
-                 settings.UnauthorisedDeliveredAlertEnabled, settings.UnauthorisedDeliveredMinVolume, settings.MissingReportThresholdDays));
+            await AssertSenderDefaultsAsync(verify);
+            var missing = await verify.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+            Assert.Equal(5, new AlertRuleParameters(missing.ParametersJson).Int(AlertRuleParameterKeys.MissingDays, 0));
         }
+    }
+
+    private static async Task AssertSenderDefaultsAsync(DotMarcDbContext context)
+    {
+        var sender = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.NewUnreviewedSender);
+        var delivered = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.UnauthorisedSenderDelivered);
+        var senderParameters = new AlertRuleParameters(sender.ParametersJson);
+        var deliveredParameters = new AlertRuleParameters(delivered.ParametersJson);
+        Assert.Equal((true, 20, 7, true, 10),
+            (sender.Enabled, senderParameters.Int(AlertRuleParameterKeys.MinimumMessages, 0),
+             senderParameters.Int(AlertRuleParameterKeys.NewDays, 0), delivered.Enabled,
+             deliveredParameters.Int(AlertRuleParameterKeys.MinimumMessages, 0)));
     }
 }

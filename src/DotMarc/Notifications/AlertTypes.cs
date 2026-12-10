@@ -36,7 +36,7 @@ public static class AlertTypes
         new(MissedReport, "Missing DMARC report", "No aggregate report has arrived from a monitored domain for longer than the threshold."),
         new(SuspiciousRejectActivity, "Suspicious reject activity", "Rejected or quarantined mail looks like more than benign forwarding."),
         new(TlsrptFailure, "TLS delivery failures", "A TLSRPT report says other servers failed to deliver mail to the domain over TLS."),
-        new(UnexpectedActivityOnNullRoutedDomain, "Mail activity on a null-routed domain", "A domain that should send no mail is appearing in DMARC reports."),
+        new(UnexpectedActivityOnNullRoutedDomain, "Mail activity on a no-sending domain", "A domain explicitly configured not to send is appearing in DMARC reports."),
         new(DmarcRecordBroken, "DMARC record broken", "The domain's DMARC record is missing or broken."),
         new(DmarcAuthorizationBroken, "DMARC authorization record broken", "The record that lets reports for this domain go to dotMARC's mailbox is missing."),
         new(TlsrptRecordBroken, "TLS-RPT record broken", "The domain's TLS reporting record is missing or broken."),

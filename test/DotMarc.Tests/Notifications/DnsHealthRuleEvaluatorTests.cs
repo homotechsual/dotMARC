@@ -29,9 +29,9 @@ public sealed class DnsHealthRuleEvaluatorTests
     }
 
     /// <summary>The default pack with ids 101 and up, plus the given rules, which sit above it.</summary>
-    private static AlertRuleSet Rules(NotificationSettings settings, params AlertRule[] extraRules)
+    private static AlertRuleSet Rules(params AlertRule[] extraRules)
     {
-        var pack = AlertRuleSeeder.DefaultPack(settings);
+        var pack = AlertRuleSeeder.DefaultPack();
         for (var index = 0; index < pack.Count; index++)
         {
             pack[index].Id = 101 + index;
@@ -62,7 +62,7 @@ public sealed class DnsHealthRuleEvaluatorTests
     [Fact]
     public void ARuleWithModeWheneverItFails_AlertsForADomainThatNeverPassed_WhileTheDefaultStaysQuiet()
     {
-        var rules = Rules(new NotificationSettings(), Extra(1, AlertTypes.SpfRecordBroken, json: "{\"mode\":\"WheneverItFails\"}", scope: InAuroraGroup()));
+        var rules = Rules(Extra(1, AlertTypes.SpfRecordBroken, json: "{\"mode\":\"WheneverItFails\"}", scope: InAuroraGroup()));
 
         var inGroup = RunToConfirmation(DomainWithBrokenSpf(inAurora: true), rules);
         var outsideGroup = RunToConfirmation(DomainWithBrokenSpf(inAurora: false), rules);
@@ -75,7 +75,7 @@ public sealed class DnsHealthRuleEvaluatorTests
     [Fact]
     public void StackedRules_WithDifferentModes_RaiseOnlyForTheOneThatWantsIt_AndResolveTheOther()
     {
-        var rules = Rules(new NotificationSettings(),
+        var rules = Rules(
             Extra(1, AlertTypes.SpfRecordBroken, position: -20, stop: false),
             Extra(2, AlertTypes.SpfRecordBroken, position: -10, stop: true, json: "{\"mode\":\"WheneverItFails\"}"));
 
@@ -89,7 +89,7 @@ public sealed class DnsHealthRuleEvaluatorTests
     [Fact]
     public void TheSharedConfirmationDelay_StillApplies_WithRules()
     {
-        var rules = Rules(new NotificationSettings(), Extra(1, AlertTypes.SpfRecordBroken, json: "{\"mode\":\"WheneverItFails\"}"));
+        var rules = Rules(Extra(1, AlertTypes.SpfRecordBroken, json: "{\"mode\":\"WheneverItFails\"}"));
         var states = new List<DomainAlertState>();
         var domain = DomainWithBrokenSpf(inAurora: false);
 
@@ -102,7 +102,7 @@ public sealed class DnsHealthRuleEvaluatorTests
     [Fact]
     public void ARuleSeverity_IsUsed_ForThePolicyWeakenedAlert()
     {
-        var rules = Rules(new NotificationSettings(), Extra(1, AlertTypes.DmarcPolicyWeakened, severity: "Info"));
+        var rules = Rules(Extra(1, AlertTypes.DmarcPolicyWeakened, severity: "Info"));
         var states = new List<DomainAlertState>();
         var healthy = DomainWithBrokenSpf(inAurora: false);
         Run(healthy, states, rules, Now);
@@ -121,7 +121,7 @@ public sealed class DnsHealthRuleEvaluatorTests
     [Fact]
     public void ADisabledRule_LeavesNoApplicableRule_SoItsAlertsResolveAndPendingClears()
     {
-        var disabledPack = Rules(new NotificationSettings());
+        var disabledPack = Rules();
         var spfRule = disabledPack.Find(101 + AlertRuleKinds.All.ToList().FindIndex(kind => kind.Key == AlertTypes.SpfRecordBroken))!;
         spfRule.Enabled = false;
         var states = new List<DomainAlertState> { new() { DomainId = 7, Item = DnsHealthItems.Spf, HasPassed = true, PendingSinceUtc = Now, RecheckDueUtc = Now.AddMinutes(15) } };
@@ -136,7 +136,7 @@ public sealed class DnsHealthRuleEvaluatorTests
     public void APolicyWeakenedRule_ScopedToAGroup_OnlyAlertsThatGroup()
     {
         // The default policy rule is switched off, so only the Aurora rule applies, and only to Aurora's domains.
-        var rules = Rules(new NotificationSettings(), Extra(1, AlertTypes.DmarcPolicyWeakened, scope: InAuroraGroup()));
+        var rules = Rules(Extra(1, AlertTypes.DmarcPolicyWeakened, scope: InAuroraGroup()));
         var defaultPolicyRuleId = 101 + AlertRuleKinds.All.ToList().FindIndex(kind => kind.Key == AlertTypes.DmarcPolicyWeakened);
         rules.Find(defaultPolicyRuleId)!.Enabled = false;
 

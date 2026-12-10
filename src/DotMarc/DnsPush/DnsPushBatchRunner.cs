@@ -1,6 +1,8 @@
 using DotMarc.Audit;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace DotMarc.DnsPush;
 
@@ -71,7 +73,9 @@ public sealed class DnsPushBatchRunner(
         DotMarcDbContext context, DnsPushBatch batch, DnsPushBatchDomain row, IDnsChangeBuilder builder,
         IDnsPushSession session, IDnsPushProvider provider, AuditActor actor, CancellationToken cancellationToken)
     {
-        var domain = await context.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords)
+        var domainQuery = context.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).AsQueryable();
+        if (batch.Target is "dkim" or "dmarc") domainQuery = domainQuery.WithBaselineExpectations().AsSplitQuery();
+        var domain = await domainQuery
             .SingleOrDefaultAsync(candidate => candidate.Id == row.DomainId, cancellationToken).ConfigureAwait(false);
 
         if (domain is null)
@@ -80,15 +84,46 @@ public sealed class DnsPushBatchRunner(
             return;
         }
 
-        var planning = await planner.PlanAsync(domain, builder, batch.Provider, payload: null, cancellationToken).ConfigureAwait(false);
+        DnsPushReview? review = null;
+        var managedDmarc = batch.Target == "dmarc" && batch.ScopeGroupId is not null;
+        if (batch.Target == "dkim" || managedDmarc)
+        {
+            try { review = row.ReviewJson is null ? null : JsonSerializer.Deserialize<DnsPushReview>(row.ReviewJson); }
+            catch (JsonException)
+            {
+                await FinishAsync(context, row, DnsPushBatchDomainStatus.Failed, "invalid-review").ConfigureAwait(false);
+                return;
+            }
+            if (batch.Target == "dkim" && (batch.ScopeGroupId is not null && (domain.Groups.All(group => group.Id != batch.ScopeGroupId)
+                    || DkimSelectorResolver.HasDomainOverride(domain))
+                || !ManagedDkimIntent.MayPush(domain) || review?.IntentSnapshot != ManagedDkimIntent.Snapshot(domain)))
+            {
+                await FinishAsync(context, row, DnsPushBatchDomainStatus.ChangedSinceReview, null).ConfigureAwait(false);
+                return;
+            }
+            if (managedDmarc)
+            {
+                var settings = await context.DnsRecordSettings.AsNoTracking().SingleAsync(cancellationToken).ConfigureAwait(false);
+                if (domain.Groups.All(group => group.Id != batch.ScopeGroupId)
+                    || review?.IntentSnapshot != ManagedDmarcIntent.Snapshot(domain, settings))
+                {
+                    await FinishAsync(context, row, DnsPushBatchDomainStatus.ChangedSinceReview, null).ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        var planning = await planner.PlanAsync(domain, builder, batch.Provider, payload: null, cancellationToken,
+            preserveDmarcDestinations: managedDmarc).ConfigureAwait(false);
         if (planning.Plan is null)
         {
-            var status = planning.Flag == "zone-not-found" ? DnsPushBatchDomainStatus.ZoneNotFound : DnsPushBatchDomainStatus.Failed;
+            var status = planning.Flag == "zone-not-found" ? DnsPushBatchDomainStatus.ZoneNotFound
+                : batch.Target == "dkim" && planning.Flag == "nothing-to-push" ? DnsPushBatchDomainStatus.ChangedSinceReview : DnsPushBatchDomainStatus.Failed;
             await FinishAsync(context, row, status, planning.Flag).ConfigureAwait(false);
             return;
         }
 
-        if (!string.Equals(DnsPlanFingerprint.Of(planning.Plan.Changes), row.PlanFingerprint, StringComparison.Ordinal))
+        if (managedDmarc && !ManagedDmarcIntent.PreservesUnrelatedValues(planning.Plan, DmarcRecordOverrides.Resolve(domain).Values)
+            || !string.Equals(DnsPlanFingerprint.Of(planning.Plan.Changes), row.PlanFingerprint, StringComparison.Ordinal))
         {
             await FinishAsync(context, row, DnsPushBatchDomainStatus.ChangedSinceReview, null).ConfigureAwait(false);
             return;

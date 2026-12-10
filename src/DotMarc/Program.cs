@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DotMarc.Api;
+using DotMarc.Baselines;
 using DotMarc.Components.Shared;
 using DotMarc.Data;
 using DotMarc.Dns;
@@ -185,6 +186,7 @@ else
 builder.Services.AddSingleton<HaloPsaTokenCache>();
 builder.Services.AddSingleton<HaloWebhookActivity>();
 builder.Services.AddTransient<DotMarc.Psa.PsaIntegrationTestService>();
+builder.Services.AddTransient<DotMarc.Psa.PsaTicketOverrideValidator>();
 builder.Services.AddHttpClient<IHaloPsaClient, HaloPsaClient>();
 builder.Services.AddHttpClient<DotMarc.Psa.ConnectWise.IConnectWiseClient, DotMarc.Psa.ConnectWise.ConnectWiseClient>();
 builder.Services.AddSingleton<DotMarc.Psa.NinjaOne.NinjaOneTokenCache>();
@@ -263,6 +265,7 @@ builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.DmarcAuthorizationChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.TlsrptChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.SpfChangeBuilder>();
+builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.MxChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.IDnsChangeBuilder, DotMarc.DnsPush.DkimChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.DmarcChangeBuilder>();
 builder.Services.AddTransient<DotMarc.DnsPush.TlsrptChangeBuilder>();
@@ -336,14 +339,18 @@ builder.Services.AddHttpClient<DotMarc.MtaSts.IMtaStsCnameLookup, DotMarc.MtaSts
 });
 
 builder.Services.AddSingleton<DotMarc.DnsPush.DnsPushStateProtector>();
+builder.Services.AddSingleton<DotMarc.DnsPush.DnsPushReviewReceiptProtector>();
 // Transient, not singleton: it holds the typed HTTP client of the provider detector, which should not live for ever.
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushPlanner>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushBatchService>();
+builder.Services.AddTransient<DotMarc.Baselines.ManagedGroupDmarcIntent>();
+builder.Services.AddTransient<DotMarc.Baselines.ManagedGroupDkimIntent>();
 builder.Services.AddSingleton<DotMarc.DnsPush.DnsPushBatchQueue>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushBatchCallback>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsPushBatchRunner>();
 builder.Services.AddHostedService<DotMarc.DnsPush.DnsPushBatchWorker>();
 builder.Services.AddTransient<DotMarc.DnsPush.DnsProviderCheckService>();
+builder.Services.AddTransient<DotMarc.Data.BulkDomainActionService>();
 
 builder.Services.AddHttpClient<DotMarc.IpEnrichment.IIpInfoLookup, DotMarc.IpEnrichment.RdapIpInfoLookup>(client =>
 {
@@ -502,6 +509,9 @@ if (demoOptions.Enabled)
     Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.RemoveAll<ITlsrptTxtLookup>(builder.Services);
     Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.RemoveAll<DotMarc.MtaSts.IMtaStsCnameLookup>(builder.Services);
     builder.Services.AddSingleton<DotMarc.Demo.DemoDnsRecords>();
+    Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.RemoveAll<DotMarc.Dns.IObservedDnsRecordLookup>(builder.Services);
+    builder.Services.AddHttpClient<DotMarc.Dns.IObservedDnsRecordLookup, DotMarc.Demo.DemoObservedDnsRecordLookup>(client =>
+        client.BaseAddress = new Uri("https://cloudflare-dns.com/"));
     foreach (var key in new[] { "cloudflare", "azure-dns", "google-cloud-dns" })
         builder.Services.AddSingleton<IDnsPushProvider>(services => new DotMarc.Demo.DemoDnsPushProvider(key, services.GetRequiredService<DotMarc.Demo.DemoDnsRecords>()));
     builder.Services.AddSingleton<IDnsProviderDetector, DotMarc.Demo.DemoDnsProviderDetector>();
@@ -719,12 +729,77 @@ app.MapGet("/audit/export", async (HttpContext httpContext, IDbContextFactory<Do
     await DotMarc.Audit.AuditCsv.WriteAsync(writer, entries, httpContext.RequestAborted);
 }).RequireAuthorization(nameof(Permission.AuditView));
 
+app.MapGet("/dns-discovery/{provider}/start", async (
+    string provider, int domainId, string? pushId, HttpContext httpContext, IEnumerable<IDnsPushProvider> pushProviders,
+    DnsPushStateProtector stateProtector, IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory) =>
+{
+    if (!DnsPushStartGuard.IsFromThisSite(httpContext.Request) || !Guid.TryParse(pushId, out var requestId))
+        return Results.BadRequest();
+    if (DotMarc.Portal.ClientPortalGate.IsPortalUser(httpContext.User)
+        || !(await authorizationService.AuthorizeAsync(httpContext.User, nameof(Permission.DomainsEdit))).Succeeded)
+        return Results.Forbid();
+    var owner = DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User));
+    if (owner is null) return Results.Forbid();
+    await using var context = await dbContextFactory.CreateDbContextAsync(httpContext.RequestAborted);
+    var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
+    if (!await context.Domains.AnyAsync(domain => domain.Id == domainId
+        && (scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id))), httpContext.RequestAborted))
+        return Results.NotFound();
+    var pushProvider = await pushProviders.FindConfiguredAsync(provider, httpContext.RequestAborted);
+    if (pushProvider is not IDkimProviderDiscovery discovery) return Results.NotFound();
+    var (verifier, challenge) = PkceGenerator.Generate();
+    var protectedState = stateProtector.Protect(domainId, "dkim-discovery", verifier, DateTimeOffset.UtcNow,
+        $"{provider}|{owner}", requestId.ToString());
+    var redirectUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/dns-discovery/{provider}/callback";
+    return Results.Redirect(await discovery.BuildDkimDiscoveryAuthorizationUrlAsync(protectedState, challenge, redirectUri, httpContext.RequestAborted));
+});
+
+app.MapGet("/dns-discovery/{provider}/callback", async (
+    string provider, string? code, string? state, string? error, HttpContext httpContext, IEnumerable<IDnsPushProvider> pushProviders,
+    DnsPushStateProtector stateProtector, IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory,
+    IDnsProviderDetector detector, ILogger<Program> logger, AppTitle appTitle) =>
+{
+    var decoded = state is null ? null : stateProtector.Unprotect(state, DateTimeOffset.UtcNow);
+    IResult Fail(string message) => DkimDiscoveryPopupResult.Close(new([], false, message), decoded?.PushId, appTitle);
+    var owner = DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User));
+    if (decoded is null || decoded.PushTarget != "dkim-discovery" || decoded.BatchId is not null || owner is null
+        || decoded.Payload != $"{provider}|{owner}" || !Guid.TryParse(decoded.PushId, out _)
+        || DotMarc.Portal.ClientPortalGate.IsPortalUser(httpContext.User)
+        || !(await authorizationService.AuthorizeAsync(httpContext.User, nameof(Permission.DomainsEdit))).Succeeded)
+        return Fail("Discovery expired or is no longer authorized. Start again from the domain.");
+    await using var context = await dbContextFactory.CreateDbContextAsync(httpContext.RequestAborted);
+    var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
+    var domain = await context.Domains.AsNoTracking().Where(candidate => candidate.Id == decoded.DomainId
+        && (scope.Count == 0 || candidate.Groups.Any(group => scope.Contains(group.Id))))
+        .Select(candidate => candidate.Name).SingleOrDefaultAsync(httpContext.RequestAborted);
+    if (domain is null) return Fail("The domain is no longer accessible.");
+    if (error is not null || string.IsNullOrEmpty(code)) return Fail("DNS provider sign-in was cancelled or failed.");
+    var pushProvider = await pushProviders.FindConfiguredAsync(provider, httpContext.RequestAborted);
+    if (pushProvider is not IDkimProviderDiscovery discovery) return Fail("The DNS provider is not configured for discovery.");
+    try
+    {
+        var detection = await detector.DetectAsync(domain, httpContext.RequestAborted);
+        if (!string.Equals(detection.Provider.ToProviderKey(), provider, StringComparison.OrdinalIgnoreCase))
+            return Fail("The domain's current DNS provider does not match the authorized provider.");
+        var redirectUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/dns-discovery/{provider}/callback";
+        var exchange = await pushProvider.ExchangeAsync(code, decoded.CodeVerifier, redirectUri, httpContext.RequestAborted);
+        if (exchange.Session is not { } session) return Fail(exchange.Failure?.DetailMessage ?? "The DNS provider sign-in did not produce a session.");
+        var result = await discovery.DiscoverDkimAsync(session, detection.ZoneName, domain, httpContext.RequestAborted);
+        return DkimDiscoveryPopupResult.Close(result, decoded.PushId, appTitle);
+    }
+    catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException)
+    {
+        logger.LogWarning(exception, "DKIM provider discovery failed for domain {DomainId}", decoded.DomainId);
+        return Fail("DNS provider discovery failed. Existing selectors were not changed.");
+    }
+});
+
 app.MapGet("/dns-push/{provider}/start", async (
     string provider, int domainId, string target, string? payload, string? pushId, HttpContext httpContext,
-    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector,
+    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector, DnsPushReviewReceiptProtector reviewReceipts,
     IAuthorizationService authorizationService, IDbContextFactory<DotMarcDbContext> dbContextFactory) =>
 {
-    // An edited SPF record is a few hundred characters; a payload far longer than that isn't one.
+    // Bound editor payloads before putting them in encrypted push state.
     var changeBuilder = changeBuilders.Find(target);
     if (changeBuilder is null || payload?.Length > 4000
         || target == "domain-setup" && (payload?.Length != 64 || !payload.All(char.IsAsciiHexDigit)))
@@ -743,7 +818,11 @@ app.MapGet("/dns-push/{provider}/start", async (
     {
         return Results.Forbid();
     }
-    if (target == "domain-setup")
+    if (target is "dmarc" or "dkim" && reviewReceipts.Unprotect(payload, domainId, target, provider,
+        DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User)), DateTimeOffset.UtcNow) is null)
+        return Results.BadRequest();
+
+    if (target is "domain-setup" or "dmarc" or "dkim")
     {
         await using var context = await dbContextFactory.CreateDbContextAsync(httpContext.RequestAborted);
         var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
@@ -814,7 +893,7 @@ app.MapGet("/dns-push/{provider}/start-batch", async (
 
 app.MapGet("/dns-push/{provider}/callback", async (
     string provider, string? code, string? state, string? error, HttpContext httpContext,
-    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector,
+    IEnumerable<IDnsPushProvider> pushProviders, IEnumerable<IDnsChangeBuilder> changeBuilders, DnsPushStateProtector stateProtector, DnsPushReviewReceiptProtector reviewReceipts,
     IDbContextFactory<DotMarcDbContext> dbContextFactory, DnsPushPlanner planner, DnsPushBatchCallback batchCallback,
     IAuthorizationService authorizationService, DotMarc.Audit.AuditRecorder auditRecorder, ILogger<Program> logger, AppTitle appTitle) =>
 {
@@ -855,17 +934,33 @@ app.MapGet("/dns-push/{provider}/callback", async (
     }
 
     await using var context = await dbContextFactory.CreateDbContextAsync();
-    var domain = await context.Domains.AsNoTracking().Include(d => d.DkimRecords).SingleOrDefaultAsync(d => d.Id == decodedState.DomainId);
+    var domain = await context.Domains.AsNoTracking().Include(d => d.DkimRecords).WithBaselineExpectations().AsSplitQuery()
+        .SingleOrDefaultAsync(d => d.Id == decodedState.DomainId);
     if (domain is null)
     {
         return DnsPushPopupResult.Close("invalid", appTitle, decodedState?.PushId);
     }
-    if (decodedState.PushTarget == "domain-setup")
+    DnsPushReviewReceipt? receipt = null;
+    if (decodedState.PushTarget is "dmarc" or "dkim")
+    {
+        receipt = reviewReceipts.Unprotect(decodedState.Payload, domain.Id, decodedState.PushTarget, provider,
+            DotMarc.Reporting.DashboardPreferencesStore.UserKeyOf(DotMarc.Audit.AuditActor.FromPrincipal(httpContext.User)), DateTimeOffset.UtcNow);
+        if (receipt is null) return DnsPushPopupResult.Close("invalid", appTitle, decodedState.PushId);
+    }
+    if (decodedState.PushTarget is "domain-setup" or "dmarc" or "dkim")
     {
         var scope = DotMarc.Portal.PortalData.ScopedGroupIds(httpContext.User);
         if (scope.Count > 0 && !await context.Domains.AnyAsync(candidate => candidate.Id == domain.Id
             && candidate.Groups.Any(group => scope.Contains(group.Id))))
             return DnsPushPopupResult.Close("invalid", appTitle, decodedState.PushId);
+    }
+    if (receipt?.IntentSnapshot is { } reviewedIntent)
+    {
+        var currentIntent = decodedState.PushTarget == "dkim"
+            ? DotMarc.Baselines.ManagedDkimIntent.Snapshot(domain)
+            : DotMarc.Baselines.ManagedDmarcIntent.Snapshot(domain, await context.DnsRecordSettings.AsNoTracking().SingleAsync());
+        if (reviewedIntent != currentIntent)
+            return DnsPushPopupResult.Close("review-changed", appTitle, decodedState.PushId);
     }
 
     if (error is not null || code is null)
@@ -875,13 +970,16 @@ app.MapGet("/dns-push/{provider}/callback", async (
 
     // The zone is found again now, and the plan built now, by the same planner a batch uses: see DnsPushPlanner for why (a domain whose DNS
     // moved provider since the page loaded is zone not found, never pushed to the wrong provider).
-    var planning = await planner.PlanAsync(domain, changeBuilder, provider, decodedState.Payload, CancellationToken.None);
+    var planning = await planner.PlanAsync(domain, changeBuilder, provider, receipt is null ? decodedState.Payload : null, CancellationToken.None,
+        receipt?.PreserveDmarcDestinations ?? false);
     if (planning.Flag is not null)
     {
-        return DnsPushPopupResult.Close(planning.Flag, appTitle, decodedState.PushId);
+        return DnsPushPopupResult.Close(receipt is not null && planning.Flag == "nothing-to-push" ? "review-changed" : planning.Flag, appTitle, decodedState.PushId);
     }
 
     var changes = planning.Plan!.Changes;
+    if (receipt is not null && receipt.Fingerprint != DnsPlanFingerprint.Of(changes))
+        return DnsPushPopupResult.Close("review-changed", appTitle, decodedState.PushId);
 
     var redirectUri = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}/dns-push/{provider}/callback";
     var result = await pushProvider.ExchangeAndPushAsync(code, decodedState.CodeVerifier, redirectUri, changes, CancellationToken.None);

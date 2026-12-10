@@ -63,7 +63,7 @@ public sealed class SpfDnsCheckerTests
         var result = await checker.CheckAsync("contoso.io", CancellationToken.None);
 
         Assert.Equal(SpfCheckStatus.NullSpf, result.Status);
-        Assert.Contains("no senders are authorized", result.Detail);
+        Assert.Contains("no SPF senders at this name", result.Detail);
     }
 
     [Fact]
@@ -141,14 +141,12 @@ public sealed class SpfDnsCheckerTests
     }
 
     [Fact]
-    public async Task CheckAsync_StaysOk_WhenCountingLookupsFails()
+    public async Task CheckAsync_DoesNotClaimHealthyWhenCountingLookupsFails()
     {
         var (checker, _, includes) = CreateCountingChecker("v=spf1 include:a.example ~all");
         includes.ThrowOnQuery = new HttpRequestException("DNS is down");
 
-        var result = await checker.CheckAsync("contoso.io", CancellationToken.None);
-
-        Assert.Equal(SpfCheckStatus.Ok, result.Status);
+        await Assert.ThrowsAsync<HttpRequestException>(() => checker.CheckAsync("contoso.io", CancellationToken.None));
     }
 
     [Fact]
@@ -198,15 +196,14 @@ public sealed class SpfDnsCheckerTests
         Assert.Null((await checker.CheckAsync("contoso.io", CancellationToken.None)).Ranges);
     }
 
-    [Fact]
-    public async Task CheckAsync_ReturnsNullRanges_WhenExpansionFails()
+    [Theory]
+    [InlineData("""{"Status":2}""")]
+    [InlineData("""{"Status":0,"TC":true}""")]
+    [InlineData("""{}""")]
+    public async Task CheckAsync_DoesNotTreatResolverFailureAsMissingSpf(string response)
     {
-        var (checker, _, includes) = CreateCountingChecker("v=spf1 include:a.example ~all");
-        includes.ThrowOnQuery = new HttpRequestException("DNS is down");
-
-        var result = await checker.CheckAsync("contoso.io", CancellationToken.None);
-
-        Assert.Equal(SpfCheckStatus.Ok, result.Status);
-        Assert.Null(result.Ranges);
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = response;
+        await Assert.ThrowsAsync<HttpRequestException>(() => checker.CheckAsync("mailer.contoso.io", CancellationToken.None));
     }
 }

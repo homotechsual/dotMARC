@@ -12,8 +12,9 @@ public static class NinjaOneSettingsService
 {
     private static readonly AuditTarget Target = AuditTarget.Settings("NinjaOne");
 
-    public static Task<NinjaOneSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
-        context.NinjaOneSettings.SingleAsync(cancellationToken);
+    public static async Task<NinjaOneSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
+        await context.NinjaOneSettings.FindAsync([1], cancellationToken).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("The seeded NinjaOne settings row is missing.");
 
     public static async Task SaveAsync(DotMarcDbContext context, AuditActor actor, ISecretStore secretStore, NinjaOneSettings updated, string? newClientSecret, CancellationToken cancellationToken = default)
     {

@@ -17,12 +17,14 @@ Anyone with `AlertsView` and no group limit can read the rules. Creating, changi
 | Severity | `Info`, `Warning` or `Critical`. A `Critical` alert is marked as such in Teams and Slack and in the webhook payload. |
 | Enabled | A rule that is off raises nothing, and the alerts it has open are closed on the next check. |
 | Applies to | The groups, tags and domains the rule covers, and any to leave out. Empty means every domain. A domain matches if it is in any group or tag chosen, or is one of the domains chosen, and isn't excluded. |
+| Minimum domain age | Optionally wait until the domain has been known to dotMARC for the specified number of full days. Empty applies at any age. |
 | Settings | The kind's own thresholds, such as days without a report. Each has a range, and a value outside it is refused with a message naming it. |
 | Cooldown | Overrides the cooldown on the Settings tab for this rule. Empty uses the global one. |
 | Close after (days) | For DMARC policy weakened and nameservers changed only: closes the alert by itself, as if acknowledged. Empty keeps it open until someone acknowledges it. |
 | Stop processing more rules | See below. |
 | Where it goes | All destinations, or only the destinations you choose. See [Destinations](./alerts.mdx#destinations). |
 | Ticket mode | Follow the ticket rules, never open a ticket, or always open one. See [Tickets](#tickets). |
+| Ticket timing | Open eligible tickets immediately, after a delay, or on escalation. |
 | Quiet hours | A daily window in which this rule's notifications are held or muted. See [Quiet hours](#quiet-hours). |
 | Escalation | Extra destinations told when the alert is still open after a time. See [Escalation](#escalation). |
 
@@ -34,6 +36,20 @@ For one domain, the rules of a kind are tried from top to bottom. A rule that ap
 
 The page shows how many domains each rule reaches, and warns when a rule is hidden behind an earlier one that stops processing. Use the arrows to move a rule. A rule that no longer applies to a domain, because it was switched off, narrowed or put behind a stopping rule, closes the alerts it had open for that domain on the next check.
 
+### Domain age and onboarding
+
+The optional **Minimum domain age** accepts 1 to 3650 days and counts complete 24-hour days from the UTC time dotMARC first created the domain. For a manual addition or a new import that is when it was added; for an automatically discovered domain it is when the first report was processed. Importing or monitoring an existing domain does not restart its age. Existing domains retain their recorded first-seen time after upgrading. A rule becomes eligible exactly at the age threshold; it does not apply to a domain whose age is unknown.
+
+Age is part of rule matching, not a global alert mute. While an age-limited rule is waiting, later rules (including the default rule) can still apply. To give a domain a grace period for a kind of alert, set the age condition on every rule that could otherwise apply, or adjust their scopes. Existing open alerts for a rule that no longer matches close on the next alert check; queued tickets and held notifications follow the normal resolution behavior. Periodic checks raise still-relevant alerts after the threshold on the next cycle. Event-driven alerts require a new event after the threshold.
+
+The domain-age and Dashboard-selection migrations cannot be downgraded without losing rule settings. To roll back, restore the older application and a database backup from before the upgrade.
+
+### Dashboard alerts
+
+Turn on **Show on Dashboard** for a rule to display its open alerts in the action centre. This does not change alert evaluation, notifications or tickets. The default PSA connection rule is selected on upgrade and on a fresh install; other rules are not selected by default. Mailbox polling problems use the existing polling status, not an alert rule.
+
+The Dashboard shows the latest open copy per rule, alert type and subject, ordered by severity and then newest first. Domain alerts follow both access scope and Dashboard filters. Global system alerts need AlertsView and unrestricted domain access; polling diagnostics also need LogsView. There is no separate dismissal: an alert disappears when resolved or its rule is deselected. Acknowledge eligible alerts on the Alerts page, which also respects domain access scope; other alerts resolve when the underlying condition clears. Refresh the Dashboard to load changes.
+
 ## Default rules
 
 The **Missing DMARC report** factory default is **3 days**, configurable from 1 to 90 under **Days without a report**. Receivers usually send aggregate reports daily, but delays and quiet days are normal. For domains that have never received a report, the interval starts when the domain was added, giving it time to receive its first report. The dashboard and summary API use the same scoped rules and intervals as alerting.
@@ -44,6 +60,14 @@ Existing saved rules keep their thresholds on upgrade, including an intentional 
 
 A default rule can be switched off, edited and moved, but not deleted. **Reset to default values** in its dialog restores its name, severity, settings and scope. If a rule's scope names a group, tag or domain that has since been deleted, the page says so and offers **Clean up**, which removes those entries. A scope limited to something that is gone applies to nothing.
 
+### Upgrading older alert settings
+
+On upgrade, legacy alert thresholds, DNS alert modes, switches and auto-close settings are copied into default rules before the old settings columns are removed. Existing configured rules are not overwritten. Legacy webhook channels become destinations, and global and group ticket decisions remain in place. The master alert switch, cooldown, monitor interval and time zone remain on the Settings tab.
+
+A direct upgrade from before alert rules preserves the saved missing-report threshold, including 2 days. If an earlier upgrade already changed that setting from 2 to 3, this migration cannot recover the former value; review the rule or your pre-upgrade backup if needed.
+
+Back up the database before upgrading. An older version cannot use the new schema, and this migration cannot be reversed safely: to roll back, restore a database backup from before the upgrade as well as the older application.
+
 ## Tickets
 
 Each rule has a **Ticket mode** (for the kinds of alert that are about a domain):
@@ -52,7 +76,17 @@ Each rule has a **Ticket mode** (for the kinds of alert that are about a domain)
 * **Never open a ticket**: this rule's alerts open no ticket, whatever the ticket rules say.
 * **Always open a ticket**: this rule's alerts open a ticket whatever the ticket rules say, provided a PSA is connected and the domain has a company there. With no company to put it under, no ticket is opened.
 
-Because tickets are opened per alert, two stacked rules that both apply can open two tickets unless one of them is set to **Never**.
+For domain alert rules, choose **All PSAs** or select the PSAs eligible to receive tickets. Selecting none suppresses tickets for that rule. Existing rules use All PSAs after upgrading.
+
+When a rule follows ticket rules, it can override the default decision and add group-specific decisions. For each PSA, a rule's deciding-group override wins, then its rule-specific default; if neither is set, the shared group and global settings on the default alert rule apply. A domain's own PSA company bypasses group overrides for that PSA. On upgrade, existing shared settings are linked to their default alert rule, without changing the order or scope of any rule. Existing rules inherit those shared settings until given their own choices.
+
+Ticket field overrides let a rule choose ticket settings separately for each PSA. An empty field uses that PSA's configured default. When you change an ID or picklist name, dotMARC checks it against the PSA before saving; the PSA must be reachable. The demo does not contact PSAs, so it cannot save changes to those picklist fields. SuperOps has no request-type picklist, so its request type is checked for format only. dotMARC rejects known resolved and closed statuses, but make sure your chosen new-ticket status is open. ConnectWise status and type IDs must belong to its configured board; the board and closing settings remain shared. Unchanged fields are not rechecked when editing a rule.
+
+Choose **Ticket timing** to open eligible tickets immediately (the default), after a delay of 1 to 10080 minutes from the alert's creation, or when the alert escalates. Escalation timing requires an escalation time. A delayed or escalation ticket is only attempted while the alert is still open; resolving or acknowledging it first cancels the request. The rule's ticket policy, PSA settings and company mapping are checked when delivery is attempted. Changes to timing apply to new alerts; an existing alert keeps its original trigger and delay.
+
+Ticket delivery runs on the alert monitor interval (five minutes by default), so delayed tickets may open later than their configured time; it pauses while alerts are disabled. Escalation tickets follow the notification's current escalation rules: a held notification must first be sent, while muted alerts can escalate. Removing the escalation time or deleting its rule leaves a waiting escalation ticket failed rather than pending indefinitely. An alert waiting for its trigger shows **Pending** on the Alerts page. A failed or interrupted delivery shows **Failed or unknown**; inspect the PSA before creating another ticket. dotMARC does not automatically retry an uncertain create, even for immediate tickets, because the PSA may have created the ticket even when its response was lost. Subsequent copies of that open alert are also blocked until it is resolved.
+
+An open ticket suppresses another ticket in the same PSA for the same domain and alert type, including across stacked rules and cooldown copies.
 
 ## Quiet hours
 
@@ -66,7 +100,7 @@ The window runs from the start time up to, but not including, the end time, in t
 
 **Critical alerts ignore quiet hours** is on by default, so a Critical alert is sent straight away even inside a window. Turn it off on a rule to hold or mute its Critical alerts like the rest.
 
-Quiet hours affect notifications only. Alerts are still raised and recorded, and tickets still open. A held alert shows "Notification held until the quiet window ends" on the Alerts page, and a muted one shows "Muted by quiet hours". Held notifications go out on the next check after the window ends, so the timing is as precise as the monitor interval (5 minutes by default).
+Quiet hours affect notifications, not the delay timer. Alerts are still raised and recorded. A ticket configured for escalation waits until escalation, which requires the held notification to have been sent. A held alert shows "Notification held until the quiet window ends" on the Alerts page, and a muted one shows "Muted by quiet hours". Held notifications go out on the next check after the window ends, so the timing is as precise as the monitor interval (5 minutes by default).
 
 ## Escalation
 

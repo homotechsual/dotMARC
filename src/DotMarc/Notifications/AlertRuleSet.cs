@@ -5,10 +5,15 @@ using Microsoft.EntityFrameworkCore;
 namespace DotMarc.Notifications;
 
 /// <summary>What decides which rules apply to a domain: its id, its groups and its tags.</summary>
-public sealed record DomainFacts(int DomainId, IReadOnlySet<int> GroupIds, IReadOnlySet<int> TagIds)
+public sealed record DomainFacts(int DomainId, IReadOnlySet<int> GroupIds, IReadOnlySet<int> TagIds,
+    DateTimeOffset? FirstSeenUtc = null, DateTimeOffset? AsOfUtc = null)
 {
     /// <summary>For a domain the caller could not find: only an all-domains rule matches it.</summary>
     public static DomainFacts None { get; } = new(0, new HashSet<int>(), new HashSet<int>());
+
+    public static DomainFacts FromDomain(Domain domain, DateTimeOffset asOfUtc) =>
+        new(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet(),
+            domain.FirstSeenUtc, asOfUtc);
 }
 
 /// <summary>A rule that applies to a domain, with its parameters read once. The accessors give the rule's own value, or the kind's
@@ -52,12 +57,9 @@ public sealed class AlertRuleSet
     }
 
     /// <summary>The default pack in memory, with ids 1 and up by position. For tests and callers with no database.</summary>
-    public static AlertRuleSet Defaults() => Defaults(new NotificationSettings());
-
-    /// <summary>The default pack as it would be created for an install that held these settings, with ids 1 and up by position.</summary>
-    public static AlertRuleSet Defaults(NotificationSettings settings)
+    public static AlertRuleSet Defaults()
     {
-        var pack = AlertRuleSeeder.DefaultPack(settings);
+        var pack = AlertRuleSeeder.DefaultPack();
         for (var index = 0; index < pack.Count; index++)
         {
             pack[index].Id = index + 1;
@@ -107,6 +109,13 @@ internal static class AlertRuleScopeMatcher
 {
     public static bool Matches(AlertRule rule, DomainFacts domain)
     {
+        if (rule.MinimumDomainAgeDays is { } days
+            && (domain.FirstSeenUtc is not { } firstSeen || domain.AsOfUtc is not { } now
+                || now - firstSeen < TimeSpan.FromDays(days)))
+        {
+            return false;
+        }
+
         if (rule.Scope.Any(entry => entry.Exclude && Covers(entry, domain)))
         {
             return false;

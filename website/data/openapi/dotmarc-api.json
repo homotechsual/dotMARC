@@ -1,6 +1,21 @@
 {
   "components": {
     "schemas": {
+      "AlertTicketPolicyOverrides": {
+        "properties": {
+          "default": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "groups": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "ApiAcknowledgement": {
         "example": {
           "ticketClosed": true,
@@ -60,6 +75,7 @@
           },
           "severity": "Warning",
           "subject": "contoso.example",
+          "ticketDelivery": null,
           "tickets": [
             {
               "createdUtc": "2026-10-01T09:30:00+00:00",
@@ -127,6 +143,19 @@
           },
           "subject": {
             "type": "string"
+          },
+          "ticketDelivery": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/ApiTicketDelivery"
+              }
+            ]
           },
           "tickets": {
             "items": {
@@ -222,6 +251,11 @@
           "kind": {
             "type": "string"
           },
+          "minimumDomainAgeDays": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -247,10 +281,58 @@
           "severity": {
             "type": "string"
           },
+          "showOnDashboard": {
+            "default": false,
+            "type": "boolean"
+          },
           "stopProcessing": {
             "type": "boolean"
           },
+          "ticketDelayMinutes": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "ticketMode": {
+            "type": "string"
+          },
+          "ticketOverrides": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/PsaTicketOverrides"
+              }
+            ]
+          },
+          "ticketPolicy": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/AlertTicketPolicyOverrides"
+              }
+            ]
+          },
+          "ticketPsaMode": {
+            "type": "string"
+          },
+          "ticketPsas": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ticketTrigger": {
+            "default": "Immediate",
             "type": "string"
           }
         },
@@ -268,6 +350,8 @@
           "destinationMode",
           "destinations",
           "ticketMode",
+          "ticketPsaMode",
+          "ticketPsas",
           "quietHours",
           "escalation",
           "appliesTo",
@@ -451,6 +535,45 @@
           "result",
           "selector",
           "scope"
+        ],
+        "type": "object"
+      },
+      "ApiBaselineExpectations": {
+        "properties": {
+          "expectRegularReports": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          },
+          "receivingProhibited": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          },
+          "requireDmarcReporting": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          },
+          "sendingProhibited": {
+            "$ref": "#/components/schemas/ApiBaselineValue"
+          }
+        },
+        "required": [
+          "sendingProhibited",
+          "receivingProhibited",
+          "requireDmarcReporting",
+          "expectRegularReports"
+        ],
+        "type": "object"
+      },
+      "ApiBaselineValue": {
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "value": {
+            "nullable": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "source"
         ],
         "type": "object"
       },
@@ -658,6 +781,16 @@
           ],
           "id": 42,
           "lastReportReceivedUtc": "2026-10-01T09:30:00+00:00",
+          "mailExpectations": {
+            "baselineExpectations": null,
+            "expectRegularReports": true,
+            "expectRegularReportsOverride": null,
+            "intentProfile": "Active",
+            "intentProfileSource": "domain",
+            "receivingProhibited": false,
+            "requireDmarcReporting": true,
+            "sendingProhibited": false
+          },
           "monitored": true,
           "name": "contoso.example",
           "passRate": 0.987,
@@ -697,6 +830,9 @@
             "nullable": true,
             "type": "string"
           },
+          "mailExpectations": {
+            "$ref": "#/components/schemas/ApiMailExpectations"
+          },
           "monitored": {
             "type": "boolean"
           },
@@ -723,7 +859,8 @@
           "tags",
           "lastReportReceivedUtc",
           "passRate",
-          "dmarcTarget"
+          "dmarcTarget",
+          "mailExpectations"
         ],
         "type": "object"
       },
@@ -766,6 +903,9 @@
             "nullable": true,
             "type": "string"
           },
+          "mailExpectations": {
+            "$ref": "#/components/schemas/ApiMailExpectations"
+          },
           "monitored": {
             "type": "boolean"
           },
@@ -795,7 +935,8 @@
           "dmarcTarget",
           "health",
           "dmarcPolicy",
-          "dnsProvider"
+          "dnsProvider",
+          "mailExpectations"
         ],
         "type": "object"
       },
@@ -1067,6 +1208,56 @@
           "kind",
           "name",
           "resolution"
+        ],
+        "type": "object"
+      },
+      "ApiMailExpectations": {
+        "properties": {
+          "baselineExpectations": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/ApiBaselineExpectations"
+              }
+            ]
+          },
+          "expectRegularReports": {
+            "type": "boolean"
+          },
+          "expectRegularReportsOverride": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "intentProfile": {
+            "nullable": true,
+            "type": "string"
+          },
+          "intentProfileSource": {
+            "type": "string"
+          },
+          "receivingProhibited": {
+            "type": "boolean"
+          },
+          "requireDmarcReporting": {
+            "type": "boolean"
+          },
+          "sendingProhibited": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sendingProhibited",
+          "receivingProhibited",
+          "requireDmarcReporting",
+          "expectRegularReports",
+          "intentProfile",
+          "intentProfileSource",
+          "expectRegularReportsOverride"
         ],
         "type": "object"
       },
@@ -1963,6 +2154,7 @@
           "color": "Primary",
           "domainCount": 30,
           "id": 7,
+          "intentProfile": null,
           "name": "Microsoft 365"
         },
         "properties": {
@@ -1977,6 +2169,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "intentProfile": {
+            "nullable": true,
+            "type": "string"
+          },
           "name": {
             "type": "string"
           }
@@ -1985,7 +2181,34 @@
           "id",
           "name",
           "color",
-          "domainCount"
+          "domainCount",
+          "intentProfile"
+        ],
+        "type": "object"
+      },
+      "ApiTicketDelivery": {
+        "properties": {
+          "dueUtc": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "failure": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "trigger",
+          "dueUtc",
+          "failure"
         ],
         "type": "object"
       },
@@ -2104,6 +2327,71 @@
         ],
         "type": "object"
       },
+      "AutotaskTicketOverrides": {
+        "properties": {
+          "issueTypeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "priorityId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "queueId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ticketTypeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ConnectWiseTicketOverrides": {
+        "properties": {
+          "priorityId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "statusId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "typeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "HaloTicketOverrides": {
+        "properties": {
+          "agentId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "priorityId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ticketTypeId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "HttpValidationProblemDetails": {
         "properties": {
           "detail": {
@@ -2139,6 +2427,33 @@
         },
         "type": "object"
       },
+      "NinjaOneTicketOverrides": {
+        "properties": {
+          "newStatusId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string"
+          },
+          "severity": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ticketFormId": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ticketType": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ProblemDetails": {
         "properties": {
           "detail": {
@@ -2164,6 +2479,101 @@
           }
         },
         "type": "object"
+      },
+      "PsaTicketOverrides": {
+        "properties": {
+          "autotask": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/AutotaskTicketOverrides"
+              }
+            ]
+          },
+          "connectWise": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/ConnectWiseTicketOverrides"
+              }
+            ]
+          },
+          "halo": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/HaloTicketOverrides"
+              }
+            ]
+          },
+          "ninjaOne": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/NinjaOneTicketOverrides"
+              }
+            ]
+          },
+          "superOps": {
+            "oneOf": [
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              },
+              {
+                "$ref": "#/components/schemas/SuperOpsTicketOverrides"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SuperOpsTicketOverrides": {
+        "properties": {
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "newStatus": {
+            "nullable": true,
+            "type": "string"
+          },
+          "priority": {
+            "nullable": true,
+            "type": "string"
+          },
+          "requestType": {
+            "nullable": true,
+            "type": "string"
+          },
+          "urgency": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -2178,7 +2588,7 @@
   "info": {
     "description": "Read domains, DNS health, DMARC report summaries, groups, tags and alerts, and add, import and organise domains. Authenticate with an API key from dotMARC's Access page: `Authorization: Bearer dmk_...`. Each operation needs the permission named in its description, and a key limited to certain groups only sees their domains. Each key may make 120 requests a minute.",
     "title": "dotMARC API",
-    "version": "0.14.1"
+    "version": "0.15.0"
   },
   "openapi": "3.0.4",
   "paths": {
@@ -2828,11 +3238,15 @@
                   "domain.added",
                   "domain.removed",
                   "domain.monitoring_changed",
+                  "baseline.intent_profile_saved",
+                  "baseline.definition_saved",
                   "domain.halo_client_changed",
                   "domain.psa_company_changed",
                   "domain.mta_sts_changed",
                   "domain.dkim_selectors_changed",
                   "domain.dkim_records_changed",
+                  "baseline.dkim_intent_confirmed",
+                  "baseline.dmarc_intent_confirmed",
                   "domains.reordered",
                   "domains.imported",
                   "domain.groups_changed",
@@ -3230,7 +3644,8 @@
                   "Ok",
                   "NullMx",
                   "MissingRecord",
-                  "UnresolvableTarget"
+                  "UnresolvableTarget",
+                  "Misconfigured"
                 ],
                 "type": "string"
               },

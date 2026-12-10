@@ -33,7 +33,7 @@ public static class TagManagementService
             return AddTagResult.InvalidColor;
         }
 
-        var exists = await context.Tags.AnyAsync(t => t.Name.ToLower() == name.ToLower(), cancellationToken).ConfigureAwait(false);
+        var exists = await context.Tags.AnyAsync(t => t.SystemIntentProfile == null && t.Name.ToLower() == name.ToLower(), cancellationToken).ConfigureAwait(false);
         if (exists)
         {
             return AddTagResult.AlreadyExists;
@@ -70,13 +70,14 @@ public static class TagManagementService
             return AddTagResult.InvalidColor;
         }
 
-        var exists = await context.Tags.AnyAsync(t => t.Id != tagId && t.Name.ToLower() == name.ToLower(), cancellationToken).ConfigureAwait(false);
+        var tag = await context.Tags.SingleAsync(t => t.Id == tagId, cancellationToken).ConfigureAwait(false);
+        if (tag.SystemIntentProfile is not null) throw new InvalidOperationException("System-owned intent tags cannot be changed.");
+        var exists = await context.Tags.AnyAsync(t => t.SystemIntentProfile == null && t.Id != tagId && t.Name.ToLower() == name.ToLower(), cancellationToken).ConfigureAwait(false);
         if (exists)
         {
             return AddTagResult.AlreadyExists;
         }
 
-        var tag = await context.Tags.SingleAsync(t => t.Id == tagId, cancellationToken).ConfigureAwait(false);
         var changes = new AuditChanges().Field("Name", tag.Name, name).Field("Color", tag.Color, color);
         if (!changes.Any)
         {
@@ -104,6 +105,7 @@ public static class TagManagementService
     public static async Task RemoveTagAsync(DotMarcDbContext context, AuditActor actor, int tagId, CancellationToken cancellationToken = default)
     {
         var tag = await context.Tags.SingleAsync(t => t.Id == tagId, cancellationToken).ConfigureAwait(false);
+        if (tag.SystemIntentProfile is not null) throw new InvalidOperationException("System-owned intent tags cannot be changed.");
         AuditLog.Record(context, actor, AuditActions.TagRemoved, AuditTarget.For(tag), $"Removed tag {tag.Name}");
         context.Tags.Remove(tag);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -116,13 +118,16 @@ public static class TagManagementService
     {
         var domain = await context.Domains.Include(d => d.Tags).SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
         var tags = await context.Tags.Where(t => tagIds.Contains(t.Id)).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var changes = new AuditChanges().Set("Tags", domain.Tags.Select(tag => tag.Name), tags.Select(tag => tag.Name));
+        if (tags.Any(tag => tag.SystemIntentProfile is not null && domain.Tags.All(current => current.Id != tag.Id)))
+            throw new InvalidOperationException("System-owned intent tag membership cannot be changed.");
+        var userTags = tags.Where(tag => tag.SystemIntentProfile is null).ToList();
+        var changes = new AuditChanges().Set("Tags", domain.Tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => tag.Name), userTags.Select(tag => tag.Name));
         if (!changes.Any)
         {
             return;
         }
 
-        domain.Tags = tags;
+        domain.Tags = userTags.Concat(domain.Tags.Where(tag => tag.SystemIntentProfile is not null)).ToList();
         AuditLog.Record(context, actor, AuditActions.DomainTagsChanged, AuditTarget.For(domain), $"Changed the tags for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -16,6 +16,50 @@ public sealed class V014UpgradeTests(PostgresContainerFixture fixture)
     private const string LastV013Migration = "20261119220653_AddQuietHoursAndEscalation";
 
     [Fact]
+    public async Task MailExpectationsUpgradeDoesNotInferIntentFromNullSpfAndPreservesAcceptedPolicy()
+    {
+        var (connectionString, cleanup) = await fixture.CreateDatabaseAsync();
+        await using (cleanup)
+        {
+            var options = new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(connectionString).Options;
+            await using (var before = new DotMarcDbContext(options))
+            {
+                await before.GetService<IMigrator>().MigrateAsync("20261128031237_UpdateMissingReportDefault");
+                await before.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO "Domains" (
+                        "Name", "IsMonitored", "SortOrder", "FirstSeenUtc", "DmarcCheckStatus",
+                        "DmarcPolicy", "DmarcSubdomainPolicy", "DmarcPercent", "DkimCheckStatus", "DkimSelectors",
+                        "DmarcAuthorizationCheckStatus", "DnsProvider", "DnsNameservers",
+                        "MtaStsEnabled", "MtaStsMaxAgeSeconds", "MtaStsMode", "MtaStsMxHosts", "MtaStsStatus",
+                        "MxCheckStatus", "SpfCheckStatus", "TlsrptCheckStatus",
+                        "DkimCheckedUtc", "DmarcCheckedUtc", "DmarcAuthorizationCheckedUtc")
+                    VALUES (
+                        'return-path.example', true, 0, '2026-11-01T00:00:00Z', 'Ok',
+                        'Reject', 'Reject', 100, 'NoSendingKeys', ARRAY['selector1'],
+                        'NotApplicable', 'Unknown', ARRAY[]::text[],
+                        false, 604800, 'Testing', ARRAY[]::text[], 'NotConfigured',
+                        'Ok', 'NullSpf', 'Ok', NOW(), NOW(), NOW());
+                    INSERT INTO "DomainAlertStates" ("DomainId", "Item", "HasPassed", "Baseline")
+                    SELECT "Id", 'DmarcPolicy', true, 'p=reject; sp=reject; pct=100' FROM "Domains";
+                    """);
+            }
+            await using var verify = new DotMarcDbContext(options);
+            await verify.Database.MigrateAsync();
+            var domain = await verify.Domains.SingleAsync();
+            Assert.False(domain.SendingProhibited);
+            Assert.False(domain.ReceivingProhibited);
+            Assert.True(domain.RequireDmarcReporting);
+            Assert.True(domain.IsMonitored);
+            Assert.Null(domain.DkimCheckedUtc);
+            Assert.Null(domain.DmarcCheckedUtc);
+            Assert.Null(domain.DmarcAuthorizationCheckedUtc);
+            Assert.Equal(DkimCheckStatus.NotConfigured, domain.DkimCheckStatus);
+            Assert.Equal(DmarcPolicyLevel.Reject, domain.DmarcPolicy);
+            Assert.Equal("p=reject; sp=reject; pct=100", (await verify.DomainAlertStates.SingleAsync()).Baseline);
+        }
+    }
+
+    [Fact]
     public async Task UpgradingFromV013_PreservesExistingData_AndLeavesNewDomainTargetsUnset()
     {
         var (connectionString, cleanup) = await fixture.CreateDatabaseAsync();

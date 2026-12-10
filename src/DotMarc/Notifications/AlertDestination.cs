@@ -61,3 +61,12 @@ public enum AlertTicketMode
     /// <summary>A ticket is opened whatever the ticket rules say, provided a PSA is ready and the domain has a company there.</summary>
     Always
 }
+
+public enum AlertTicketPsaMode
+{
+    /// <summary>Every ready PSA the domain maps to.</summary>
+    All,
+
+    /// <summary>Only the PSAs linked to the rule. None linked means no tickets are opened.</summary>
+    Selected
+}

@@ -22,6 +22,7 @@
             @if (_canEdit)
             {
                 <MudSelectItem Value="@("dmarc")">DMARC</MudSelectItem>
+                <MudSelectItem Value="@("dkim")">DKIM (per-domain records)</MudSelectItem>
                 <MudSelectItem Value="@("tlsrpt")">TLS reporting</MudSelectItem>
             }
             @if (_canMta) { <MudSelectItem Value="@("mta-sts")">MTA-STS hosting</MudSelectItem> }

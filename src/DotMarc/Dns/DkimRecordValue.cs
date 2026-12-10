@@ -25,7 +25,7 @@ public static partial class DkimRecordValue
         // Line breaks inside the key are artefacts of the console's display; spaces between tags are collapsed.
         text = text.Replace("\r", "").Replace("\n", "");
         text = Whitespace().Replace(text, " ").Trim();
-        return PublicKeyTag().Replace(text, match => "p=" + Whitespace().Replace(match.Groups[1].Value, ""));
+        return PublicKeyTag().Replace(text, match => match.Groups[1].Value + match.Groups[2].Value + Whitespace().Replace(match.Groups[3].Value, ""));
     }
 
     /// <summary>Why a value can't be used, or null if it can.</summary>
@@ -35,9 +35,35 @@ public static partial class DkimRecordValue
         DkimRecordType.Cname when value.EndsWith("_domainkey", StringComparison.OrdinalIgnoreCase) =>
             "The target stops at _domainkey. Finish it with the rest your mail platform gives you.",
         DkimRecordType.Cname when !HostName().IsMatch(value) => "That isn't a host name. Paste the CNAME target the mail platform gives you.",
-        DkimRecordType.Txt when string.IsNullOrEmpty(PublicKey(value)) => "A DKIM TXT value needs a p= tag with the public key.",
+        DkimRecordType.Txt when !TryReadTags(value, out var tags) || !tags.TryGetValue("p", out var key) || key.Length == 0 =>
+            "A DKIM TXT value needs an unambiguous set of tags and a p= tag with the public key.",
         _ => null
     };
+
+    public static bool MatchesTxt(string actual, string expected) =>
+        TryReadTags(actual, out var actualTags)
+        && TryReadTags(expected, out var expectedTags)
+        && actualTags.Count == expectedTags.Count
+        && actualTags.All(tag => expectedTags.TryGetValue(tag.Key, out var value) && tag.Value == value);
+
+    private static bool TryReadTags(string value, out Dictionary<string, string> tags)
+    {
+        tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string? firstTag = null;
+        foreach (var part in Normalize(DkimRecordType.Txt, value).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = part.IndexOf('=');
+            if (separator <= 0) return false;
+            var name = part[..separator].Trim();
+            var tagValue = part[(separator + 1)..].Trim();
+            if (!TagName().IsMatch(name) || !tags.TryAdd(name,
+                    string.Equals(name, "p", StringComparison.OrdinalIgnoreCase) ? Whitespace().Replace(tagValue, "") : tagValue))
+                return false;
+            firstTag ??= name;
+        }
+        return tags.Count > 0 && (!tags.TryGetValue("v", out var version)
+            || version == "DKIM1" && string.Equals(firstTag, "v", StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>The p= tag's key with any whitespace removed, or null if there isn't one.</summary>
     public static string? PublicKey(string txt) =>
@@ -118,7 +144,7 @@ public static partial class DkimRecordValue
     [GeneratedRegex(@"\bselector([12])-[a-z0-9-]+\._domainkey\.[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?", RegexOptions.IgnoreCase)]
     private static partial Regex Microsoft365Target();
 
-    [GeneratedRegex(@"p=([^;]*)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(^|;)(\s*p\s*=)([^;]*)", RegexOptions.IgnoreCase)]
     private static partial Regex PublicKeyTag();
 
     // Labels of letters, digits, hyphens and underscores (DKIM targets contain _domainkey), at least two of them.

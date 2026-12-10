@@ -5,7 +5,8 @@ import {chromium} from 'playwright';
 const base = process.env.WEBSITE_TEST_URL ?? 'http://127.0.0.1:3127';
 const labels = {minor: 'Minor', patch: 'Patch', security: 'Security', stability: 'Stability', 'new-features': 'New Features', fixes: 'Fixes'};
 const counts = Object.fromEntries(Object.keys(labels).map(tag => [tag, 0]));
-for (const file of readdirSync('blog').filter(file => /-v\d/.test(file))) {
+const releaseFiles = readdirSync('blog').filter(file => /-v\d/.test(file));
+for (const file of releaseFiles) {
   const contents = readFileSync(`blog/${file}`, 'utf8');
   const tags = contents.match(/^tags: \[(.+)\]$/m)[1].split(',').map(tag => tag.trim());
   const [, , minor, patch] = contents.match(/^slug: v(\d+)-(\d+)-(\d+)$/m);
@@ -63,7 +64,7 @@ try {
   await archiveLink.click();
   await page.waitForURL('**/releases-updates/all-releases/');
   await page.getByRole('heading', {name: 'All Release Notes', exact: true}).waitFor();
-  assert.equal(await page.locator('main a[href^="/releases-updates/v"]').count(), 29);
+  assert.equal(await page.locator('main a[href^="/releases-updates/v"]').count(), releaseFiles.length);
   for (const oldPath of ['/releases-updates/archive/', '/blog/archive/']) {
     await page.goto(`${base}${oldPath}`);
     await page.waitForURL('**/releases-updates/all-releases/');

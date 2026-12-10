@@ -1,5 +1,6 @@
 using DotMarc.Psa;
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.MtaSts;
 using DotMarc.Notifications;
 using Microsoft.EntityFrameworkCore;
@@ -18,7 +19,8 @@ public sealed record ExistingDomain(
     bool MtaStsEnabled,
     MtaStsMode MtaStsMode,
     IReadOnlyList<string> MtaStsMxHosts,
-    int MtaStsMaxAgeSeconds);
+    int MtaStsMaxAgeSeconds,
+    bool DkimSelectorsInherited = false);
 
 /// <summary>Everything the planner needs from outside the input, loaded once, so re-planning when the person changes a
 /// choice is instant and needs no database.</summary>
@@ -64,7 +66,7 @@ public static class ImportSnapshotLoader
                 sameDomain => ToExisting(sameDomain.FirstOrDefault(domain => domain.Name == sameDomain.Key) ?? sameDomain.First()));
 
         var groupNames = await context.Groups.AsNoTracking().OrderBy(group => group.Name).Select(group => group.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var tagNames = await context.Tags.AsNoTracking().OrderBy(tag => tag.Name).Select(tag => tag.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var tagNames = await context.Tags.AsNoTracking().Where(tag => tag.SystemIntentProfile == null).OrderBy(tag => tag.Name).Select(tag => tag.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
 
         var lookedUp = await LookUpMxHostsAsync(table, domainsByName, mxHostsLookup, cancellationToken).ConfigureAwait(false);
         return new ImportSnapshot(domainsByName, groupNames, tagNames, psaCompanies.ToDictionary(list => list.Psa), lookedUp);
@@ -75,9 +77,9 @@ public static class ImportSnapshotLoader
     private static ExistingDomain ToExisting(Domain domain) =>
         new(domain.Id, domain.Name,
             domain.Groups.Select(group => group.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList(),
-            domain.Tags.Select(tag => tag.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList(),
-            domain.PsaCompanyLinks.ToDictionary(link => link.Psa, link => link.CompanyId), domain.IsMonitored, domain.DkimSelectors, domain.MtaStsEnabled, domain.MtaStsMode,
-            domain.MtaStsMxHosts, domain.MtaStsMaxAgeSeconds);
+            domain.Tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => tag.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList(),
+            domain.PsaCompanyLinks.ToDictionary(link => link.Psa, link => link.CompanyId), domain.IsMonitored, DkimSelectorResolver.Resolve(domain), domain.MtaStsEnabled, domain.MtaStsMode,
+            domain.MtaStsMxHosts, domain.MtaStsMaxAgeSeconds, !DkimSelectorResolver.HasDomainOverride(domain));
 
     /// <summary>The Unicode form of an xn-- name, or null if it has none.</summary>
     private static string? UnicodeForm(string asciiName)

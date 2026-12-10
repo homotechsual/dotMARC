@@ -36,6 +36,42 @@ public sealed class AzureDnsPushProviderTests
             HttpPipelineBuilder.Build(options, new BearerTokenAuthenticationPolicy(credential, "https://management.azure.com/.default"))), handler);
     }
 
+    [Fact]
+    public async Task DiscoveryReadsTxtAndCnamePages()
+    {
+        var (client, handler) = Client(
+            (HttpStatusCode.OK, Subscriptions),
+            (HttpStatusCode.OK, Zone),
+            (HttpStatusCode.OK, """{"value":[{"id":"ZONE_ID/TXT/s._domainkey","name":"s._domainkey","type":"Microsoft.Network/dnsZones/TXT","properties":{"TTL":3600,"TXTRecords":[{"value":["v=DKIM1"]}]}}],"nextLink":"https://management.azure.com/next-txt"}""".Replace("ZONE_ID", ZoneId)),
+            (HttpStatusCode.OK, """{"value":[]}"""),
+            (HttpStatusCode.OK, """{"value":[{"id":"ZONE_ID/CNAME/next._domainkey","name":"next._domainkey","type":"Microsoft.Network/dnsZones/CNAME","properties":{"TTL":3600,"CNAMERecord":{"cname":"target.example."}}}]}""".Replace("ZONE_ID", ZoneId)));
+        var result = await AzureDnsPushProvider.DiscoverDkimAsync(client.Arm, "contoso.com", "contoso.com", default);
+        Assert.True(result.Complete, result.Error);
+        Assert.Equal([new("s", "TXT"), new("next", "CNAME")], result.Records);
+        Assert.Contains(handler.Requests, request => request.RequestUri!.AbsolutePath == "/next-txt");
+    }
+
+    [Fact]
+    public async Task DiscoveryReportsDeniedSubscriptionsAsIncomplete()
+    {
+        var (client, _) = Client((HttpStatusCode.OK, Subscriptions),
+            (HttpStatusCode.Forbidden, """{"error":{"code":"AuthorizationFailed","message":"denied"}}"""));
+        var result = await AzureDnsPushProvider.DiscoverDkimAsync(client.Arm, "contoso.com", "contoso.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("HTTP 403", result.Error);
+    }
+
+    [Fact]
+    public async Task DiscoveryRejectsUntrustedContinuationBeforeSendingCredentials()
+    {
+        var (client, handler) = Client((HttpStatusCode.OK, Subscriptions), (HttpStatusCode.OK, Zone),
+            (HttpStatusCode.OK, """{"value":[],"nextLink":"https://attacker.example/next"}"""));
+        var result = await AzureDnsPushProvider.DiscoverDkimAsync(client.Arm, "contoso.com", "contoso.com", default);
+        Assert.False(result.Complete);
+        Assert.Contains("invalid or repeated", result.Error);
+        Assert.DoesNotContain(handler.Requests, request => request.RequestUri!.Host == "attacker.example");
+    }
+
     [Theory]
     [InlineData("*", "", true)]
     [InlineData("Microsoft.Network/dnsZones/*", "", true)]
@@ -258,5 +294,32 @@ public sealed class AzureDnsPushProviderTests
     public void RelativeName_IsTheApexSymbolOrThePartBeforeTheZone(string recordName, string zoneName, string expected)
     {
         Assert.Equal(expected, AzureDnsPushProvider.RelativeName(recordName, zoneName));
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.OK, DnsPushOutcome.Pushed)]
+    [InlineData(true, HttpStatusCode.OK, DnsPushOutcome.ProviderError)]
+    [InlineData(false, HttpStatusCode.PreconditionFailed, DnsPushOutcome.ProviderError)]
+    public async Task MxReplacementChecksLiveSetAndUsesConditionalWrite(bool changed, HttpStatusCode writeStatus, DnsPushOutcome expected)
+    {
+        var existing = $$$"""{"id":"{{{ZoneId}}}/MX/@","name":"@","type":"Microsoft.Network/dnsZones/MX","etag":"old-etag","properties":{"TTL":7200,"MXRecords":[{"preference":10,"exchange":"mail.contoso.com."}]}}""";
+        var (client, handler) = Client((HttpStatusCode.OK, Subscriptions), (HttpStatusCode.OK, Zone),
+            (HttpStatusCode.OK, """{"value":[{"actions":["*"],"notActions":[]}]}"""), (HttpStatusCode.OK, existing),
+            (writeStatus, writeStatus == HttpStatusCode.OK ? existing : """{"error":{"code":"PreconditionFailed","message":"changed"}}"""));
+        var change = new DnsRecordChange(DnsRecordChangeKind.ReplaceMxRecords, "MX", "contoso.com", "0 .", "10 mail.contoso.com.", "contoso.com",
+            ValuesToRemove: [changed ? "20 another.example." : "10 mail.contoso.com."], DesiredValues: ["0 ."]);
+        var result = await PushAsync(client, [change]);
+        Assert.Equal(expected, result.Outcome);
+        if (changed) Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Put);
+        else
+        {
+            var write = Assert.Single(handler.Requests, request => request.Method == HttpMethod.Put);
+            Assert.Equal("\"old-etag\"", Assert.Single(write.Headers.GetValues("If-Match")));
+            var body = System.Text.Json.JsonDocument.Parse(handler.RequestBodies[handler.Requests.IndexOf(write)]).RootElement.GetProperty("properties");
+            Assert.Equal(7200, body.GetProperty("TTL").GetInt32());
+            var record = Assert.Single(body.GetProperty("MXRecords").EnumerateArray());
+            Assert.Equal(0, record.GetProperty("preference").GetInt32());
+            Assert.Equal(".", record.GetProperty("exchange").GetString());
+        }
     }
 }

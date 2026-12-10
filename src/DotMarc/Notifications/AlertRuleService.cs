@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using DotMarc.Audit;
 using DotMarc.Data;
+using DotMarc.Psa;
 using Microsoft.EntityFrameworkCore;
 
 namespace DotMarc.Notifications;
@@ -24,6 +25,7 @@ public static class AlertRuleService
         await AddDuplicateNameProblemAsync(context, kind, input.Name, exceptRuleId: null, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownDestinationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownEscalationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
+        await AddUnknownTicketGroupsProblemAsync(context, input, null, problems, cancellationToken).ConfigureAwait(false);
         if (problems.Count > 0)
         {
             throw new AlertRuleValidationException(problems);
@@ -41,11 +43,19 @@ public static class AlertRuleService
             StopProcessing = input.StopProcessing,
             CooldownMinutes = input.CooldownMinutes,
             AutoCloseDays = input.AutoCloseDays,
+            MinimumDomainAgeDays = input.MinimumDomainAgeDays,
+            ShowOnDashboard = input.ShowOnDashboard,
             ParametersJson = JsonSerializer.Serialize(FullParameters(kind, input.Parameters)),
             Scope = [.. input.Scope.Select(entry => new AlertRuleScopeEntry { Target = entry.Target, TargetId = entry.TargetId, Exclude = entry.Exclude })],
             DestinationMode = input.DestinationMode,
             TicketMode = input.TicketMode,
             Destinations = [.. WantedDestinationIds(input).Select(id => new AlertRuleDestination { AlertDestinationId = id })],
+            TicketPsaMode = input.TicketPsaMode,
+            TicketTrigger = input.TicketTrigger,
+            TicketDelayMinutes = input.TicketTrigger == AlertTicketTrigger.Delay ? input.TicketDelayMinutes : null,
+            TicketPsas = [.. WantedTicketPsas(input).Select(psa => new AlertRulePsa { Psa = psa })],
+            TicketOverridesJson = input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides),
+            TicketPolicyJson = input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy),
             QuietMode = input.QuietMode,
             QuietStartMinutes = input.QuietStartMinutes,
             QuietEndMinutes = input.QuietEndMinutes,
@@ -68,6 +78,7 @@ public static class AlertRuleService
         await AddDuplicateNameProblemAsync(context, rule.Kind, input.Name, rule.Id, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownDestinationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
         await AddUnknownEscalationProblemAsync(context, input, problems, cancellationToken).ConfigureAwait(false);
+        await AddUnknownTicketGroupsProblemAsync(context, input, rule.TicketPolicyJson, problems, cancellationToken).ConfigureAwait(false);
         if (problems.Count > 0)
         {
             throw new AlertRuleValidationException(problems);
@@ -83,7 +94,14 @@ public static class AlertRuleService
             .Field("Stop processing", rule.StopProcessing, input.StopProcessing)
             .Field("Cooldown (minutes)", rule.CooldownMinutes, input.CooldownMinutes)
             .Field("Close after (days)", rule.AutoCloseDays, input.AutoCloseDays)
+            .Field("Minimum domain age (days)", rule.MinimumDomainAgeDays, input.MinimumDomainAgeDays)
+            .Field("Show on dashboard", rule.ShowOnDashboard, input.ShowOnDashboard)
             .Field("Ticket mode", rule.TicketMode.ToString(), input.TicketMode.ToString())
+            .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), input.TicketPsaMode.ToString())
+            .Field("Ticket timing", rule.TicketTrigger.ToString(), input.TicketTrigger.ToString())
+            .Field("Ticket delay (minutes)", rule.TicketDelayMinutes, input.TicketTrigger == AlertTicketTrigger.Delay ? input.TicketDelayMinutes : null)
+            .Field("Ticket provider overrides", rule.TicketOverridesJson, input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides))
+            .Field("Ticket policy overrides", rule.TicketPolicyJson, input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy))
             .Field("Quiet mode", rule.QuietMode.ToString(), input.QuietMode.ToString())
             .Field("Quiet hours", QuietWindowText(rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes), QuietWindowText(input.QuietMode, input.QuietStartMinutes, input.QuietEndMinutes))
             .Field("Critical alerts ignore quiet hours", rule.QuietIgnoredForCritical, input.QuietIgnoredForCritical)
@@ -105,6 +123,15 @@ public static class AlertRuleService
             DestinationLabels(rule.DestinationMode, rule.Destinations.Select(link => link.AlertDestinationId), destinationNames),
             DestinationLabels(input.DestinationMode, wantedDestinationIds, destinationNames));
 
+        var wantedTicketPsas = WantedTicketPsas(input);
+        changes.Set("Ticket PSAs",
+            rule.TicketPsaMode == AlertTicketPsaMode.All
+                ? ["All PSAs"]
+                : rule.TicketPsas.Select(link => link.Psa.DisplayName()),
+            input.TicketPsaMode == AlertTicketPsaMode.All
+                ? ["All PSAs"]
+                : wantedTicketPsas.Select(psa => psa.DisplayName()));
+
         changes.Set("Scope", rule.Scope.Select(entry => Describe(entry.Target, entry.TargetId, entry.Exclude, names)), input.Scope.Select(entry => Describe(entry.Target, entry.TargetId, entry.Exclude, names)));
         if (!changes.Any)
         {
@@ -117,8 +144,15 @@ public static class AlertRuleService
         rule.StopProcessing = input.StopProcessing;
         rule.CooldownMinutes = input.CooldownMinutes;
         rule.AutoCloseDays = input.AutoCloseDays;
+        rule.MinimumDomainAgeDays = input.MinimumDomainAgeDays;
+        rule.ShowOnDashboard = input.ShowOnDashboard;
         rule.ParametersJson = JsonSerializer.Serialize(newParameters);
         rule.TicketMode = input.TicketMode;
+        rule.TicketPsaMode = input.TicketPsaMode;
+        rule.TicketTrigger = input.TicketTrigger;
+        rule.TicketDelayMinutes = input.TicketTrigger == AlertTicketTrigger.Delay ? input.TicketDelayMinutes : null;
+        rule.TicketOverridesJson = input.TicketOverrides is null ? null : JsonSerializer.Serialize(input.TicketOverrides);
+        rule.TicketPolicyJson = input.TicketPolicy is null ? null : JsonSerializer.Serialize(input.TicketPolicy);
         rule.DestinationMode = input.DestinationMode;
         rule.QuietMode = input.QuietMode;
         rule.QuietStartMinutes = input.QuietStartMinutes;
@@ -127,6 +161,7 @@ public static class AlertRuleService
         rule.EscalateAfterMinutes = input.EscalateAfterMinutes;
         ReplaceEscalationDestinations(rule, wantedEscalationIds);
         ReplaceDestinations(rule, wantedDestinationIds);
+        ReplaceTicketPsas(rule, wantedTicketPsas);
         ReplaceScope(rule, input.Scope);
 
         AuditLog.Record(context, actor, AuditActions.AlertRuleChanged, AuditTarget.For(rule), $"Changed the alert rule '{rule.Name}'", changes);
@@ -190,7 +225,8 @@ public static class AlertRuleService
 
         var kind = AlertRuleKinds.Find(rule.Kind)!;
         var shipped = new AlertRuleInput(kind.DisplayName, Enabled: kind.EnabledByDefault, kind.DefaultSeverity, StopProcessing: true, CooldownMinutes: null, AutoCloseDays: null,
-            kind.Parameters.ToDictionary(definition => definition.Key, definition => definition.Default), []);
+            kind.Parameters.ToDictionary(definition => definition.Key, definition => definition.Default), [],
+            ShowOnDashboard: kind.Key == AlertTypes.PsaConnectionLost);
         var oldParameters = ParseParameters(rule.ParametersJson);
         var oldDestinationIds = rule.Destinations.Select(link => link.AlertDestinationId).ToList();
         var resetNames = await DestinationNamesAsync(context, oldDestinationIds, cancellationToken).ConfigureAwait(false);
@@ -202,8 +238,16 @@ public static class AlertRuleService
             .Field("Stop processing", rule.StopProcessing, shipped.StopProcessing)
             .Field("Cooldown (minutes)", rule.CooldownMinutes, shipped.CooldownMinutes)
             .Field("Close after (days)", rule.AutoCloseDays, shipped.AutoCloseDays)
+            .Field("Minimum domain age (days)", rule.MinimumDomainAgeDays, (int?)null)
+            .Field("Show on dashboard", rule.ShowOnDashboard, shipped.ShowOnDashboard)
             .Field("Ticket mode", rule.TicketMode.ToString(), AlertTicketMode.FollowRules.ToString())
+            .Field("Ticket PSA mode", rule.TicketPsaMode.ToString(), AlertTicketPsaMode.All.ToString())
+            .Field("Ticket timing", rule.TicketTrigger.ToString(), AlertTicketTrigger.Immediate.ToString())
+            .Field("Ticket delay (minutes)", rule.TicketDelayMinutes, (int?)null)
+            .Field("Ticket provider overrides", rule.TicketOverridesJson, (string?)null)
+            .Field("Ticket policy overrides", rule.TicketPolicyJson, (string?)null)
             .Set("Destinations", DestinationLabels(rule.DestinationMode, oldDestinationIds, resetNames), DestinationLabels(AlertDestinationMode.All, [], resetNames))
+            .Set("Ticket PSAs", rule.TicketPsaMode == AlertTicketPsaMode.All ? ["All PSAs"] : rule.TicketPsas.Select(link => link.Psa.DisplayName()), ["All PSAs"])
             .Field("Quiet mode", rule.QuietMode.ToString(), AlertQuietMode.Off.ToString())
             .Field("Quiet hours", QuietWindowText(rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes), QuietWindowText(AlertQuietMode.Off, null, null))
             .Field("Critical alerts ignore quiet hours", rule.QuietIgnoredForCritical, true)
@@ -221,12 +265,20 @@ public static class AlertRuleService
         rule.StopProcessing = true;
         rule.CooldownMinutes = null;
         rule.AutoCloseDays = null;
+        rule.MinimumDomainAgeDays = null;
+        rule.ShowOnDashboard = shipped.ShowOnDashboard;
         rule.ParametersJson = JsonSerializer.Serialize(shipped.Parameters);
         rule.TicketMode = AlertTicketMode.FollowRules;
+        rule.TicketPsaMode = AlertTicketPsaMode.All;
+        rule.TicketTrigger = AlertTicketTrigger.Immediate;
+        rule.TicketDelayMinutes = null;
+        rule.TicketOverridesJson = null;
+        rule.TicketPolicyJson = null;
         rule.DestinationMode = AlertDestinationMode.All;
         (rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes, rule.QuietIgnoredForCritical, rule.EscalateAfterMinutes) = (AlertQuietMode.Off, null, null, true, null);
         ReplaceEscalationDestinations(rule, []);
         ReplaceDestinations(rule, []);
+        ReplaceTicketPsas(rule, []);
         ReplaceScope(rule, []);
 
         AuditLog.Record(context, actor, AuditActions.AlertRuleReset, AuditTarget.For(rule), $"Reset the alert rule '{rule.Name}' to its default values", changes);
@@ -277,7 +329,7 @@ public static class AlertRuleService
     }
 
     private static async Task<AlertRule> LoadAsync(DotMarcDbContext context, int ruleId, CancellationToken cancellationToken) =>
-        await context.AlertRules.Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).AsSplitQuery().SingleOrDefaultAsync(rule => rule.Id == ruleId, cancellationToken).ConfigureAwait(false)
+        await context.AlertRules.Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).Include(rule => rule.TicketPsas).AsSplitQuery().SingleOrDefaultAsync(rule => rule.Id == ruleId, cancellationToken).ConfigureAwait(false)
         ?? throw new AlertRuleValidationException(["That alert rule no longer exists."]);
 
     private static async Task AddDuplicateNameProblemAsync(DotMarcDbContext context, string kind, string name, int? exceptRuleId, List<string> problems, CancellationToken cancellationToken)
@@ -321,6 +373,9 @@ public static class AlertRuleService
     private static List<int> WantedDestinationIds(AlertRuleInput input) =>
         input.DestinationMode == AlertDestinationMode.Selected ? [.. (input.DestinationIds ?? []).Distinct()] : [];
 
+    private static List<DotMarc.Psa.PsaKind> WantedTicketPsas(AlertRuleInput input) =>
+        input.TicketPsaMode == AlertTicketPsaMode.Selected ? [.. (input.TicketPsaIds ?? []).Distinct()] : [];
+
     /// <summary>The destinations a rule escalates to: the ones ticked, and only while it has an escalation time.</summary>
     private static List<int> WantedEscalationIds(AlertRuleInput input) =>
         input.EscalateAfterMinutes is not null ? [.. (input.EscalationDestinationIds ?? []).Distinct()] : [];
@@ -337,6 +392,16 @@ public static class AlertRuleService
         if (known != wanted.Count)
         {
             problems.Add("A destination you chose to escalate to no longer exists. Reload the page and choose again.");
+        }
+    }
+
+    private static async Task AddUnknownTicketGroupsProblemAsync(DotMarcDbContext context, AlertRuleInput input, string? oldPolicy, List<string> problems, CancellationToken cancellationToken)
+    {
+        var oldGroups = oldPolicy is null ? [] : JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(oldPolicy)!.Groups.Keys.ToHashSet();
+        var added = input.TicketPolicy?.Groups?.Keys.Where(id => !oldGroups.Contains(id)).ToList() ?? [];
+        if (added.Count > 0 && await context.Groups.AsNoTracking().CountAsync(group => added.Contains(group.Id), cancellationToken).ConfigureAwait(false) != added.Count)
+        {
+            problems.Add("A group chosen for ticket policy no longer exists. Reload the page and choose again.");
         }
     }
 
@@ -405,6 +470,19 @@ public static class AlertRuleService
         }
     }
 
+    private static void ReplaceTicketPsas(AlertRule rule, IReadOnlyCollection<DotMarc.Psa.PsaKind> wanted)
+    {
+        foreach (var link in rule.TicketPsas.Where(link => !wanted.Contains(link.Psa)).ToList())
+        {
+            rule.TicketPsas.Remove(link);
+        }
+
+        foreach (var psa in wanted.Where(psa => !rule.TicketPsas.Any(link => link.Psa == psa)))
+        {
+            rule.TicketPsas.Add(new AlertRulePsa { Psa = psa });
+        }
+    }
+
     private static void ReplaceScope(AlertRule rule, IReadOnlyList<AlertRuleScopeInput> wanted)
     {
         foreach (var entry in rule.Scope.Where(entry => !wanted.Any(candidate => Same(entry, candidate))).ToList())
@@ -434,9 +512,9 @@ public static class AlertRuleService
             names[(AlertRuleScopeTarget.Group, group.Id)] = group.Name;
         }
 
-        foreach (var tag in await context.Tags.AsNoTracking().Where(tag => tagIds.Contains(tag.Id)).Select(tag => new { tag.Id, tag.Name }).ToListAsync(cancellationToken).ConfigureAwait(false))
+        foreach (var tag in await context.Tags.AsNoTracking().Where(tag => tagIds.Contains(tag.Id)).Select(tag => new { tag.Id, tag.Name, tag.SystemIntentProfile }).ToListAsync(cancellationToken).ConfigureAwait(false))
         {
-            names[(AlertRuleScopeTarget.Tag, tag.Id)] = tag.Name;
+            names[(AlertRuleScopeTarget.Tag, tag.Id)] = tag.Name + (tag.SystemIntentProfile is null ? "" : " (intent)");
         }
 
         foreach (var domain in await context.Domains.AsNoTracking().Where(domain => domainIds.Contains(domain.Id)).Select(domain => new { domain.Id, domain.Name }).ToListAsync(cancellationToken).ConfigureAwait(false))

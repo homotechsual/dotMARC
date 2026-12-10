@@ -167,6 +167,56 @@ namespace DotMarc.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DotMarc.Baselines.DomainBaseline", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool?>("ExpectRegularReports")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<bool>("NeedsRecommendationReview")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("ReceivingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("RequireDmarcReporting")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("SendingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("SystemIntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("TargetDmarcPolicy")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TargetDmarcSubdomainPolicy")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.HasIndex("SystemIntentProfile")
+                        .IsUnique()
+                        .HasFilter("\"SystemIntentProfile\" IS NOT NULL");
+
+                    b.ToTable("DomainBaselines");
+                });
+
             modelBuilder.Entity("DotMarc.Data.ApiKey", b =>
                 {
                     b.Property<int>("Id")
@@ -239,6 +289,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("DkimCheckDetail")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("DkimCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("DkimCheckStatus")
                         .IsRequired()
                         .HasColumnType("text");
@@ -250,8 +303,14 @@ namespace DotMarc.Migrations
                         .IsRequired()
                         .HasColumnType("text[]");
 
+                    b.Property<bool>("DkimSelectorsOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("DmarcAuthorizationCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("DmarcAuthorizationCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("DmarcAuthorizationCheckStatus")
                         .IsRequired()
@@ -262,6 +321,9 @@ namespace DotMarc.Migrations
 
                     b.Property<string>("DmarcCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("DmarcCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("DmarcCheckStatus")
                         .IsRequired()
@@ -282,6 +344,9 @@ namespace DotMarc.Migrations
                     b.Property<string[]>("DmarcProblems")
                         .IsRequired()
                         .HasColumnType("text[]");
+
+                    b.Property<string>("DmarcRecordOverridesJson")
+                        .HasColumnType("text");
 
                     b.Property<string[]>("DmarcRecords")
                         .IsRequired()
@@ -307,8 +372,18 @@ namespace DotMarc.Migrations
                     b.Property<string>("DnsZone")
                         .HasColumnType("text");
 
+                    b.Property<int?>("DomainBaselineId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("ExpectRegularReportsOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("FirstSeenUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.Property<bool>("IsMonitored")
                         .HasColumnType("boolean");
@@ -318,6 +393,9 @@ namespace DotMarc.Migrations
 
                     b.Property<string>("MtaStsCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("MtaStsCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("MtaStsCheckedUtc")
                         .HasColumnType("timestamp with time zone");
@@ -343,6 +421,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("MxCheckDetail")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("MxCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("MxCheckStatus")
                         .IsRequired()
                         .HasColumnType("text");
@@ -357,11 +438,32 @@ namespace DotMarc.Migrations
                     b.Property<bool>("OverrideAdditionalRuaAddress")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("ReceivingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("ReceivingProhibitedOverride")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("RequireDmarcReporting")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("RequireDmarcReportingOverride")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("SendingProhibited")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("SendingProhibitedOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer");
 
                     b.Property<string>("SpfCheckDetail")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("SpfCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("SpfCheckStatus")
                         .IsRequired()
@@ -382,6 +484,9 @@ namespace DotMarc.Migrations
                     b.Property<string>("TlsrptCheckDetail")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("TlsrptCheckFailedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("TlsrptCheckStatus")
                         .IsRequired()
                         .HasColumnType("text");
@@ -390,6 +495,8 @@ namespace DotMarc.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DomainBaselineId");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -480,6 +587,20 @@ namespace DotMarc.Migrations
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
 
+                    b.Property<string[]>("DkimSelectors")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<string>("DmarcRecordOverridesJson")
+                        .HasColumnType("text");
+
+                    b.Property<int?>("DomainBaselineId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("IntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text");
@@ -494,6 +615,8 @@ namespace DotMarc.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DomainBaselineId");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -836,6 +959,42 @@ namespace DotMarc.Migrations
                     b.ToTable("ReportRecordPolicyOverrideReasons");
                 });
 
+            modelBuilder.Entity("DotMarc.Data.ReturnPathSpfCheck", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTimeOffset?>("CheckedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .HasColumnType("text");
+
+                    b.Property<int>("DomainId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Error")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DomainId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("ReturnPathSpfChecks");
+                });
+
             modelBuilder.Entity("DotMarc.Data.Role", b =>
                 {
                     b.Property<int>("Id")
@@ -952,10 +1111,19 @@ namespace DotMarc.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("SystemIntentProfile")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("\"SystemIntentProfile\" IS NULL");
+
+                    b.HasIndex("SystemIntentProfile")
+                        .IsUnique()
+                        .HasFilter("\"SystemIntentProfile\" IS NOT NULL");
 
                     b.ToTable("Tags");
                 });
@@ -1145,6 +1313,9 @@ namespace DotMarc.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<int?>("ScopeGroupId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("StartedBy")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -1166,6 +1337,8 @@ namespace DotMarc.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ExpiresUtc");
+
+                    b.HasIndex("StartedBy", "ScopeGroupId", "CreatedUtc");
 
                     b.ToTable("DnsPushBatches");
                 });
@@ -1403,6 +1576,9 @@ namespace DotMarc.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<int?>("MinimumDomainAgeDays")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -1437,8 +1613,14 @@ namespace DotMarc.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<bool>("ShowOnDashboard")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("StopProcessing")
                         .HasColumnType("boolean");
+
+                    b.Property<int?>("TicketDelayMinutes")
+                        .HasColumnType("integer");
 
                     b.Property<string>("TicketMode")
                         .IsRequired()
@@ -1447,9 +1629,32 @@ namespace DotMarc.Migrations
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("FollowRules");
 
+                    b.Property<string>("TicketOverridesJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TicketPolicyJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TicketPsaMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("All");
+
+                    b.Property<string>("TicketTrigger")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Immediate");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DefaultKey")
+                        .IsUnique();
+
+                    b.HasIndex("Id", "DefaultKey")
                         .IsUnique();
 
                     b.HasIndex("Kind", "Position");
@@ -1487,6 +1692,20 @@ namespace DotMarc.Migrations
                     b.ToTable("AlertRuleEscalationDestinations");
                 });
 
+            modelBuilder.Entity("DotMarc.Notifications.AlertRulePsa", b =>
+                {
+                    b.Property<int>("AlertRuleId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Psa")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("AlertRuleId", "Psa");
+
+                    b.ToTable("AlertRulePsas");
+                });
+
             modelBuilder.Entity("DotMarc.Notifications.AlertRuleScopeEntry", b =>
                 {
                     b.Property<int>("Id")
@@ -1517,6 +1736,35 @@ namespace DotMarc.Migrations
                     b.ToTable("AlertRuleScopeEntries");
                 });
 
+            modelBuilder.Entity("DotMarc.Notifications.AlertTicketDelivery", b =>
+                {
+                    b.Property<int>("AlertEventId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("DueUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Failure")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("AlertEventId");
+
+                    b.HasIndex("State");
+
+                    b.ToTable("AlertTicketDeliveries");
+                });
+
             modelBuilder.Entity("DotMarc.Notifications.AlertTicketRule", b =>
                 {
                     b.Property<int>("Id")
@@ -1524,6 +1772,9 @@ namespace DotMarc.Migrations
                         .HasColumnType("integer");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AlertRuleId")
+                        .HasColumnType("integer");
 
                     b.Property<string>("AlertType")
                         .IsRequired()
@@ -1537,6 +1788,8 @@ namespace DotMarc.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AlertRuleId");
 
                     b.HasIndex("AlertType")
                         .IsUnique()
@@ -1757,89 +2010,14 @@ namespace DotMarc.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
-                    b.Property<int>("AcknowledgeableAutoCloseDays")
-                        .HasColumnType("integer");
-
                     b.Property<int>("CooldownMinutes")
                         .HasColumnType("integer");
-
-                    b.Property<string>("DkimAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("DmarcAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("DmarcAuthorizationAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<bool>("DmarcPolicyWeakenedEnabled")
-                        .HasColumnType("boolean");
 
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
-                    b.Property<bool>("GenericWebhookEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("GenericWebhookUrl")
-                        .HasColumnType("text");
-
-                    b.Property<int>("MissingReportThresholdDays")
-                        .HasColumnType("integer");
-
                     b.Property<int>("MonitorIntervalSeconds")
                         .HasColumnType("integer");
-
-                    b.Property<string>("MtaStsAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("MxAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<bool>("NameserversChangedEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool>("NewSenderAlertEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<int>("NewSenderDays")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("NewSenderMinVolume")
-                        .HasColumnType("integer");
-
-                    b.Property<bool>("SlackEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("SlackWebhookUrl")
-                        .HasColumnType("text");
-
-                    b.Property<string>("SpfAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<int>("SuspiciousRejectMinVolume")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("SuspiciousRejectNonBenignPercent")
-                        .HasColumnType("integer");
-
-                    b.Property<bool>("TeamsEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("TeamsWebhookUrl")
-                        .HasColumnType("text");
 
                     b.Property<string>("TimeZoneId")
                         .IsRequired()
@@ -1847,17 +2025,6 @@ namespace DotMarc.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasDefaultValue("UTC");
-
-                    b.Property<string>("TlsrptAlertMode")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<bool>("UnauthorisedDeliveredAlertEnabled")
-                        .HasColumnType("boolean");
-
-                    b.Property<int>("UnauthorisedDeliveredMinVolume")
-                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
@@ -1867,31 +2034,10 @@ namespace DotMarc.Migrations
                         new
                         {
                             Id = 1,
-                            AcknowledgeableAutoCloseDays = 0,
                             CooldownMinutes = 180,
-                            DkimAlertMode = "WhenItBreaks",
-                            DmarcAlertMode = "WhenItBreaks",
-                            DmarcAuthorizationAlertMode = "WhenItBreaks",
-                            DmarcPolicyWeakenedEnabled = true,
                             Enabled = true,
-                            GenericWebhookEnabled = false,
-                            MissingReportThresholdDays = 3,
                             MonitorIntervalSeconds = 300,
-                            MtaStsAlertMode = "WhenItBreaks",
-                            MxAlertMode = "WhenItBreaks",
-                            NameserversChangedEnabled = true,
-                            NewSenderAlertEnabled = true,
-                            NewSenderDays = 7,
-                            NewSenderMinVolume = 20,
-                            SlackEnabled = false,
-                            SpfAlertMode = "WhenItBreaks",
-                            SuspiciousRejectMinVolume = 10,
-                            SuspiciousRejectNonBenignPercent = 50,
-                            TeamsEnabled = true,
-                            TimeZoneId = "UTC",
-                            TlsrptAlertMode = "WhenItBreaks",
-                            UnauthorisedDeliveredAlertEnabled = true,
-                            UnauthorisedDeliveredMinVolume = 10
+                            TimeZoneId = "UTC"
                         });
                 });
 
@@ -2591,13 +2737,13 @@ namespace DotMarc.Migrations
                     b.HasOne("DotMarc.Data.Domain", null)
                         .WithMany()
                         .HasForeignKey("DomainsId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.ClientNoAction)
                         .IsRequired();
 
                     b.HasOne("DotMarc.Data.Tag", null)
                         .WithMany()
                         .HasForeignKey("TagsId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.ClientNoAction)
                         .IsRequired();
                 });
 
@@ -2609,6 +2755,16 @@ namespace DotMarc.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Role");
+                });
+
+            modelBuilder.Entity("DotMarc.Data.Domain", b =>
+                {
+                    b.HasOne("DotMarc.Baselines.DomainBaseline", "DomainBaseline")
+                        .WithMany()
+                        .HasForeignKey("DomainBaselineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("DomainBaseline");
                 });
 
             modelBuilder.Entity("DotMarc.Data.DomainAlertState", b =>
@@ -2627,6 +2783,16 @@ namespace DotMarc.Migrations
                         .HasForeignKey("DomainId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DotMarc.Data.Group", b =>
+                {
+                    b.HasOne("DotMarc.Baselines.DomainBaseline", "DomainBaseline")
+                        .WithMany()
+                        .HasForeignKey("DomainBaselineId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("DomainBaseline");
                 });
 
             modelBuilder.Entity("DotMarc.Data.Report", b =>
@@ -2680,6 +2846,17 @@ namespace DotMarc.Migrations
                         .IsRequired();
 
                     b.Navigation("ReportRecord");
+                });
+
+            modelBuilder.Entity("DotMarc.Data.ReturnPathSpfCheck", b =>
+                {
+                    b.HasOne("DotMarc.Data.Domain", "Domain")
+                        .WithMany()
+                        .HasForeignKey("DomainId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Domain");
                 });
 
             modelBuilder.Entity("DotMarc.Data.SenderDecision", b =>
@@ -2786,6 +2963,15 @@ namespace DotMarc.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DotMarc.Notifications.AlertRulePsa", b =>
+                {
+                    b.HasOne("DotMarc.Notifications.AlertRule", null)
+                        .WithMany("TicketPsas")
+                        .HasForeignKey("AlertRuleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DotMarc.Notifications.AlertRuleScopeEntry", b =>
                 {
                     b.HasOne("DotMarc.Notifications.AlertRule", null)
@@ -2795,8 +2981,22 @@ namespace DotMarc.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DotMarc.Notifications.AlertTicketDelivery", b =>
+                {
+                    b.HasOne("DotMarc.Notifications.AlertEvent", null)
+                        .WithOne("TicketDelivery")
+                        .HasForeignKey("DotMarc.Notifications.AlertTicketDelivery", "AlertEventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DotMarc.Notifications.AlertTicketRule", b =>
                 {
+                    b.HasOne("DotMarc.Notifications.AlertRule", null)
+                        .WithMany("SharedTicketRules")
+                        .HasForeignKey("AlertRuleId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("DotMarc.Data.Group", null)
                         .WithMany()
                         .HasForeignKey("GroupId")
@@ -2917,6 +3117,8 @@ namespace DotMarc.Migrations
 
             modelBuilder.Entity("DotMarc.Notifications.AlertEvent", b =>
                 {
+                    b.Navigation("TicketDelivery");
+
                     b.Navigation("Tickets");
                 });
 
@@ -2927,6 +3129,10 @@ namespace DotMarc.Migrations
                     b.Navigation("EscalationDestinations");
 
                     b.Navigation("Scope");
+
+                    b.Navigation("SharedTicketRules");
+
+                    b.Navigation("TicketPsas");
                 });
 #pragma warning restore 612, 618
         }

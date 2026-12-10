@@ -1,0 +1,117 @@
+@using DotMarc.Baselines
+@using DotMarc.Components.Shared
+@using DotMarc.Data
+@using DotMarc.DnsPush
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+@inject IDialogService DialogService
+@inject IDbContextFactory<DotMarcDbContext> DbFactory
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IAuthorizationService AuthorizationService
+@inject ManagedGroupDkimIntent ManagedGroupDkim
+@inject ISnackbar Snackbar
+@inject ILogger<GroupDkimReviewDialog> Logger
+
+<MudDialog>
+    <TitleContent>Review DKIM for @_review.GroupName</TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Class="mb-3">
+            Confirmation saves the shared selectors and reviewed domain-specific records before DNS sign-in. Individual selector overrides remain unchanged.
+            Later membership changes affect inheritance but do not write DNS. Saving or pushing does not verify DNS.
+        </MudAlert>
+        @foreach (var domain in _review.Domains)
+        {
+            <MudPaper Outlined="true" Class="pa-3 mb-2">
+                <MudText Typo="Typo.subtitle1">@domain.DomainName</MudText>
+                <MudText Typo="Typo.body2">Current: @Describe(domain.Previous) · Intended: @Describe(domain.Intended)</MudText>
+                @foreach (var record in domain.Records) { <MudText Typo="Typo.body2">@record</MudText> }
+                @if (domain.Detail != "dkim-domain-override" && domain.Intended.Count > 0)
+                {
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="_busy" OnClick="@(() => EditRecordsAsync(domain))">Edit this domain's records</MudButton>
+                }
+                @if (domain.MissingRecords.Count > 0)
+                {
+                    <MudText Typo="Typo.body2">No stored record value for: @string.Join(", ", domain.MissingRecords)</MudText>
+                }
+                <MudText Typo="Typo.body2">DNS provider: @(domain.Provider ?? "No provider push")</MudText>
+                @if (domain.Detail is not null)
+                {
+                    <MudText Typo="Typo.body2">@DnsPushBatchPresentation.Explain(new DnsPushBatchDomain { Detail = domain.Detail, Status = DnsPushBatchDomainStatus.Refused })</MudText>
+                }
+                @if (domain.Plan is { } plan)
+                {
+                    var dnsReview = DnsPushReview.From(plan);
+                    @if (dnsReview.NothingToChange)
+                    {
+                        <MudText Typo="Typo.body2">DNS already matches this plan; verification is still required.</MudText>
+                    }
+                    else
+                    {
+                        @if (dnsReview.LostDelegations.Count > 0)
+                        {
+                            <MudAlert Severity="Severity.Warning">A CNAME delegation will be replaced; this domain is excluded until selected in the provider batch.</MudAlert>
+                        }
+                        <MudText Typo="Typo.subtitle2">Add or update</MudText>
+                        <DnsRecordsTable Records="dnsReview.Additions" ZoneName="dnsReview.ZoneName" />
+                        @if (dnsReview.Removals.Count > 0)
+                        {
+                            <MudText Typo="Typo.subtitle2">Remove or replace</MudText>
+                            <DnsRecordsTable Records="dnsReview.Removals" ZoneName="dnsReview.ZoneName" ShowCopyAll="false" />
+                        }
+                    }
+                }
+            </MudPaper>
+        }
+        @if (_review.Domains.Count == 0)
+        {
+            <MudText Typo="Typo.body2">Future members inherit these selectors without an automatic DNS push.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="_busy" OnClick="Confirm">Confirm group selectors and records</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public GroupDkimReview Review { get; set; } = default!;
+    private GroupDkimReview _review = default!;
+    private bool _busy;
+    protected override void OnInitialized() => _review = Review;
+    private static string Describe(IReadOnlyList<string> selectors) => selectors.Count == 0 ? "none" : string.Join(", ", selectors);
+    private void Cancel() => MudDialog.Cancel();
+    private void Confirm() => MudDialog.Close(DialogResult.Ok(_review));
+
+    private async Task EditRecordsAsync(GroupDkimDomainReview domain)
+    {
+        if (_busy) return;
+        var dialog = await DialogService.ShowAsync<GroupDkimRecordsDialog>("Domain DKIM records",
+            new DialogParameters<GroupDkimRecordsDialog>
+            {
+                { item => item.DomainName, domain.DomainName },
+                { item => item.Selectors, domain.Intended },
+                { item => item.Records, domain.RecordInputs }
+            }, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        if (await dialog.Result is not { Canceled: false, Data: List<DkimRecordInput> records }) return;
+        _busy = true;
+        try
+        {
+            var drafts = _review.RecordDrafts.ToDictionary(pair => pair.Key, pair => pair.Value);
+            drafts[domain.DomainId] = records;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var refreshed = await ManagedGroupDkim.ReviewAsync(db, user, AuthorizationService, _review.GroupId, _review.Selectors, recordDrafts: drafts);
+            DomainBaselineReview.Check(_review.Snapshot, refreshed.Snapshot);
+            _review = refreshed;
+        }
+        catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or ArgumentException
+            or InvalidOperationException or Npgsql.NpgsqlException or HttpRequestException)
+        {
+            Logger.LogWarning(exception, "Updating group DKIM review failed for {DomainId}", domain.DomainId);
+            Snackbar.Add(exception is ArgumentException ? exception.Message : "Could not update the review. Close it and start again.", Severity.Warning);
+        }
+        finally { _busy = false; }
+    }
+}

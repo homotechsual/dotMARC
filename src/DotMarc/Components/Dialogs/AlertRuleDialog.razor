@@ -1,6 +1,8 @@
 @using DotMarc.Components.Shared
 @using DotMarc.Data
 @using DotMarc.Notifications
+@using DotMarc.Psa
+@using DotMarc.Psa.NinjaOne
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
@@ -10,6 +12,7 @@
 @inject IAuthorizationService AuthorizationService
 @inject ISnackbar Snackbar
 @inject ILogger<AlertRuleDialog> Logger
+@inject PsaTicketOverrideValidator TicketOverrideValidator
 
 @* Adds or edits one alert rule. What it shows for a kind (the settings, their ranges and help) comes from AlertRuleKinds, so a new
    kind or setting needs no change here. The service validates every save; this only shows what it says. *@
@@ -68,6 +71,11 @@
                     <MudItem xs="12" md="4"><ScopeEntryPicker Label="Tags" Options="_tags" Selected="_includeTags" Changed="Refresh" /></MudItem>
                     <MudItem xs="12" md="4"><ScopeEntryPicker Label="Domains" Options="_domains" Selected="_includeDomains" Changed="Refresh" /></MudItem>
                 </MudGrid>
+                <FieldWithHelp Topic="Minimum domain age" Help="The rule applies after this many complete 24-hour days since dotMARC first added or discovered the domain. Leave empty for any age. Later rules can still apply while this rule is waiting.">
+                    <MudNumericField T="int?" Label="Minimum domain age (days)" Value="_minimumDomainAgeDays"
+                                     ValueChanged="@(value => { _minimumDomainAgeDays = value; Refresh(); })"
+                                     Min="1" Max="@AlertRuleValidator.MaxMinimumDomainAgeDays" Clearable="true" Variant="Variant.Outlined" Class="mt-3" />
+                </FieldWithHelp>
                 <MudText Typo="Typo.subtitle2" Class="mt-3">Except</MudText>
                 <MudGrid>
                     <MudItem xs="12" md="4"><ScopeEntryPicker Label="Groups" Options="_groups" Selected="_excludeGroups" Changed="Refresh" /></MudItem>
@@ -141,6 +149,9 @@
             </MudGrid>
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Where it goes</MudText>
+            <FieldWithHelp Topic="Show on Dashboard" Help="Show open alerts from this rule on the Dashboard for people allowed to see them. This does not change notifications or tickets.">
+                <MudSwitch T="bool" @bind-Value="_showOnDashboard" Color="Color.Primary" Label="Show on Dashboard" />
+            </FieldWithHelp>
             <MudRadioGroup T="AlertDestinationMode" @bind-Value="_destinationMode">
                 <MudRadio T="AlertDestinationMode" Value="AlertDestinationMode.All" Color="Color.Primary">All destinations</MudRadio>
                 <MudRadio T="AlertDestinationMode" Value="AlertDestinationMode.Selected" Color="Color.Primary">Only the destinations I choose</MudRadio>
@@ -182,11 +193,126 @@
                         <MudSelectItem T="AlertTicketMode" Value="AlertTicketMode.Always">Always open a ticket</MudSelectItem>
                     </MudSelect>
                 </FieldWithHelp>
+                <FieldWithHelp Topic="Ticket timing" Help="Delayed tickets wait from when the alert was raised. Escalation tickets wait until the alert escalates. An alert resolved or acknowledged before then never opens a ticket.">
+                    <MudSelect T="AlertTicketTrigger" Label="Ticket timing" @bind-Value="_ticketTrigger" Variant="Variant.Outlined" Class="mt-3">
+                        <MudSelectItem T="AlertTicketTrigger" Value="AlertTicketTrigger.Immediate">Immediately</MudSelectItem>
+                        <MudSelectItem T="AlertTicketTrigger" Value="AlertTicketTrigger.Delay">After a delay</MudSelectItem>
+                        <MudSelectItem T="AlertTicketTrigger" Value="AlertTicketTrigger.Escalation">On escalation</MudSelectItem>
+                    </MudSelect>
+                </FieldWithHelp>
+                @if (_ticketTrigger == AlertTicketTrigger.Delay)
+                {
+                    <MudNumericField T="int?" Label="Ticket delay (minutes)" @bind-Value="_ticketDelayMinutes" Min="1" Max="@AlertRuleValidator.MaxCooldownMinutes" Variant="Variant.Outlined" Class="mt-2" />
+                }
+                @if (_ticketMode == AlertTicketMode.FollowRules)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mt-3">Rule-specific ticket decisions</MudText>
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary d-block">
+                        The rule's group choice wins for the group that supplies each PSA company; then its default wins.
+                        Inherit uses the shared group and global ticket settings. A domain's own PSA company bypasses group choices.
+                    </MudText>
+                    <MudSelect T="int" Label="This rule's default" @bind-Value="_ticketDefaultChoice">
+                        <MudSelectItem T="int" Value="0">Inherit shared settings</MudSelectItem>
+                        <MudSelectItem T="int" Value="1">Create tickets</MudSelectItem>
+                        <MudSelectItem T="int" Value="2">Do not create tickets</MudSelectItem>
+                    </MudSelect>
+                    @foreach (var entry in _ticketGroups.OrderBy(entry => _groups.GetValueOrDefault(entry.Key, $"Group {entry.Key}")))
+                    {
+                        var groupId = entry.Key;
+                        <div class="d-flex align-center" style="gap: 0.5rem;">
+                            <MudSelect T="bool" Label="@_groups.GetValueOrDefault(groupId, $"Group {groupId} (removed)")" Value="entry.Value"
+                                       ValueChanged="@(value => _ticketGroups[groupId] = value)">
+                                <MudSelectItem T="bool" Value="true">Create tickets</MudSelectItem>
+                                <MudSelectItem T="bool" Value="false">Do not create tickets</MudSelectItem>
+                            </MudSelect>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" aria-label="@($"Remove ticket override for {_groups.GetValueOrDefault(groupId, $"group {groupId}")}")"
+                                           OnClick="@(() => _ticketGroups.Remove(groupId))" />
+                        </div>
+                    }
+                    <div class="d-flex align-center" style="gap: 0.5rem;">
+                        <MudSelect T="int?" Label="Add group ticket override" @bind-Value="_ticketGroupToAdd" Clearable="true">
+                            @foreach (var group in _groups.Where(group => !_ticketGroups.ContainsKey(group.Key)).OrderBy(group => group.Value))
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)group.Key)">@group.Value</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudButton Variant="Variant.Outlined" Disabled="@(_ticketGroupToAdd is null)" OnClick="AddTicketGroup">Add</MudButton>
+                    </div>
+                }
+                <FieldWithHelp Topic="Ticket PSAs" Help="All PSAs opens matching tickets in every ready PSA the domain maps to. Selected limits this rule to the PSAs chosen below."
+                               Inline="true">
+                    <MudRadioGroup T="AlertTicketPsaMode" @bind-Value="_ticketPsaMode">
+                        <MudRadio T="AlertTicketPsaMode" Value="AlertTicketPsaMode.All" Color="Color.Primary">All PSAs</MudRadio>
+                        <MudRadio T="AlertTicketPsaMode" Value="AlertTicketPsaMode.Selected" Color="Color.Primary">Only selected PSAs</MudRadio>
+                    </MudRadioGroup>
+                </FieldWithHelp>
+                @if (_ticketPsaMode == AlertTicketPsaMode.Selected)
+                {
+                    <div class="d-flex flex-column mt-1">
+                        @foreach (var psa in PsaKindNames.All)
+                        {
+                            <MudCheckBox T="bool"
+                                         Value="_selectedTicketPsas.Contains(psa)"
+                                         ValueChanged="@(chosen => ToggleTicketPsa(psa, chosen))"
+                                         Color="Color.Primary"
+                                         Label="@psa.DisplayName()" />
+                        }
+                    </div>
+                    @if (_selectedTicketPsas.Count == 0)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">
+                            No PSAs chosen: alerts raised by this rule are not sent to a ticketing system.
+                        </MudAlert>
+                    }
+                }
+                <MudText Typo="Typo.subtitle2" Class="mt-4">Ticket field overrides</MudText>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
+                    Leave a field empty to use the PSA's default. Changed IDs and picklist names are checked against the PSA when you save.
+                    ConnectWise status and type must belong to its configured board. SuperOps request type has no available picklist.
+                </MudText>
+                <MudExpansionPanels>
+                    <MudExpansionPanel Text="HaloPSA">
+                        <MudNumericField T="int?" Label="Ticket type ID" @bind-Value="_halo.TicketTypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Priority ID" @bind-Value="_halo.PriorityId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Assigned agent ID" @bind-Value="_halo.AgentId" Min="1" Clearable="true" />
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="ConnectWise">
+                        <MudNumericField T="int?" Label="New status ID" @bind-Value="_connectWise.StatusId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Ticket type ID" @bind-Value="_connectWise.TypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Priority ID" @bind-Value="_connectWise.PriorityId" Min="1" Clearable="true" />
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="Autotask">
+                        <MudNumericField T="int?" Label="Queue ID" @bind-Value="_autotask.QueueId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Ticket type ID" @bind-Value="_autotask.TicketTypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Issue type ID" @bind-Value="_autotask.IssueTypeId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="Priority ID" @bind-Value="_autotask.PriorityId" Min="1" Clearable="true" />
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="NinjaOne">
+                        <MudNumericField T="int?" Label="Ticket form ID" @bind-Value="_ninjaOne.TicketFormId" Min="1" Clearable="true" />
+                        <MudNumericField T="int?" Label="New status ID" @bind-Value="_ninjaOne.NewStatusId" Min="1" Clearable="true" />
+                        <MudSelect T="string" Label="Ticket type" @bind-Value="_ninjaOne.TicketType" Clearable="true">
+                            @foreach (var value in NinjaOneOptions.TicketTypes) { <MudSelectItem T="string" Value="@value">@value</MudSelectItem> }
+                        </MudSelect>
+                        <MudSelect T="string" Label="Priority" @bind-Value="_ninjaOne.Priority" Clearable="true">
+                            @foreach (var value in NinjaOneOptions.Priorities) { <MudSelectItem T="string" Value="@value">@value</MudSelectItem> }
+                        </MudSelect>
+                        <MudSelect T="string" Label="Severity" @bind-Value="_ninjaOne.Severity" Clearable="true">
+                            @foreach (var value in NinjaOneOptions.Severities) { <MudSelectItem T="string" Value="@value">@value</MudSelectItem> }
+                        </MudSelect>
+                    </MudExpansionPanel>
+                    <MudExpansionPanel Text="SuperOps">
+                        <MudTextField T="string" Label="Request type" @bind-Value="_superOps.RequestType" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="New status" @bind-Value="_superOps.NewStatus" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="Priority" @bind-Value="_superOps.Priority" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="Urgency" @bind-Value="_superOps.Urgency" Clearable="true" MaxLength="200" />
+                        <MudTextField T="string" Label="Category" @bind-Value="_superOps.Category" Clearable="true" MaxLength="200" />
+                    </MudExpansionPanel>
+                </MudExpansionPanels>
             }
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Quiet hours</MudText>
             <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
-                Keeps this rule's notifications back during a daily window. The alert is still raised and recorded, and any ticket still opens. The time zone is set on
+                Keeps this rule's notifications back during a daily window. The alert is still recorded; tickets follow their configured timing. The time zone is set on
                 the <MudLink Href="/alerts/settings">Settings tab</MudLink>.
             </MudText>
             <MudGrid>
@@ -216,7 +342,7 @@
 
             <MudText Typo="Typo.subtitle1" Class="mt-4">Escalation</MudText>
             <MudText Typo="Typo.caption" Class="mud-text-secondary d-block mb-2">
-                If an alert is still open this long after it was notified, also tell the destinations chosen here, once. Quiet hours don't delay an escalation.
+                If an alert is still open this long after it was notified, also tell the destinations chosen here, once. Escalation ignores quiet hours, but waits for a held notification.
             </MudText>
             <MudGrid>
                 <MudItem xs="12" sm="6">
@@ -287,9 +413,23 @@
     private bool _stop = true;
     private int? _cooldown;
     private int? _autoCloseDays;
+    private int? _minimumDomainAgeDays;
+    private bool _showOnDashboard;
     private AlertDestinationMode _destinationMode = AlertDestinationMode.All;
     private readonly HashSet<int> _selectedDestinations = [];
     private AlertTicketMode _ticketMode = AlertTicketMode.FollowRules;
+    private AlertTicketTrigger _ticketTrigger = AlertTicketTrigger.Immediate;
+    private int? _ticketDelayMinutes;
+    private AlertTicketPsaMode _ticketPsaMode = AlertTicketPsaMode.All;
+    private readonly HashSet<PsaKind> _selectedTicketPsas = [];
+    private int _ticketDefaultChoice;
+    private int? _ticketGroupToAdd;
+    private Dictionary<int, bool> _ticketGroups = [];
+    private HaloTicketOverrides _halo = new();
+    private ConnectWiseTicketOverrides _connectWise = new();
+    private AutotaskTicketOverrides _autotask = new();
+    private NinjaOneTicketOverrides _ninjaOne = new();
+    private SuperOpsTicketOverrides _superOps = new();
     private AlertQuietMode _quietMode = AlertQuietMode.Off;
     private TimeSpan? _quietStart;
     private TimeSpan? _quietEnd;
@@ -327,14 +467,15 @@
 
         _kindDescription = AlertTypes.Find(Kind)?.Description ?? "";
         await using var db = await DbFactory.CreateDbContextAsync();
-        _rulesOfKind = await db.AlertRules.AsNoTracking().Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).AsSplitQuery().Where(rule => rule.Kind == Kind).ToListAsync();
+        _rulesOfKind = await db.AlertRules.AsNoTracking().Include(rule => rule.Scope).Include(rule => rule.Destinations).Include(rule => rule.EscalationDestinations).Include(rule => rule.TicketPsas).AsSplitQuery().Where(rule => rule.Kind == Kind).ToListAsync();
         _destinations = await AlertDestinationService.ListSummariesAsync(db);
         _groups = await db.Groups.AsNoTracking().ToDictionaryAsync(group => group.Id, group => group.Name);
-        _tags = await db.Tags.AsNoTracking().ToDictionaryAsync(tag => tag.Id, tag => tag.Name);
+        _tags = await db.Tags.AsNoTracking().ToDictionaryAsync(tag => tag.Id, tag => tag.Name + (tag.SystemIntentProfile == null ? "" : " (intent)"));
         _domains = await db.Domains.AsNoTracking().ToDictionaryAsync(domain => domain.Id, domain => domain.Name);
         _names = new AlertScopeNames(_groups, _tags, _domains);
         var monitored = await db.Domains.AsNoTracking().Where(domain => domain.IsMonitored).Include(domain => domain.Groups).Include(domain => domain.Tags).AsSplitQuery().ToListAsync();
-        _monitoredDomains = monitored.Select(domain => new DomainFacts(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet())).ToList();
+        var now = DateTimeOffset.UtcNow;
+        _monitoredDomains = monitored.Select(domain => DomainFacts.FromDomain(domain, now)).ToList();
 
         if (RuleId is { } wantedRuleId)
         {
@@ -348,9 +489,21 @@
 
             var input = AlertRulePresentation.ToInput(rule);
             (_name, _enabled, _severity, _stop, _cooldown, _autoCloseDays) = (input.Name, input.Enabled, input.Severity, input.StopProcessing, input.CooldownMinutes, input.AutoCloseDays);
+            _minimumDomainAgeDays = input.MinimumDomainAgeDays;
+            _showOnDashboard = input.ShowOnDashboard;
             _parameters = input.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value);
             (_destinationMode, _ticketMode) = (input.DestinationMode, input.TicketMode);
+            (_ticketTrigger, _ticketDelayMinutes) = (input.TicketTrigger, input.TicketDelayMinutes);
             _selectedDestinations.UnionWith(input.DestinationIds ?? []);
+            _ticketPsaMode = input.TicketPsaMode;
+            _selectedTicketPsas.UnionWith(input.TicketPsaIds ?? []);
+            _ticketDefaultChoice = input.TicketPolicy?.Default switch { true => 1, false => 2, null => 0 };
+            _ticketGroups = input.TicketPolicy?.Groups.ToDictionary() ?? [];
+            _halo = input.TicketOverrides?.Halo ?? new();
+            _connectWise = input.TicketOverrides?.ConnectWise ?? new();
+            _autotask = input.TicketOverrides?.Autotask ?? new();
+            _ninjaOne = input.TicketOverrides?.NinjaOne ?? new();
+            _superOps = input.TicketOverrides?.SuperOps ?? new();
             _quietMode = input.QuietMode;
             _quietStart = input.QuietStartMinutes is { } quietStartMinutes ? TimeSpan.FromMinutes(quietStartMinutes) : null;
             _quietEnd = input.QuietEndMinutes is { } quietEndMinutes ? TimeSpan.FromMinutes(quietEndMinutes) : null;
@@ -405,7 +558,7 @@
         var editing = new AlertRule
         {
             Id = RuleId ?? -1, Kind = Kind, Name = string.IsNullOrWhiteSpace(_name) ? "this rule" : _name.Trim(), Severity = _severity, Enabled = _enabled,
-            StopProcessing = _stop, Position = _position,
+            StopProcessing = _stop, Position = _position, MinimumDomainAgeDays = _minimumDomainAgeDays,
             Scope = [.. ScopeInputs().Select(entry => new AlertRuleScopeEntry { Target = entry.Target, TargetId = entry.TargetId, Exclude = entry.Exclude })]
         };
         var all = _rulesOfKind.Where(rule => rule.Id != editing.Id).Append(editing).ToList();
@@ -425,6 +578,42 @@
     private void SetParameter(string key, string value) => _parameters[key] = value;
 
     private static int? MinutesOf(TimeSpan? time) => time is { } value ? (int)value.TotalMinutes : null;
+
+    private void AddTicketGroup()
+    {
+        if (_ticketGroupToAdd is { } groupId)
+        {
+            _ticketGroups[groupId] = true;
+            _ticketGroupToAdd = null;
+        }
+    }
+
+    private AlertTicketPolicyOverrides? TicketPolicy()
+    {
+        bool? defaultDecision = _ticketDefaultChoice switch { 1 => true, 2 => false, _ => null };
+        return defaultDecision is null && _ticketGroups.Count == 0
+            ? null
+            : new AlertTicketPolicyOverrides { Default = defaultDecision, Groups = _ticketGroups.ToDictionary() };
+    }
+
+    private PsaTicketOverrides? TicketOverrides()
+    {
+        static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        _superOps.RequestType = Clean(_superOps.RequestType);
+        _superOps.NewStatus = Clean(_superOps.NewStatus);
+        _superOps.Priority = Clean(_superOps.Priority);
+        _superOps.Urgency = Clean(_superOps.Urgency);
+        _superOps.Category = Clean(_superOps.Category);
+        var overrides = new PsaTicketOverrides
+        {
+            Halo = _halo == new HaloTicketOverrides() ? null : _halo,
+            ConnectWise = _connectWise == new ConnectWiseTicketOverrides() ? null : _connectWise,
+            Autotask = _autotask == new AutotaskTicketOverrides() ? null : _autotask,
+            NinjaOne = _ninjaOne == new NinjaOneTicketOverrides() ? null : _ninjaOne,
+            SuperOps = _superOps == new SuperOpsTicketOverrides() ? null : _superOps
+        };
+        return overrides == new PsaTicketOverrides() ? null : overrides;
+    }
 
     private void ToggleEscalationDestination(int id, bool chosen)
     {
@@ -447,6 +636,18 @@
         else
         {
             _selectedDestinations.Remove(id);
+        }
+    }
+
+    private void ToggleTicketPsa(PsaKind psa, bool chosen)
+    {
+        if (chosen)
+        {
+            _selectedTicketPsas.Add(psa);
+        }
+        else
+        {
+            _selectedTicketPsas.Remove(psa);
         }
     }
 
@@ -478,8 +679,33 @@
             var input = new AlertRuleInput(
                 _name, _enabled, _severity, _stop, _cooldown, _kind.HasAutoClose ? _autoCloseDays : null, _parameters, _kind.HasDomainScope ? ScopeInputs() : [],
                 _destinationMode, [.. _selectedDestinations], _kind.HasDomainScope ? _ticketMode : AlertTicketMode.FollowRules,
-                _quietMode, MinutesOf(_quietStart), MinutesOf(_quietEnd), _quietIgnoredForCritical, _escalateAfter, [.. _escalationDestinations]);
+                _quietMode, MinutesOf(_quietStart), MinutesOf(_quietEnd), _quietIgnoredForCritical, _escalateAfter, [.. _escalationDestinations],
+                _kind.HasDomainScope ? _ticketPsaMode : AlertTicketPsaMode.All,
+                _kind.HasDomainScope ? [.. _selectedTicketPsas] : [],
+                _kind.HasDomainScope ? TicketOverrides() : null,
+                _kind.HasDomainScope ? TicketPolicy() : null,
+                _kind.HasDomainScope ? _ticketTrigger : AlertTicketTrigger.Immediate,
+                _kind.HasDomainScope ? _ticketDelayMinutes : null,
+                _kind.HasDomainScope ? _minimumDomainAgeDays : null,
+                _showOnDashboard);
             await using var db = await DbFactory.CreateDbContextAsync();
+            var problems = AlertRuleValidator.Problems(Kind, input);
+            if (problems.Count > 0) throw new AlertRuleValidationException(problems);
+            var previousJson = RuleId is { } existingId
+                ? await db.AlertRules.AsNoTracking().Where(rule => rule.Id == existingId).Select(rule => rule.TicketOverridesJson).SingleAsync()
+                : null;
+            var previousOverrides = previousJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<PsaTicketOverrides>(previousJson);
+            IReadOnlyList<string> ticketProblems;
+            try
+            {
+                ticketProblems = await TicketOverrideValidator.ProblemsAsync(db, previousOverrides, input.TicketOverrides);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or NinjaOneConnectionLostException)
+            {
+                Logger.LogWarning(exception, "Could not validate ticket overrides for alert rule {RuleId}.", RuleId);
+                throw new AlertRuleValidationException(["Could not validate ticket overrides against the PSA. Check its connection and try again."]);
+            }
+            if (ticketProblems.Count > 0) throw new AlertRuleValidationException(ticketProblems);
             var actor = await AuditActorAccessor.GetAsync();
             if (RuleId is { } ruleId)
             {

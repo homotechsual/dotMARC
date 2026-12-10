@@ -6,11 +6,14 @@ public static class AuditActions
     public const string DomainAdded = "domain.added";
     public const string DomainRemoved = "domain.removed";
     public const string DomainMonitoringChanged = "domain.monitoring_changed";
+    public const string DomainMailExpectationsChanged = "domain.mail_expectations_changed";
     public const string DomainHaloClientChanged = "domain.halo_client_changed";
     public const string DomainPsaCompanyChanged = "domain.psa_company_changed";
     public const string DomainMtaStsChanged = "domain.mta_sts_changed";
     public const string DomainDkimSelectorsChanged = "domain.dkim_selectors_changed";
     public const string DomainDkimRecordsChanged = "domain.dkim_records_changed";
+    public const string DkimIntentConfirmed = "baseline.dkim_intent_confirmed";
+    public const string DmarcIntentConfirmed = "baseline.dmarc_intent_confirmed";
     public const string DomainsReordered = "domains.reordered";
     public const string DomainsImported = "domains.imported";
     public const string DomainGroupsChanged = "domain.groups_changed";
@@ -58,6 +61,8 @@ public static class AuditActions
     public const string GoogleCloudDnsSettingsSaved = "settings.google_cloud_dns.saved";
     public const string DnsRecordSettingsSaved = "settings.dns_records.saved";
     public const string DmarcTargetSaved = "baseline.dmarc_target_saved";
+    public const string DomainIntentProfileSaved = "baseline.intent_profile_saved";
+    public const string DomainBaselineSaved = "baseline.definition_saved";
     public const string AuditSettingsSaved = "settings.audit.saved";
     public const string DnsPushed = "dns.pushed";
     public const string DnsPushFailed = "dns.push_failed";
@@ -88,11 +93,15 @@ public static class AuditActions
         (DomainAdded, "Domain added"),
         (DomainRemoved, "Domain removed"),
         (DomainMonitoringChanged, "Domain monitoring changed"),
+        (DomainIntentProfileSaved, "Domain intent profile saved"),
+        (DomainBaselineSaved, "Domain baseline definition saved"),
         (DomainHaloClientChanged, "Domain Halo client changed"),
         (DomainPsaCompanyChanged, "Domain PSA company changed"),
         (DomainMtaStsChanged, "Domain MTA-STS changed"),
         (DomainDkimSelectorsChanged, "Domain DKIM selectors changed"),
         (DomainDkimRecordsChanged, "Domain DKIM records changed"),
+        (DkimIntentConfirmed, "DKIM intent confirmed"),
+        (DmarcIntentConfirmed, "DMARC intent confirmed"),
         (DomainsReordered, "Domains reordered"),
         (DomainsImported, "Domains imported"),
         (DomainGroupsChanged, "Domain groups changed"),

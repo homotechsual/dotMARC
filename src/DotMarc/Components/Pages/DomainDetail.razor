@@ -33,16 +33,24 @@
 @inject IDkimDnsChecker DkimDnsChecker
 @inject IMailServiceDetector MailServiceDetector
 @inject ITxtRecordLookup TxtRecordLookup
+@inject IObservedDnsRecordLookup ObservedDnsRecordLookup
 @inject IEnumerable<IDnsChangeBuilder> ChangeBuilders
+@inject DnsPushReviewReceiptProtector ReviewReceipts
 @inject IOptions<GraphOptions> GraphOptions
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject IJSRuntime JSRuntime
+@inject BulkDomainActionService DomainActions
 @implements IDisposable
 
 <AppPageTitle>dotMARC - @DomainName</AppPageTitle>
 <MudButton OnClick="BackToListAsync" Disabled="@(!RendererInfo.IsInteractive)" StartIcon="@Icons.Material.Filled.ArrowBack" Class="mb-2">Back</MudButton>
 <MudText Typo="Typo.h4" Class="mb-4">@DomainName</MudText>
+@if (_domain is not null && _canRemoveDomain)
+{
+    <MudButton OnClick="RemoveDomainAsync" Color="Color.Error" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Delete"
+               Disabled="@(_removingDomain || !RendererInfo.IsInteractive)" Class="mb-3">Remove domain</MudButton>
+}
 @if (_domain is not null && _domain.DnsProvider.ToProviderKey() is not null)
 {
     <MudText Typo="Typo.body2" Class="mb-4 mud-text-secondary">
@@ -73,6 +81,11 @@ else
     }
     <MudTabs ActivePanelIndex="_activeTabIndex" ActivePanelIndexChanged="OnActiveTabIndexChangedAsync">
         <MudTabPanel Text="Overview">
+            <MudPaper Outlined="true" Class="pa-3 my-3">
+                <DomainIntentProfileAssignment Domain="_domain" Name="@_domain.Name" Saved="@(() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true))" />
+            </MudPaper>
+            <DomainMailExpectationsEditor Domain="_domain" CanEdit="_canEditGroups" Saved="@(() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true))" />
+            <DomainReturnPaths Domain="_domain" CanEdit="_canEditGroups" />
             <MudGrid Class="my-2">
                 <MudItem xs="4"><MudText>Pass rate (30d): <b>@(_passRate is { } r ? r.ToString("P1") : "—")</b></MudText></MudItem>
                 <MudItem xs="4"><MudText>Volume (30d): <b>@_totalVolume</b></MudText></MudItem>
@@ -158,7 +171,7 @@ else
                     </div>
                 }
             </MudPaper>
-            <MudPaper Class="pa-4 mt-4" Elevation="1">
+            <MudPaper Class="pa-4 mt-4 domain-health" Elevation="1">
                 <div class="d-flex align-center mb-2">
                     <MudText Typo="Typo.subtitle1">Domain health</MudText>
                     <DocsLink Href="https://dotmarc.app/docs/scope" Text="What dotMARC monitors for a domain" Class="ml-2" />
@@ -178,6 +191,8 @@ else
                     </div>
                 }
 
+                <section class="domain-health-group" aria-labelledby="health-dmarc">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-dmarc">DMARC policy and reporting</MudText>
                 <DomainHealthCheckRow Title="DMARC record"
                                       StatusColor="@DmarcStatusPresentation.GetColor(_domain.DmarcCheckStatus)"
                                       StatusLabel="@(_domain.DmarcCheckStatus == DmarcCheckStatus.Ok ? "Valid record" : DmarcStatusPresentation.GetLabel(_domain.DmarcCheckStatus))"
@@ -208,6 +223,10 @@ else
                                                    OnClick="PushDmarcRecordAsync">Push via your DNS provider</MudButton>
                                     }
                                 }
+                                @if (_canChangeTarget)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ReviewDmarcIntentAsync">Review target and push</MudButton>
+                                }
                             </Authorized>
                         </AuthorizeView>
                     </ActionContent>
@@ -216,7 +235,7 @@ else
                 <DomainHealthCheckRow Title="DMARC target compliance"
                                       StatusColor="@(_targetOutcome == DmarcTargetOutcome.Below ? Color.Warning : _targetOutcome == DmarcTargetOutcome.Meets ? Color.Success : Color.Default)"
                                       StatusLabel="@TargetOutcomeLabel" CheckedUtc="_domain.DmarcCheckedUtc">
-                    <ActionContent>
+                    <DetailContent>
                         @if (_effectiveTarget is { } target)
                         {
                             <MudText Typo="Typo.body2">Target: @DmarcTargetText.Policy(target), @DmarcTargetText.Source(target). Observed p=@(_domain.DmarcPolicy?.ToString().ToLowerInvariant() ?? "unknown"), sp=@(_domain.DmarcSubdomainPolicy?.ToString().ToLowerInvariant() ?? "unknown").</MudText>
@@ -225,9 +244,8 @@ else
                                 <MudText Typo="Typo.body2" Class="d-block">@reason</MudText>
                             }
                         }
-                    </ActionContent>
+                    </DetailContent>
                 </DomainHealthCheckRow>
-                <DomainObservedRecords Domain="_domain" ReportingMailbox="@GraphOptions.Value.MailboxAddress" />
 
                 @if (_recordProblems.Count > 0 || _suggestedRecord is not null)
                 {
@@ -291,7 +309,10 @@ else
                         </AuthorizeView>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                </section>
 
+                <section class="domain-health-group" aria-labelledby="health-transport">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-transport">Transport security</MudText>
                 @if (!string.IsNullOrWhiteSpace(GraphOptions.Value.TlsrptMailboxAddress))
                 {
                     <DomainHealthCheckRow Title="TLS reporting record"
@@ -330,7 +351,10 @@ else
                         <MudLink OnClick="@(() => NavigateToTabAsync("mta-sts"))" Style="cursor:pointer">View details</MudLink>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                </section>
 
+                <section class="domain-health-group" aria-labelledby="health-mail">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-mail">Mail routing and authentication</MudText>
                 <DomainHealthCheckRow Title="SPF"
                                       StatusColor="@SpfStatusPresentation.GetColor(_domain.SpfCheckStatus)"
                                       StatusLabel="@SpfStatusPresentation.GetLabel(_domain.SpfCheckStatus)"
@@ -369,6 +393,7 @@ else
                                 {
                                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="RecheckMxAsync" title="Recheck now" />
                                 }
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Edit" OnClick="EditMxAsync">Edit MX</MudButton>
                             </Authorized>
                         </AuthorizeView>
                     </ActionContent>
@@ -379,6 +404,12 @@ else
                                       StatusLabel="@DkimStatusPresentation.GetLabel(_domain.DkimCheckStatus)"
                                       CheckedUtc="_domain.DkimCheckedUtc"
                                       Detail="@_domain.DkimCheckDetail">
+                    <DetailContent>
+                        @if (DomainBaselineResolver.OperationalSending(_domain))
+                        {
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">No sending is configured: check known selectors for absent or revoked keys. No selectors configured does not prove all keys are absent.</MudText>
+                        }
+                    </DetailContent>
                     <ActionContent>
                         <AuthorizeView Policy="DomainsEdit" Context="dkimAuthState">
                             <Authorized>
@@ -386,24 +417,27 @@ else
                                 {
                                     <MudProgressCircular Size="Size.Small" Indeterminate="true" />
                                 }
-                                else if (_domain.DkimSelectors.Count > 0)
+                                else if (DkimSelectorResolver.Resolve(_domain).Count > 0)
                                 {
                                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="RecheckDkimAsync" title="Recheck now" />
                                 }
-                                @if (_domain.SpfCheckStatus != SpfCheckStatus.NullSpf && _domain.DkimRecords.Count > 0 && _domain.DkimCheckStatus is DkimCheckStatus.Missing or DkimCheckStatus.Misconfigured)
+                                @if (!DomainBaselineResolver.OperationalSending(_domain) && _domain.DkimRecords.Count > 0 && _domain.DkimCheckStatus is DkimCheckStatus.Missing or DkimCheckStatus.Misconfigured)
                                 {
                                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync" OnClick="PushDkimRecordsAsync">Push DKIM records</MudButton>
                                 }
-                                @if (_domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
-                                {
-                                    <MudText Typo="Typo.caption" Class="d-block mud-text-secondary">Null SPF: check known selectors for absent or revoked keys. No selectors configured does not prove all keys are absent.</MudText>
-                                }
                                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="OpenDkimSelectorsDialogAsync">Configure selectors</MudButton>
+                                @if (!DomainBaselineResolver.OperationalSending(_domain))
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ReviewDkimIntentAsync">Review selector changes and push</MudButton>
+                                }
                             </Authorized>
                         </AuthorizeView>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                </section>
 
+                <section class="domain-health-group" aria-labelledby="health-dns">
+                <MudText Typo="Typo.h6" HtmlTag="h3" id="health-dns">DNS provider and evidence</MudText>
                 <DomainHealthCheckRow Title="DNS provider"
                                       StatusColor="@DnsProviderStatusPresentation.GetColor(_domain.DnsProvider)"
                                       StatusLabel="@DnsProviderStatusPresentation.GetLabel(_domain.DnsProvider)"
@@ -430,6 +464,8 @@ else
                         </AuthorizeView>
                     </ActionContent>
                 </DomainHealthCheckRow>
+                <DomainObservedRecords Domain="_domain" ReportingMailbox="@GraphOptions.Value.MailboxAddress" />
+                </section>
             </MudPaper>
         </MudTabPanel>
 
@@ -528,7 +564,7 @@ else
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="SPF" SortBy="new Func<SourceRow, object>(s => s.SpfResult)">SPF</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="DKIM" SortBy="new Func<SourceRow, object>(s => s.DkimResult)">DKIM</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Disposition" SortBy="new Func<SourceRow, object>(s => s.Disposition)">Disposition</MudTableSortLabel></MudTh>
-                        <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Reason" SortBy="new Func<SourceRow, object>(s => s.ReasonSummary)">Reason</MudTableSortLabel></MudTh>
+                        <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Reason" SortBy="new Func<SourceRow, object>(SourceReason)">Reason</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Owner" SortBy="new Func<SourceRow, object>(s => s.Organization ?? string.Empty)">Owner</MudTableSortLabel></MudTh>
                         <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Country" SortBy="new Func<SourceRow, object>(s => s.Country ?? string.Empty)">Country</MudTableSortLabel></MudTh>
                     </tr>
@@ -574,7 +610,7 @@ else
                         </MudTooltip>
                     </MudTd>
                     <MudTd>@context.Disposition</MudTd>
-                    <MudTd>@context.ReasonSummary</MudTd>
+                    <MudTd>@SourceReason(context)</MudTd>
                     <MudTd>
                         @if (context.IsEnrichmentPending)
                         {
@@ -682,6 +718,45 @@ else
         }
     }
     private static readonly SemaphoreSlim EnrichmentThrottle = new(4);
+    private bool _canRemoveDomain, _removingDomain;
+
+    private async Task RemoveDomainAsync()
+    {
+        if (_domain is null || _removingDomain) return;
+        var id = _domain.Id;
+        _removingDomain = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var scope = PortalData.ScopedGroupIds(user);
+            if (ClientPortalGate.IsPortalUser(user) ||
+                !(await AuthorizationService.AuthorizeAsync(user, nameof(Permission.DomainsDelete))).Succeeded ||
+                !await db.Domains.AnyAsync(domain => domain.Id == id && (scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id)))))
+            {
+                Snackbar.Add("You no longer have permission to remove this domain.", Severity.Warning);
+                return;
+            }
+            var count = await db.Reports.CountAsync(report => report.DomainId == id) + await db.TlsrptReports.CountAsync(report => report.DomainId == id);
+            var dialog = await DialogService.ShowAsync<ConfirmDeleteDomainDialog>("Remove domain",
+                new DialogParameters<ConfirmDeleteDomainDialog> { { choice => choice.DomainName, _domain.Name }, { choice => choice.ReportCount, count } });
+            if (await dialog.Result is not { Canceled: false }) return;
+            user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var result = await DomainActions.ExecuteAsync(id, new(BulkDomainAction.Remove, []), user, await AuditActorAccessor.GetAsync());
+            if (result.Outcome == DomainActionOutcome.Succeeded)
+            {
+                Snackbar.Add("Domain and report history removed.", Severity.Success);
+                Navigation.NavigateTo("/domains");
+            }
+            else Snackbar.Add(result.Message, result.Outcome == DomainActionOutcome.Skipped ? Severity.Warning : Severity.Error);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Npgsql.NpgsqlException)
+        {
+            Logger.LogWarning(exception, "Removing domain {DomainId} failed", id);
+            Snackbar.Add("Could not remove the domain. Refresh before trying again.", Severity.Error);
+        }
+        finally { _removingDomain = false; }
+    }
     private static readonly string[] TabSlugs = ["overview", "mta-sts", "tls-reports", "sources", "raw-reports"];
 
     [Parameter] public string DomainName { get; set; } = "";
@@ -749,7 +824,8 @@ else
                     : "The domain or selected groups are no longer available to you. Reopen Change groups and try again.", Severity.Warning);
                 return;
             }
-            _domain.Groups = await save.Domains.AsNoTracking().Where(domain => domain.Id == _domain.Id).SelectMany(domain => domain.Groups).ToListAsync();
+            _domain.Groups = await save.Groups.AsNoTracking().Where(group => group.Domains.Any(domain => domain.Id == _domain.Id))
+                .Include(group => group.DomainBaseline).ToListAsync();
             _groupNames = _domain.Groups.ToDictionary(group => group.Id, group => group.Name);
             var newScope = PortalData.ScopedGroupIds(user);
             _visibleGroupNames = _domain.Groups.Where(group => newScope.Count == 0 || newScope.Contains(group.Id)).OrderBy(group => group.Name).Select(group => group.Name).ToList();
@@ -831,6 +907,98 @@ else
         await SaveTargetAsync(((DmarcTargetDialog.DmarcTargetDialogResult)result.Data!).Target);
     }
 
+    private async Task ReviewDmarcIntentAsync()
+    {
+        var savedIntent = false;
+        try
+        {
+            if (!await StillMayChangeTargetAsync()) return;
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var actor = await AuditActorAccessor.GetAsync();
+            var owner = DashboardPreferencesStore.UserKeyOf(actor);
+            if (owner is null) throw new InvalidOperationException("A signed-in user is required.");
+            var provider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+            if (provider is null)
+            {
+                Snackbar.Add("A configured DNS push provider is required for this review. You can still set a target separately.", Severity.Warning);
+                return;
+            }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
+            var domain = await db.Domains.AsNoTracking().WithBaselineExpectations().AsSplitQuery()
+                .SingleAsync(candidate => candidate.Id == _domain.Id);
+            var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+            var snapshot = ManagedDmarcIntent.Snapshot(domain, settings);
+            var oldTarget = DmarcTargetText.Stored(domain.DmarcTarget);
+            var oldOverrides = DmarcRecordOverrides.Format(domain.DmarcRecordOverridesJson);
+            var dialog = await DialogService.ShowAsync<DmarcTargetDialog>("Review DMARC target", new DialogParameters<DmarcTargetDialog>
+            {
+                { choice => choice.Heading, $"DMARC target for {domain.Name}" },
+                { choice => choice.Current, domain.DmarcTarget },
+                { choice => choice.CurrentOverridesJson, domain.DmarcRecordOverridesJson },
+                { choice => choice.ReviewPush, true }
+            }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+            if (await dialog.Result is not { Canceled: false, Data: DmarcTargetDialog.DmarcTargetDialogResult choice }) return;
+            domain.TargetDmarcPolicy = choice.Target?.Policy;
+            domain.TargetDmarcSubdomainPolicy = choice.Target?.SubdomainPolicy == choice.Target?.Policy ? null : choice.Target?.SubdomainPolicy;
+            domain.DmarcRecordOverridesJson = choice.OverridesJson;
+            var effective = DmarcTargetResolver.Resolve(domain, settings);
+            var plan = await ChangeBuilders.Find("dmarc")!.BuildAsync(
+                new(domain, provider.ProviderKey, domain.DnsZone ?? domain.Name, null, new DmarcReviewTarget(effective), PreserveDmarcDestinations: true), CancellationToken.None);
+            if (plan.Refusal == "dmarc-policy-weakened")
+                throw new ArgumentException("The np override would weaken the existing or target policy. Change the override before pushing.");
+            if (plan.Refusal == "dmarc-override-conflict")
+                throw new ArgumentException("Groups specify conflicting DMARC record tags. Resolve the conflict before pushing.");
+            if (plan.Refusal is not null) throw new InvalidOperationException($"Could not prepare DMARC changes ({plan.Refusal}).");
+            if (!ManagedDmarcIntent.PreservesUnrelatedValues(plan, DmarcRecordOverrides.Resolve(domain).Values))
+                throw new ArgumentException("This plan would remove an unrelated DMARC tag or reporting destination. Review those changes separately before setting this target.");
+            plan = plan with { Notes = [
+                $"Current domain target: {oldTarget}. Intended domain target: {DmarcTargetText.Stored(choice.Target)}.",
+                $"Current domain record overrides: {(oldOverrides.Length == 0 ? "none" : oldOverrides.Replace('\n', ';'))}. Intended: {(choice.OverridesJson is null ? "none" : DmarcRecordOverrides.Format(choice.OverridesJson).Replace('\n', ';'))}.",
+                effective is null ? "No DMARC target will apply." : $"Effective minimum target: {DmarcTargetText.Policy(effective)}.",
+                "Confirmation saves this domain override before DNS is changed. Shared baselines and other domains are not changed. DNS remains unverified until checked.",
+                .. plan.Notes
+            ] };
+            if (!await DialogService.ConfirmDnsPushAsync(plan, allowIntentOnly: true)) return;
+            var pushRequired = !DnsPushReview.From(plan).NothingToChange;
+            var savedSnapshot = await ManagedDmarcIntent.SaveAsync(db, user, AuthorizationService, actor, domain.Id, snapshot, choice.Target, pushRequired, overridesJson: choice.OverridesJson);
+            savedIntent = true;
+            var saved = await db.Domains.AsNoTracking().SingleAsync(candidate => candidate.Id == domain.Id);
+            _domain.TargetDmarcPolicy = saved.TargetDmarcPolicy;
+            _domain.TargetDmarcSubdomainPolicy = saved.TargetDmarcSubdomainPolicy;
+            _domain.DmarcRecordOverridesJson = saved.DmarcRecordOverridesJson;
+            _domain.DmarcCheckedUtc = saved.DmarcCheckedUtc;
+            _domain.DmarcCheckStatus = saved.DmarcCheckStatus;
+            _domain.DmarcCheckDetail = saved.DmarcCheckDetail;
+            _domain.DmarcAuthorizationCheckedUtc = saved.DmarcAuthorizationCheckedUtc;
+            _domain.DmarcAuthorizationCheckStatus = saved.DmarcAuthorizationCheckStatus;
+            _domain.DmarcAuthorizationCheckDetail = saved.DmarcAuthorizationCheckDetail;
+            await ResolveTargetAsync(db);
+            if (!pushRequired)
+            {
+                Snackbar.Add("DMARC target saved. Run a DNS check to verify it.", Severity.Info);
+                return;
+            }
+            var receipt = ReviewReceipts.Protect(domain.Id, "dmarc", provider.ProviderKey, owner, plan, DateTimeOffset.UtcNow,
+                preserveDmarcDestinations: true, intentSnapshot: savedSnapshot);
+            await OpenDnsPushPopupAsync(provider.ProviderKey, domain.Id, "dmarc", receipt);
+        }
+        catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException or HttpRequestException or JSException)
+        {
+            Logger.LogWarning(exception, "Reviewing DMARC intent for {DomainName} failed", DomainName);
+            var detail = exception switch
+            {
+                StaleBaselinePreviewException => StaleBaselinePreviewException.MessageText,
+                UnauthorizedAccessException => "You no longer have permission for this domain.",
+                ArgumentException => exception.Message,
+                _ => "Refresh and try again."
+            };
+            Snackbar.Add(savedIntent
+                ? $"The DMARC target was saved, but the push could not be started. {detail} Review DNS before retrying."
+                : $"Could not save the reviewed DMARC target. {detail} No DNS push was started.", Severity.Warning);
+        }
+    }
+
     /// <summary>Reads the person's access afresh, since the page was opened with a copy that a change of permissions or groups since would make wrong.
     /// Says so when access was lost, rather than doing nothing.</summary>
     private async Task<bool> StillMayChangeTargetAsync()
@@ -905,6 +1073,7 @@ else
             { x => x.CurrentStatus, own?.Status },
             { x => x.CurrentNote, own?.Note },
             { x => x.HasOwnDecision, own is not null },
+            { x => x.AllowForwarder, request.Kind == SenderDecisionKind.Ip },
             { x => x.InheritedText, own is null && inherited.Status is { } inheritedStatus ? $"Currently {SenderDecisionPresentation.StatusLabel(inheritedStatus)}, {SenderDecisionPresentation.Provenance(inherited, _groupNames)}." : null },
         };
         var dialogRef = await DialogService.ShowAsync<SenderDecisionDialog>($"Decide on {request.Label}", parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
@@ -941,6 +1110,9 @@ else
     }
 
     private string ServiceFor(string sourceIp) => _senderResult is { } result && result.ServiceByIp.TryGetValue(sourceIp, out var service) ? service : string.Empty;
+
+    private string SourceReason(SourceRow source) =>
+        source.ReasonSummary(IpDecisionFor(source.SourceIp).Status == SenderDecisionStatus.Forwarder);
 
     /// <summary>Re-attributes the sources to sending services. Called after the load and whenever an owner lookup or the mail
     /// service detection finishes, since both add evidence. Cheap: it works on the reports already in memory.</summary>
@@ -1017,7 +1189,7 @@ else
     private bool SourceMatchesFilters(SourceRow source)
     {
         if (!ContainsIgnoreCase(source.SourceIp, _sourceIpFilter)
-            || !ContainsIgnoreCase(source.ReasonSummary, _sourceReasonFilter)
+            || !ContainsIgnoreCase(SourceReason(source), _sourceReasonFilter)
             || !ContainsIgnoreCase(source.Organization, _sourceOwnerFilter))
         {
             return false;
@@ -1109,7 +1281,7 @@ else
             .Include(d => d.TlsrptReports.Where(r => r.ReceivedUtc >= cutoff))
             .ThenInclude(r => r.Policies)
             .ThenInclude(policy => policy.FailureDetails)
-            .Include(d => d.Groups)
+            .WithBaselineExpectations()
             .Include(d => d.DkimRecords)
             // Several sibling collections (auth details, override reasons, TLSRPT policies, groups)
             // in one result would multiply rows and repeat every report's RawXml on each of them.
@@ -1136,6 +1308,7 @@ else
 
         _canReviewSenders = (await AuthorizationService.AuthorizeAsync(authState.User, nameof(Permission.SenderReview))).Succeeded;
         _canEditGroups = !ClientPortalGate.IsPortalUser(authState.User) && (await AuthorizationService.AuthorizeAsync(authState.User, nameof(Permission.DomainsEdit))).Succeeded;
+        _canRemoveDomain = !ClientPortalGate.IsPortalUser(authState.User) && (await AuthorizationService.AuthorizeAsync(authState.User, nameof(Permission.DomainsDelete))).Succeeded;
         _groupNames = _domain.Groups.ToDictionary(group => group.Id, group => group.Name);
         var visibleScope = PortalData.ScopedGroupIds(authState.User);
         _visibleGroupNames = _domain.Groups.Where(group => visibleScope.Count == 0 || visibleScope.Contains(group.Id)).OrderBy(group => group.Name).Select(group => group.Name).ToList();
@@ -1151,7 +1324,7 @@ else
         _passRate = DomainStatistics.GetPassRate(_domain.Reports);
 
         _sources = DomainStatistics.GetSourceAggregates(_domain.Reports)
-            .Select(a => new SourceRow(a.SourceIp, a.Volume, a.SpfResult.ToString(), a.DkimResult.ToString(), a.Disposition.ToString(), a.OverrideReasonTypes, a.AuthDetails, a.InferredReason))
+            .Select(a => new SourceRow(a.SourceIp, a.Volume, a.SpfResult.ToString(), a.DkimResult.ToString(), a.Disposition.ToString(), a.OverrideReasonTypes, a.AuthDetails, a.InferredReason, a.ForwarderInferredReason))
             .OrderByDescending(s => s.Volume)
             .ToList();
 
@@ -1323,12 +1496,7 @@ else
                 return;
             }
 
-            if (!await ReviewPushAsync("dmarc", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DMARC record. Try again."))
-            {
-                return;
-            }
-
-            await OpenDnsPushPopupAsync(pushProvider.ProviderKey, _domain!.Id, "dmarc");
+            await ReviewAndOpenManagedPushAsync("dmarc", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DMARC record. Try again.");
         }
         finally
         {
@@ -1410,6 +1578,20 @@ else
         return plan is not null && await DialogService.ConfirmDnsPushAsync(plan);
     }
 
+    private async Task ReviewAndOpenManagedPushAsync(string target, string providerKey, string lookupFailedMessage)
+    {
+        var plan = await BuildPlanAsync(target, providerKey, lookupFailedMessage);
+        if (plan is null || !await DialogService.ConfirmDnsPushAsync(plan)) return;
+        var owner = DashboardPreferencesStore.UserKeyOf(await AuditActorAccessor.GetAsync());
+        if (owner is null)
+        {
+            Snackbar.Add("A signed-in user is required to review this DNS push.", Severity.Error);
+            return;
+        }
+        var receipt = ReviewReceipts.Protect(_domain!.Id, target, providerKey, owner, plan, DateTimeOffset.UtcNow);
+        await OpenDnsPushPopupAsync(providerKey, _domain.Id, target, receipt);
+    }
+
     /// <summary>For a domain whose DNS provider has no push option configured: shows the records the person has to add by
     /// hand, with copy buttons, instead of just telling them to.</summary>
     private async Task ShowManualRecordsAsync(string target, string? providerKey, string reason, string lookupFailedMessage)
@@ -1439,8 +1621,12 @@ else
             Snackbar.Add(plan.Refusal switch
             {
                 "unmergeable" => "Couldn't safely compute a fix for this record - it needs a manual look.",
+                "dmarc-policy-weakened" => "The np override would weaken the existing or target policy. Change the override before pushing.",
+                "dmarc-override-conflict" => "Groups specify conflicting DMARC record tags. Resolve the conflict before pushing.",
                 "report-address-conflict" => "Groups specify conflicting secondary report addresses. Set a domain report-destination override before reviewing DMARC DNS.",
                 "nothing-to-push" => "DNS already matches what dotMARC would write, so there's nothing to push.",
+                "dkim-unconfigured" => "Configure a DKIM selector record before reviewing a push.",
+                "dkim-ambiguous" => "A selector has multiple TXT records. Resolve the conflicting records before pushing.",
                 "zone-not-found" => "That DNS provider doesn't host this zone, so dotMARC can't push the record there.",
                 _ => lookupFailedMessage,
             }, plan.Refusal == "nothing-to-push" ? Severity.Info : Severity.Warning);
@@ -1463,13 +1649,15 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var domain = await db.Domains.SingleAsync(d => d.Id == _domain!.Id);
+            var domain = await db.Domains.WithBaselineExpectations().AsSplitQuery().SingleAsync(d => d.Id == _domain!.Id);
             try
             {
                 await PollingService.RunSingleDmarcCheckAsync(domain, DmarcDnsChecker, GraphOptions.Value.MailboxAddress, CancellationToken.None);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                Logger.LogWarning(ex, "DMARC DNS check failed for {DomainName}", DomainName);
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s DMARC record. Try again.", Severity.Error);
                 return;
             }
@@ -1500,13 +1688,14 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var domain = await db.Domains.SingleAsync(d => d.Id == _domain!.Id);
+            var domain = await db.Domains.WithBaselineExpectations().AsSplitQuery().SingleAsync(d => d.Id == _domain!.Id);
             try
             {
                 await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, DmarcDnsChecker, GraphOptions.Value.MailboxAddress, CancellationToken.None);
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s DMARC authorization record. Try again.", Severity.Error);
                 return;
             }
@@ -1543,6 +1732,7 @@ else
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s TLS reporting record. Try again.", Severity.Error);
                 return;
             }
@@ -1570,8 +1760,10 @@ else
             {
                 await PollingService.RunSingleSpfCheckAsync(domain, SpfDnsChecker, CancellationToken.None);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                Logger.LogWarning(ex, "SPF DNS check failed for {DomainName}", DomainName);
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s SPF record. Try again.", Severity.Error);
                 return;
             }
@@ -1602,8 +1794,10 @@ else
             {
                 await PollingService.RunSingleMxCheckAsync(domain, MxDnsChecker, CancellationToken.None);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                Logger.LogWarning(ex, "MX DNS check failed for {DomainName}", DomainName);
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s MX record. Try again.", Severity.Error);
                 return;
             }
@@ -1626,13 +1820,14 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var domain = await db.Domains.Include(d => d.DkimRecords).SingleAsync(d => d.Id == _domain!.Id);
+            var domain = await db.Domains.Include(d => d.DkimRecords).WithBaselineExpectations().AsSplitQuery().SingleAsync(d => d.Id == _domain!.Id);
             try
             {
                 await PollingService.RunSingleDkimCheckAsync(domain, DkimDnsChecker, CancellationToken.None);
             }
             catch (Exception)
             {
+                await db.SaveChangesAsync();
                 Snackbar.Add($"Failed to check {DomainName}'s DKIM record. Try again.", Severity.Error);
                 return;
             }
@@ -1681,42 +1876,12 @@ else
 
     private async Task OpenDkimSelectorsDialogAsync()
     {
-        IReadOnlyList<DkimObservedSelector> observed = [];
-        string? suggestionsError = null;
-        await using (var suggestionsDb = await DbFactory.CreateDbContextAsync())
-        {
-            if (!await MayChangeDomainAsync(suggestionsDb, Permission.DomainsEdit)) return;
-            try
-            {
-                observed = await DkimObservedSelectors.GetAsync(suggestionsDb, _domain!.Id);
-            }
-            catch (Exception exception) when (exception is Npgsql.NpgsqlException or InvalidOperationException)
-            {
-                Logger.LogWarning(exception, "Loading observed DKIM selectors for domain {DomainId} failed", _domain!.Id);
-                suggestionsError = "Could not load report-observed suggestions. Manual selector editing is still available.";
-            }
-        }
-        var parameters = new DialogParameters<ConfigureDkimSelectorsDialog>
-        {
-            { x => x.DomainName, DomainName },
-            { x => x.CurrentSelectors, _domain!.DkimSelectors },
-            { x => x.CurrentRecords, _domain!.DkimRecords },
-            { x => x.ObservedSelectors, observed },
-            { x => x.SuggestionsError, suggestionsError },
-            { x => x.DetectedInboxProvider, _detectedMailServices.FirstOrDefault(s => s.Kind == DetectedMailServiceKind.Inbox)?.ProviderName }
-        };
-        var dialogRef = await DialogService.ShowAsync<ConfigureDkimSelectorsDialog>("Configure DKIM selectors", parameters);
-        var result = await dialogRef.Result;
-        if (result is null || result.Canceled)
-        {
-            return;
-        }
-
-        var dialogResult = (ConfigureDkimSelectorsDialog.DkimSelectorsDialogResult)result.Data!;
+        var dialogResult = await GetDkimDraftAsync(false);
+        if (dialogResult is null) return;
         await using var db = await DbFactory.CreateDbContextAsync();
         if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
         var actor = await AuditActorAccessor.GetAsync();
-        await DomainManagementService.SetDkimSelectorsAsync(db, actor, _domain!.Id, dialogResult.Selectors, CancellationToken.None);
+        await DomainManagementService.SetDkimSelectorsAsync(db, actor, _domain!.Id, dialogResult.Selectors, CancellationToken.None, dialogResult.InheritGroupSelectors);
         try
         {
             await DomainManagementService.SetDkimRecordsAsync(db, actor, _domain.Id, dialogResult.Records, CancellationToken.None);
@@ -1726,10 +1891,127 @@ else
             Snackbar.Add($"The selectors were saved, but a DKIM record wasn't: {refusal.Message}", Severity.Warning);
         }
 
-        _domain.DkimSelectors = dialogResult.Selectors;
+        _domain.DkimSelectors = dialogResult.InheritGroupSelectors ? [] : dialogResult.Selectors;
+        _domain.DkimSelectorsOverride = !dialogResult.InheritGroupSelectors;
         _domain.DkimRecords = await db.DomainDkimRecords.AsNoTracking().Where(record => record.DomainId == _domain.Id).ToListAsync();
+        var savedDomain = db.Domains.Local.Single(domain => domain.Id == _domain.Id);
+        _domain.DkimCheckStatus = savedDomain.DkimCheckStatus;
+        _domain.DkimCheckedUtc = savedDomain.DkimCheckedUtc;
+        _domain.DkimCheckDetail = savedDomain.DkimCheckDetail;
 
         await RecheckDkimAsync();
+    }
+
+    private async Task<ConfigureDkimSelectorsDialog.DkimSelectorsDialogResult?> GetDkimDraftAsync(bool reviewPush)
+    {
+        IReadOnlyList<DkimObservedSelector> observed = [];
+        string? suggestionsError = null;
+        await using (var suggestionsDb = await DbFactory.CreateDbContextAsync())
+        {
+            if (!await MayChangeDomainAsync(suggestionsDb, Permission.DomainsEdit)) return null;
+            try
+            {
+                var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+                observed = await DkimObservedSelectors.GetAsync(suggestionsDb, _domain!.Id, PortalData.ScopedGroupIds(user));
+            }
+            catch (Exception exception) when (exception is Npgsql.NpgsqlException or InvalidOperationException)
+            {
+                Logger.LogWarning(exception, "Loading observed DKIM selectors for domain {DomainId} failed", _domain!.Id);
+                suggestionsError = "Could not load report-observed suggestions. Manual selector editing is still available.";
+            }
+        }
+        var discoveryProvider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+        var parameters = new DialogParameters<ConfigureDkimSelectorsDialog>
+        {
+            { x => x.DomainName, DomainName },
+            { x => x.DomainId, _domain.Id },
+            { x => x.DiscoveryProvider, discoveryProvider is IDkimProviderDiscovery ? discoveryProvider.ProviderKey : null },
+            { x => x.CurrentSelectors, DkimSelectorResolver.Resolve(_domain!).ToList() },
+            { x => x.GroupSelectors, DkimSelectorResolver.FromGroups(_domain!).ToList() },
+            { x => x.InheritGroupSelectors, _domain!.Groups.Count > 0 && !DkimSelectorResolver.HasDomainOverride(_domain) },
+            { x => x.CurrentRecords, _domain!.DkimRecords },
+            { x => x.ObservedSelectors, observed },
+            { x => x.SuggestionsError, suggestionsError },
+            { x => x.DetectedInboxProvider, _detectedMailServices.FirstOrDefault(s => s.Kind == DetectedMailServiceKind.Inbox)?.ProviderName },
+            { x => x.ReviewPush, reviewPush }
+        };
+        var dialogRef = await DialogService.ShowAsync<ConfigureDkimSelectorsDialog>("Configure DKIM selectors", parameters);
+        var result = await dialogRef.Result;
+        return result is { Canceled: false, Data: ConfigureDkimSelectorsDialog.DkimSelectorsDialogResult draft } ? draft : null;
+    }
+
+    private async Task ReviewDkimIntentAsync()
+    {
+        var snapshot = ManagedDkimIntent.Snapshot(_domain!);
+        var draft = await GetDkimDraftAsync(true);
+        if (draft is null) return;
+        var savedIntent = false;
+        try
+        {
+            var provider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+            if (provider is null)
+            {
+                Snackbar.Add("A configured DNS push provider is required for this review. You can still configure selectors separately.", Severity.Warning);
+                return;
+            }
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            var actor = await AuditActorAccessor.GetAsync();
+            var owner = DashboardPreferencesStore.UserKeyOf(actor);
+            if (owner is null) throw new InvalidOperationException("A signed-in user is required.");
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (!await MayChangeDomainAsync(db, Permission.DomainsEdit)) return;
+            var domain = await db.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).WithBaselineExpectations().AsSplitQuery()
+                .SingleAsync(candidate => candidate.Id == _domain.Id);
+            DomainBaselineReview.Check(snapshot, ManagedDkimIntent.Snapshot(domain));
+            var previousSelectors = DkimSelectorResolver.Resolve(domain);
+            var previous = previousSelectors.Count == 0 ? "none" : string.Join(", ", previousSelectors);
+            var previousRecords = domain.DkimRecords.Select(record => $"Previously expected {record.Selector}: {DkimRecordValue.Describe(record)}.").ToList();
+            ManagedDkimIntent.ApplyDraft(domain, draft.Selectors, draft.Records, draft.InheritGroupSelectors);
+            if (domain.DkimRecords.Count == 0) throw new ArgumentException("Enter at least one selector record to review.");
+            var plan = await ChangeBuilders.Find("dkim")!.BuildAsync(new(domain, provider.ProviderKey, domain.DnsZone ?? domain.Name, null), CancellationToken.None);
+            if (plan.Refusal == "nothing-to-push") plan = new DnsChangePlan([], null);
+            if (plan.Refusal == "dkim-ambiguous") throw new ArgumentException("A selector has multiple TXT records. Resolve the conflicting records before pushing.");
+            if (plan.Refusal is not null) throw new InvalidOperationException($"Could not prepare DKIM changes ({plan.Refusal}).");
+            plan = plan with { Notes = [
+                $"Current expected selectors: {previous}. Intended selectors: {string.Join(", ", DkimSelectorResolver.Resolve(domain))}.",
+                .. previousRecords,
+                .. domain.DkimRecords.Select(record => $"Expected {record.Selector}: {DkimRecordValue.Describe(record)}."),
+                "Confirmation saves these expectations for this domain before DNS is changed. Shared baselines and other domains are not changed. DNS remains unverified until checked."
+            ] };
+            if (!await DialogService.ConfirmDnsPushAsync(plan, allowIntentOnly: true)) return;
+            var pushRequired = !DnsPushReview.From(plan).NothingToChange;
+            var savedSnapshot = await ManagedDkimIntent.SaveAsync(db, user, AuthorizationService, actor, domain.Id, snapshot, draft.Selectors, draft.Records, pushRequired, inherit: draft.InheritGroupSelectors);
+            savedIntent = true;
+            var saved = await db.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).SingleAsync(candidate => candidate.Id == domain.Id);
+            _domain.DkimSelectors = saved.DkimSelectors;
+            _domain.DkimSelectorsOverride = saved.DkimSelectorsOverride;
+            _domain.DkimRecords = saved.DkimRecords;
+            _domain.DkimCheckedUtc = saved.DkimCheckedUtc;
+            _domain.DkimCheckFailedUtc = saved.DkimCheckFailedUtc;
+            _domain.DkimCheckStatus = saved.DkimCheckStatus;
+            _domain.DkimCheckDetail = saved.DkimCheckDetail;
+            if (!pushRequired)
+            {
+                Snackbar.Add("DKIM expectations saved. Run a DNS check to verify them.", Severity.Info);
+                return;
+            }
+            var receipt = ReviewReceipts.Protect(domain.Id, "dkim", provider.ProviderKey, owner, plan, DateTimeOffset.UtcNow, intentSnapshot: savedSnapshot);
+            await OpenDnsPushPopupAsync(provider.ProviderKey, domain.Id, "dkim", receipt);
+        }
+        catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException or HttpRequestException or JSException)
+        {
+            Logger.LogWarning(exception, "Reviewing DKIM intent for {DomainName} failed", DomainName);
+            var detail = exception switch
+            {
+                StaleBaselinePreviewException => StaleBaselinePreviewException.MessageText,
+                UnauthorizedAccessException => "You no longer have permission for this domain.",
+                ArgumentException => exception.Message,
+                _ => "Refresh and try again."
+            };
+            Snackbar.Add(savedIntent
+                ? $"DKIM expectations were saved, but the push could not be started. {detail} Review DNS before retrying."
+                : $"Could not save the reviewed DKIM expectations. {detail} No DNS push was started.", Severity.Warning);
+        }
     }
 
     // A separate overload rather than an optional parameter: DomainMtaStsPanel takes this as a three-argument delegate.
@@ -1780,6 +2062,41 @@ else
         await OpenDnsPushPopupAsync(pushProvider.ProviderKey, _domain.Id, "spf", (string)result.Data!);
     }
 
+    private async Task EditMxAsync()
+    {
+        List<string> live;
+        try
+        {
+            live = await MxRecord.LookupAsync(ObservedDnsRecordLookup, DomainName, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException or FormatException)
+        {
+            Logger.LogWarning(exception, "Could not load MX records for {DomainName}", DomainName);
+            Snackbar.Add($"Could not load current MX records: {exception.Message}", Severity.Error);
+            return;
+        }
+        var provider = await DnsPushProviders.FindConfiguredAsync(_domain!.DnsProvider.ToProviderKey());
+        var parameters = new DialogParameters<MxEditorDialog>
+        {
+            { x => x.DomainName, DomainName },
+            { x => x.LiveValues, live },
+            { x => x.CanPush, provider is not null }
+        };
+        var dialog = await DialogService.ShowAsync<MxEditorDialog>("Edit MX", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        if (await dialog.Result is not { Canceled: false, Data: string payload } || provider is null) return;
+        var plan = await ChangeBuilders.Single(builder => builder.Target == "mx").BuildAsync(
+            new(_domain, provider.ProviderKey, _domain.DnsZone ?? DomainName, payload), CancellationToken.None);
+        if (plan.Refusal is not null)
+        {
+            Snackbar.Add(plan.Refusal == "mx-changed" ? "MX records changed. Reopen the editor before pushing."
+                : "Could not prepare MX changes. Reload current DNS and try again.", Severity.Warning);
+            return;
+        }
+        if (await DialogService.ConfirmDnsPushAsync(plan))
+            await OpenDnsPushPopupAsync(provider.ProviderKey, _domain.Id, "mx", payload);
+    }
+
     private async Task PushDkimRecordsAsync()
     {
         var dkimProviderKey = _domain!.DnsProvider.ToProviderKey();
@@ -1790,12 +2107,7 @@ else
             return;
         }
 
-        if (!await ReviewPushAsync("dkim", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DKIM records. Try again."))
-        {
-            return;
-        }
-
-        await OpenDnsPushPopupAsync(pushProvider.ProviderKey, _domain.Id, "dkim");
+        await ReviewAndOpenManagedPushAsync("dkim", pushProvider.ProviderKey, $"Failed to look up {DomainName}'s current DKIM records. Try again.");
     }
 
     private Snackbar? _dnsPushWaiting;
@@ -1830,6 +2142,12 @@ else
             case "setup-changed":
                 Snackbar.Add("DNS or setup settings changed after review. Review DNS setup again before publishing.", Severity.Warning);
                 break;
+            case "review-changed":
+                Snackbar.Add("DNS or settings changed after review. Review the DNS changes again before publishing.", Severity.Warning);
+                break;
+            case "invalid":
+                Snackbar.Add("The DNS push review expired or is no longer authorized. Review the changes again.", Severity.Warning);
+                break;
             case "setup-failed":
                 Snackbar.Add("DNS setup did not complete. Some changes may already be published, and a failed replacement can leave records missing or duplicated. Check every reviewed record in your DNS provider before retrying.",
                     Severity.Error, config => config.RequireInteraction = true);
@@ -1861,6 +2179,9 @@ else
             case "spf-changed":
                 Snackbar.Add("SPF changed since you opened the editor. Reopen it to start from the current record.", Severity.Warning);
                 break;
+            case "mx-changed":
+                Snackbar.Add("MX records changed since you opened the editor. Reopen it to start from the current records.", Severity.Warning);
+                break;
             case "spf-too-many-lookups":
                 Snackbar.Add("This record would need more than 10 DNS lookups, so it wasn't pushed.", Severity.Warning);
                 break;
@@ -1877,6 +2198,12 @@ else
             case "nothing-to-push":
                 Snackbar.Add("DNS already matches, so there was nothing to push.", Severity.Info);
                 break;
+            case "dkim-unconfigured":
+                Snackbar.Add("The DKIM records are no longer configured. Review the selectors again.", Severity.Warning);
+                break;
+            case "dkim-ambiguous":
+                Snackbar.Add("A selector has multiple TXT records. Resolve the conflicting records before pushing.", Severity.Warning);
+                break;
         }
     }
 
@@ -1884,7 +2211,7 @@ else
     public void OnDnsPushPopupBlocked() =>
         Snackbar.Add("Your browser blocked the pop-up. Allow pop-ups for this site and try again, or add the record manually.", Severity.Warning);
 
-    private sealed class SourceRow(string sourceIp, int volume, string spfResult, string dkimResult, string disposition, IReadOnlyList<DmarcPolicyOverrideType> overrideReasonTypes, IReadOnlyList<AuthDetailSummary> authDetails, string? inferredReason)
+    private sealed class SourceRow(string sourceIp, int volume, string spfResult, string dkimResult, string disposition, IReadOnlyList<DmarcPolicyOverrideType> overrideReasonTypes, IReadOnlyList<AuthDetailSummary> authDetails, string? inferredReason, string? forwarderInferredReason)
     {
         public string SourceIp { get; } = sourceIp;
         public int Volume { get; } = volume;
@@ -1894,6 +2221,7 @@ else
         public IReadOnlyList<DmarcPolicyOverrideType> OverrideReasonTypes { get; } = overrideReasonTypes;
         public IReadOnlyList<AuthDetailSummary> AuthDetails { get; } = authDetails;
         public string? InferredReason { get; } = inferredReason;
+        public string? ForwarderInferredReason { get; } = forwarderInferredReason;
         public string? Organization { get; set; }
         public string? Country { get; set; }
         public bool IsEnrichmentPending { get; set; } = true;
@@ -1910,9 +2238,9 @@ else
         // Prefer the receiver's own reason when it gave one; otherwise fall back to our
         // extrapolated explanation (marked "Inferred" so it's not mistaken for receiver-reported
         // data) rather than showing nothing at all.
-        public string ReasonSummary => OverrideReasonTypes.Count > 0
+        public string ReasonSummary(bool forwarder) => OverrideReasonTypes.Count > 0
             ? string.Join(", ", OverrideReasonTypes.Select(t => t.ToString()))
-            : InferredReason is { } inferred ? $"Inferred: {inferred}" : "";
+            : (forwarder ? ForwarderInferredReason : InferredReason) is { } inferred ? $"Inferred: {inferred}" : "";
 
         public string AuthDetailTooltip(DmarcAuthMechanism mechanism)
         {

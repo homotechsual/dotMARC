@@ -21,6 +21,7 @@ public sealed class DnsPushBatch
 
     public required string Provider { get; set; }
     public required string Target { get; set; }
+    public int? ScopeGroupId { get; set; }
     public DnsPushBatchStatus Status { get; set; }
     public DateTimeOffset CreatedUtc { get; set; }
 

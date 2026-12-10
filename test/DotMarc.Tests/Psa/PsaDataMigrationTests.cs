@@ -30,55 +30,30 @@ public sealed class PsaDataMigrationTests(PostgresContainerFixture fixture)
             {
                 await context.GetService<IMigrator>().MigrateAsync(MigrationBeforePsaTables);
 
-                // Inserted through EF, which writes every column the current model has. Columns added after this point in the
-                // history (SpfRangesJson, AlertRuleId) don't exist yet, so they are added here and dropped again before migrating
-                // on. The old Halo columns are set in SQL, because they leave the model in a later change.
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"SpfRangesJson\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" ADD COLUMN \"TargetDmarcPolicy\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" ADD COLUMN \"TargetDmarcSubdomainPolicy\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"TargetDmarcPolicy\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"TargetDmarcSubdomainPolicy\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"AdditionalRuaAddress\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"OverrideAdditionalRuaAddress\" boolean NOT NULL DEFAULT false");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" ADD COLUMN \"AdditionalRuaAddress\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" ADD COLUMN \"OverrideAdditionalRuaAddress\" boolean NOT NULL DEFAULT false");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"AlertEvents\" ADD COLUMN \"AlertRuleId\" integer");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"AlertEvents\" ADD COLUMN \"NotifiedUtc\" timestamp with time zone");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"AlertEvents\" ADD COLUMN \"EscalatedUtc\" timestamp with time zone");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"DmarcNonExistentSubdomainPolicy\" text");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"DmarcTesting\" boolean NOT NULL DEFAULT false");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"DmarcRecords\" text[] NOT NULL DEFAULT '{{}}'");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" ADD COLUMN \"DmarcProblems\" text[] NOT NULL DEFAULT '{{}}'");
-                var group = new Group { Name = "Client A" };
-                var domain = new Domain { Name = "contoso.io", FirstSeenUtc = DateTimeOffset.UtcNow };
-                var openAlert = new AlertEvent { DomainName = "contoso.io", AlertType = "MissedReport", Severity = "Warning", Title = "open", Message = "m" };
-                var resolvedAlert = new AlertEvent { DomainName = "contoso.io", AlertType = "MissedReport", Severity = "Warning", Title = "resolved", Message = "m", IsResolved = true };
-                var alertWithoutTicket = new AlertEvent { DomainName = "contoso.io", AlertType = "SpfMissing", Severity = "Warning", Title = "none", Message = "m" };
-                context.AddRange(group, domain, openAlert, resolvedAlert, alertWithoutTicket);
-                await context.SaveChangesAsync();
-                (groupId, domainId, openAlertId, resolvedAlertId) = (group.Id, domain.Id, openAlert.Id, resolvedAlert.Id);
-
-                await context.Database.ExecuteSqlRawAsync("UPDATE \"Groups\" SET \"HaloClientId\" = 7 WHERE \"Id\" = {0}", groupId);
-                await context.Database.ExecuteSqlRawAsync("UPDATE \"Domains\" SET \"HaloClientId\" = 9 WHERE \"Id\" = {0}", domainId);
-                await context.Database.ExecuteSqlRawAsync("UPDATE \"AlertEvents\" SET \"ExternalTicketProvider\" = 'HaloPSA', \"ExternalTicketId\" = '100' WHERE \"Id\" = {0}", openAlertId);
-                await context.Database.ExecuteSqlRawAsync("UPDATE \"AlertEvents\" SET \"ExternalTicketProvider\" = 'HaloPSA', \"ExternalTicketId\" = '101' WHERE \"Id\" = {0}", resolvedAlertId);
-
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"SpfRangesJson\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" DROP COLUMN \"TargetDmarcPolicy\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" DROP COLUMN \"TargetDmarcSubdomainPolicy\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"TargetDmarcPolicy\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"TargetDmarcSubdomainPolicy\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"AdditionalRuaAddress\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"OverrideAdditionalRuaAddress\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" DROP COLUMN \"AdditionalRuaAddress\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Groups\" DROP COLUMN \"OverrideAdditionalRuaAddress\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"AlertEvents\" DROP COLUMN \"AlertRuleId\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"AlertEvents\" DROP COLUMN \"NotifiedUtc\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"AlertEvents\" DROP COLUMN \"EscalatedUtc\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"DmarcNonExistentSubdomainPolicy\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"DmarcTesting\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"DmarcRecords\"");
-                await context.Database.ExecuteSqlRawAsync("ALTER TABLE \"Domains\" DROP COLUMN \"DmarcProblems\"");
+                await context.Database.ExecuteSqlRawAsync("""
+                    INSERT INTO "Groups" ("Name", "HaloClientId") VALUES ('Client A', 7);
+                    INSERT INTO "Domains" (
+                        "Name", "HaloClientId", "IsMonitored", "SortOrder", "FirstSeenUtc", "DmarcCheckStatus",
+                        "DkimCheckStatus", "DkimSelectors", "DmarcAuthorizationCheckStatus", "DnsProvider", "DnsNameservers",
+                        "MtaStsEnabled", "MtaStsMaxAgeSeconds", "MtaStsMode", "MtaStsMxHosts", "MtaStsStatus",
+                        "MxCheckStatus", "SpfCheckStatus", "TlsrptCheckStatus")
+                    VALUES (
+                        'contoso.io', 9, false, 0, NOW(), 'NotChecked',
+                        'NotConfigured', ARRAY[]::text[], 'NotChecked', 'NotChecked', ARRAY[]::text[],
+                        false, 604800, 'Testing', ARRAY[]::text[], 'NotConfigured',
+                        'NotChecked', 'NotChecked', 'NotChecked');
+                    INSERT INTO "AlertEvents" (
+                        "DomainName", "AlertType", "Severity", "Title", "Message", "IsResolved", "CreatedUtc",
+                        "ExternalTicketProvider", "ExternalTicketId")
+                    VALUES
+                        ('contoso.io', 'MissedReport', 'Warning', 'open', 'm', false, NOW(), 'HaloPSA', '100'),
+                        ('contoso.io', 'MissedReport', 'Warning', 'resolved', 'm', true, NOW(), 'HaloPSA', '101'),
+                        ('contoso.io', 'SpfMissing', 'Warning', 'none', 'm', false, NOW(), NULL, NULL);
+                    """);
+                groupId = await context.Database.SqlQueryRaw<int>("SELECT \"Id\" AS \"Value\" FROM \"Groups\" WHERE \"Name\" = 'Client A'").SingleAsync();
+                domainId = await context.Database.SqlQueryRaw<int>("SELECT \"Id\" AS \"Value\" FROM \"Domains\" WHERE \"Name\" = 'contoso.io'").SingleAsync();
+                openAlertId = await context.Database.SqlQueryRaw<int>("SELECT \"Id\" AS \"Value\" FROM \"AlertEvents\" WHERE \"Title\" = 'open'").SingleAsync();
+                resolvedAlertId = await context.Database.SqlQueryRaw<int>("SELECT \"Id\" AS \"Value\" FROM \"AlertEvents\" WHERE \"Title\" = 'resolved'").SingleAsync();
                 await context.Database.MigrateAsync();
             }
 
@@ -102,20 +77,23 @@ public sealed class PsaDataMigrationTests(PostgresContainerFixture fixture)
         await using (cleanup)
         {
             await using var context = CreateContext(connectionString);
-            await context.Database.MigrateAsync();
-            var group = new Group { Name = "Client A", PsaCompanyLinks = [new PsaCompanyLink { Psa = PsaKind.HaloPsa, CompanyId = "7", CompanyName = "Contoso" }, new PsaCompanyLink { Psa = PsaKind.ConnectWise, CompanyId = "250", CompanyName = "Contoso Ltd" }] };
-            var alert = new AlertEvent
-            {
-                DomainName = "contoso.io", AlertType = "MissedReport", Severity = "Warning", Title = "t", Message = "m",
-                Tickets = [new AlertTicket { Psa = PsaKind.HaloPsa, TicketId = "100", IsOpen = true }],
-            };
-            context.AddRange(group, alert);
-            await context.SaveChangesAsync();
+            await context.GetService<IMigrator>().MigrateAsync("20261006155634_RemoveHaloColumns");
+            await context.Database.ExecuteSqlRawAsync("""
+                INSERT INTO "Groups" ("Name") VALUES ('Client A');
+                INSERT INTO "PsaCompanyLinks" ("Psa", "GroupId", "CompanyId", "CompanyName")
+                SELECT 'HaloPsa', "Id", '7', 'Contoso' FROM "Groups" WHERE "Name" = 'Client A'
+                UNION ALL
+                SELECT 'ConnectWise', "Id", '250', 'Contoso Ltd' FROM "Groups" WHERE "Name" = 'Client A';
+                INSERT INTO "AlertEvents" ("DomainName", "AlertType", "Severity", "Title", "Message", "IsResolved", "CreatedUtc")
+                VALUES ('contoso.io', 'MissedReport', 'Warning', 't', 'm', false, NOW());
+                INSERT INTO "AlertTickets" ("AlertEventId", "Psa", "TicketId", "IsOpen", "CreatedUtc")
+                SELECT "Id", 'HaloPsa', '100', true, NOW() FROM "AlertEvents" WHERE "DomainName" = 'contoso.io';
+                """);
 
             await context.GetService<IMigrator>().MigrateAsync("20261006145346_AddPsaCompanyLinksAndAlertTickets");
 
-            var haloClientId = await context.Database.SqlQueryRaw<int?>("SELECT \"HaloClientId\" AS \"Value\" FROM \"Groups\" WHERE \"Id\" = {0}", group.Id).SingleAsync();
-            var ticketId = await context.Database.SqlQueryRaw<string>("SELECT \"ExternalTicketId\" AS \"Value\" FROM \"AlertEvents\" WHERE \"Id\" = {0}", alert.Id).SingleAsync();
+            var haloClientId = await context.Database.SqlQueryRaw<int?>("""SELECT "HaloClientId" AS "Value" FROM "Groups" WHERE "Name" = 'Client A'""").SingleAsync();
+            var ticketId = await context.Database.SqlQueryRaw<string>("""SELECT "ExternalTicketId" AS "Value" FROM "AlertEvents" WHERE "DomainName" = 'contoso.io'""").SingleAsync();
             Assert.Equal((7, "100"), (haloClientId, ticketId));
         }
     }

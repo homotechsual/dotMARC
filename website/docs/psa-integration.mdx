@@ -34,18 +34,20 @@ If a PSA's companies can't be loaded, the page says which PSA and why, and that 
 
 Ticket creation follows the alert rule's **Ticket mode** first: **Never open a ticket** suppresses it, **Always open a ticket** overrides the ticket switches but still needs a ready PSA connection and company mapping, and **Follow the ticket rules** uses the group/global settings below. See [Alert rules: Tickets](./alert-rules.mdx#tickets). Existing-open-ticket suppression still applies.
 
-Most domain alert types create tickets by default. Nameserver changes, new senders awaiting review and the three metric alert types do not; system alerts about API key expiry, client report failure and PSA connection loss also default to no tickets. To change the ticket rules, open **Manage > Alerts & PSA > Settings**. **Which alerts create tickets** lists each alert type with a switch, and applies to every PSA when the alert rule follows ticket rules. The alert is still recorded, and notification delivery still follows its destinations and quiet hours.
+An alert rule can also select which PSAs may receive its tickets, override ticket fields for each PSA, and set its own default and Group ticket decisions. Existing rules allow all PSAs after an upgrade and inherit their existing global and Group ticket settings.
+
+Most domain alert types create tickets by default. Nameserver changes, new senders awaiting review and the three metric alert types do not; system alerts about API key expiry, client report failure and PSA connection loss also default to no tickets. To change the shared defaults, open **Manage > Alerts & PSA > Settings**. **Which alerts create tickets** lists each alert type with a switch. Rules and groups can override it for each PSA. The alert is still recorded, and notification delivery still follows its destinations and quiet hours.
 
 A Group can override this for its own domains. On **Manage > Groups**, a Group linked to a company has a **Ticket rules** button. For each alert type choose *Use default* (follow the Settings tab of Alerts & PSA), *Always create tickets* or *Never create tickets*. A Group with overrides shows a badge such as "2 overrides".
 
 - For each PSA, the rules of the Group whose company the ticket goes to apply. Other Groups' rules are ignored for that PSA.
 - A domain with its own company set on **Manage > Domains** follows the Settings tab of Alerts & PSA for that PSA.
 
-Changing a rule affects alerts raised from then on. It doesn't create tickets for alerts that are already open, and it doesn't stop an existing ticket from closing when its alert resolves.
+Changing ticket timing affects alerts raised from then on. For a ticket already waiting, the ticket policy, PSA settings and company mapping are checked when delivery is attempted. Changes don't stop an existing ticket from closing when its alert resolves.
 
 ## What syncs, and what doesn't
 
-- **Alert fires:** a ticket is created in each PSA the domain is linked in (unless its alert type is turned off), using the alert's title and message, with the ticket settings you chose for that PSA.
+- **Alert fires:** eligible tickets are created immediately by default, or after the rule's delay or escalation. Each uses the alert's title and message and the ticket settings for that PSA.
 - **Alert resolves in dotMARC:** each of its open tickets is closed. If a PSA can't be reached, dotMARC keeps trying at each regular check until it succeeds.
 - **Ticket closed in the PSA:** the alert resolves in dotMARC. dotMARC checks its open tickets every few minutes (every 5 by default, set with the `Psa:PollIntervalMinutes` setting), and HaloPSA can also tell dotMARC straight away through its webhook. A policy or nameserver alert closed this way accepts the change, the same as acknowledging it.
 - **Ticket deleted in the PSA:** dotMARC stops checking it and leaves the alert open.
@@ -53,4 +55,6 @@ Changing a rule affects alerts raised from then on. It doesn't create tickets fo
 
 If the underlying problem is still there after a ticket is closed early, the next monitor cycle raises the alert again, with a new ticket. While an alert stays open past its cooldown, dotMARC records it again but doesn't open a second ticket in a PSA where the earlier one is still open.
 
-The **Alerts** page shows each alert's tickets: a filled chip is open, an outlined chip is closed, and where dotMARC knows the PSA's web address the chip links to the ticket.
+Each PSA's settings are read once per ticket polling cycle and reused for that cycle's ticket checks and closures. Settings changes take effect on the next cycle; ticket polling frequency and HaloPSA webhook handling are unchanged.
+
+The **Alerts** page shows each alert's tickets: a filled chip is open, an outlined chip is closed, and where dotMARC knows the PSA's web address the chip links to the ticket. It also shows pending and failed or uncertain ticket deliveries. Check the PSA before creating another ticket after a failure; dotMARC does not automatically retry an uncertain create.

@@ -40,15 +40,83 @@ public sealed class DmarcCheckCycleTests : IAsyncLifetime
         new(new FakeGraphMailboxClient(), context, NullLogger<PollingService>.Instance);
 
     [Fact]
-    public async Task NullSpfChecksPolicyWithoutRequiringReportingAuthorization()
+    public async Task OptionalReportingChecksPolicyWithoutRequiringUnusedReportingAuthorization()
     {
-        var domain = new Domain { Name = "parked.example", SpfCheckStatus = SpfCheckStatus.NullSpf };
+        var domain = new Domain { Name = "parked.example", RequireDmarcReporting = false, SpfCheckStatus = SpfCheckStatus.NullSpf };
         var checker = new FakeDmarcDnsChecker();
         await PollingService.RunSingleDmarcCheckAsync(domain, checker, "reports@example.com", CancellationToken.None);
         Assert.False(checker.ExpectsReports);
         await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, checker, "reports@example.com", CancellationToken.None);
         Assert.Empty(checker.AuthorizationCheckedDomains);
         Assert.Equal(DmarcAuthorizationCheckStatus.NotApplicable, domain.DmarcAuthorizationCheckStatus);
+    }
+
+    [Fact]
+    public async Task NullSpfKeepsReportingAndOptionalReportingStillChecksConfiguredExternalDestinations()
+    {
+        var domain = new Domain { Name = "sender.example", SpfCheckStatus = SpfCheckStatus.NullSpf };
+        var checker = new FakeDmarcDnsChecker { AuthorizationResult = new(DmarcAuthorizationCheckStatus.Missing, "Missing external authorization") };
+        await PollingService.RunSingleDmarcCheckAsync(domain, checker, "reports@example.com", default);
+        Assert.True(checker.ExpectsReports);
+        domain.RequireDmarcReporting = false;
+        domain.DmarcRecords = ["v=DMARC1; p=reject; rua=mailto:external@collector.example"];
+        await PollingService.RunSingleDmarcAuthorizationCheckAsync(domain, checker, "reports@example.com", default);
+        Assert.Single(checker.AuthorizationCheckedDomains);
+        Assert.Equal(DmarcAuthorizationCheckStatus.Missing, domain.DmarcAuthorizationCheckStatus);
+    }
+
+    [Fact]
+    public async Task AuthorizationRefreshesAfterANewerDmarcObservation()
+    {
+        await using var context = CreateContext();
+        context.Domains.Add(new Domain
+        {
+            Name = "contoso.io", DmarcRecords = ["v=DMARC1; p=reject; rua=mailto:reports@example.net"],
+            DmarcCheckedUtc = DateTimeOffset.UtcNow.AddMinutes(-1),
+            DmarcAuthorizationCheckedUtc = DateTimeOffset.UtcNow.AddHours(-1),
+            DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Ok
+        });
+        await context.SaveChangesAsync();
+        var checker = new FakeDmarcDnsChecker();
+        await CreateService(context).RunDmarcAuthorizationCheckCycleAsync(context, checker, "reports@example.net", CancellationToken.None);
+        Assert.Contains("contoso.io", checker.AuthorizationCheckedDomains);
+        await using var verify = CreateContext();
+        var domain = await verify.Domains.SingleAsync();
+        Assert.True(domain.DmarcAuthorizationCheckedUtc >= domain.DmarcCheckedUtc);
+    }
+
+    [Fact]
+    public async Task FailedAuthorizationAndTlsLookupsPreserveEvidenceAndAreRetried()
+    {
+        await using var context = CreateContext();
+        var old = DateTimeOffset.UtcNow.AddHours(-25);
+        context.Domains.Add(new Domain
+        {
+            Name = "contoso.io", DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Ok,
+            DmarcAuthorizationCheckedUtc = old, TlsrptCheckStatus = TlsrptCheckStatus.Ok, TlsrptCheckedUtc = old
+        });
+        await context.SaveChangesAsync();
+        var auth = new FakeDmarcDnsChecker { AuthorizationShouldThrow = true };
+        var tls = new FakeTlsrptDnsChecker { ShouldThrow = true };
+        var service = CreateService(context);
+        await service.RunDmarcAuthorizationCheckCycleAsync(context, auth, "reports@example.net", default);
+        await service.RunTlsrptCheckCycleAsync(context, tls, "reports@example.net", default);
+        await using (var verify = CreateContext())
+        {
+            var domain = await verify.Domains.SingleAsync();
+            Assert.Equal(DmarcAuthorizationCheckStatus.Ok, domain.DmarcAuthorizationCheckStatus);
+            Assert.Equal(TlsrptCheckStatus.Ok, domain.TlsrptCheckStatus);
+            Assert.NotNull(domain.DmarcAuthorizationCheckFailedUtc);
+            Assert.NotNull(domain.TlsrptCheckFailedUtc);
+        }
+        auth.AuthorizationShouldThrow = false;
+        tls.ShouldThrow = false;
+        await service.RunDmarcAuthorizationCheckCycleAsync(context, auth, "reports@example.net", default);
+        await service.RunTlsrptCheckCycleAsync(context, tls, "reports@example.net", default);
+        await using var final = CreateContext();
+        var refreshed = await final.Domains.SingleAsync();
+        Assert.Null(refreshed.DmarcAuthorizationCheckFailedUtc);
+        Assert.Null(refreshed.TlsrptCheckFailedUtc);
     }
 
     [Fact]
@@ -134,6 +202,7 @@ public sealed class DmarcCheckCycleTests : IAsyncLifetime
         Assert.Equal(DmarcCheckStatus.MissingOwnRecord, verifyDomain.DmarcCheckStatus);
         Assert.Equal("No TXT record found at _dmarc.contoso.io", verifyDomain.DmarcCheckDetail);
         Assert.Null(verifyDomain.DmarcCheckedUtc);
+        Assert.NotNull(verifyDomain.DmarcCheckFailedUtc);
     }
 
     [Fact]

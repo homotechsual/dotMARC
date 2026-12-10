@@ -1,5 +1,6 @@
 @using DotMarc.Data
 @using DotMarc.Graph
+@using DotMarc.Notifications
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
@@ -11,6 +12,8 @@
 @inject IAuthorizationService Authorization
 @inject ILogger<DashboardPolling> Logger
 
+@if (_canView)
+{
 <MudExpansionPanels Class="mt-4">
     <MudExpansionPanel @bind-Expanded="_expanded">
         <TitleContent>
@@ -45,6 +48,7 @@
         </ChildContent>
     </MudExpansionPanel>
 </MudExpansionPanels>
+}
 
 @code {
     private static RenderFragment LinkedText(string text) => @<span>
@@ -56,9 +60,15 @@
     </span>;
     private PollCycle? _last;
     private bool _busy;
+    private bool _canView;
     private bool _expanded;
     private IReadOnlyList<MailboxCheckResult> _checks = [];
-    protected override async Task OnInitializedAsync() => await LoadAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await Authentication.GetAuthenticationStateAsync()).User;
+        _canView = AlertRuleAccess.MayView(user) && (await Authorization.AuthorizeAsync(user, "LogsView")).Succeeded;
+        if (_canView) await LoadAsync();
+    }
     private async Task LoadAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync();
@@ -67,7 +77,8 @@
     }
     private async Task RunAsync(Func<Task> action)
     {
-        if (!(await Authorization.AuthorizeAsync((await Authentication.GetAuthenticationStateAsync()).User, "LogsView")).Succeeded)
+        var user = (await Authentication.GetAuthenticationStateAsync()).User;
+        if (!AlertRuleAccess.MayView(user) || !(await Authorization.AuthorizeAsync(user, "LogsView")).Succeeded)
         {
             Snackbar.Add("You no longer have permission to check polling.", Severity.Warning);
             return;

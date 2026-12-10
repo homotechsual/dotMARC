@@ -2,6 +2,8 @@ using System.Text.Json;
 using DotMarc.Audit;
 using DotMarc.Data;
 using DotMarc.Notifications;
+using DotMarc.Psa;
+using DotMarc.Reporting;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -70,6 +72,110 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
     // ---- Create ----
 
     [Fact]
+    public async Task DashboardSelectionIsStoredAuditedAndReset()
+    {
+        var input = Input() with { ShowOnDashboard = true };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using var context = CreateContext();
+        var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+        Assert.True(AlertRulePresentation.ToInput(rule).ShowOnDashboard);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, rule.Id, input with { ShowOnDashboard = false });
+        var psa = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.PsaConnectionLost);
+        Assert.True(psa.ShowOnDashboard);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, psa.Id, AlertRulePresentation.ToInput(psa) with { ShowOnDashboard = false });
+        await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, psa.Id);
+        Assert.True(psa.ShowOnDashboard);
+        Assert.Contains(await AuditAsync(AuditActions.AlertRuleChanged), entry => entry.Changes.Any(change => change.Field == "Show on dashboard"));
+    }
+
+    [Fact]
+    public async Task DashboardShowsOnlySelectedOpenAlertsInScopeAndDeduplicatesCopies()
+    {
+        await using var context = CreateContext();
+        var selected = await AlertRuleService.CreateAsync(context, TestActors.Admin, AlertTypes.MissedReport, Input() with { ShowOnDashboard = true });
+        var hidden = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        var psa = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.PsaConnectionLost);
+        var group = new Group { Name = "Visible group" };
+        context.Domains.Add(new Domain { Name = "allowed.example", Groups = [group] });
+        context.Domains.Add(new Domain { Name = "other.example" });
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        AlertEvent Event(AlertRule rule, string subject, string severity, int minutes, bool resolved = false) => new()
+        {
+            AlertRuleId = rule.Id, AlertType = rule.Kind, DomainName = subject, Severity = severity,
+            Title = subject, Message = "problem", CreatedUtc = now.AddMinutes(minutes), IsResolved = resolved
+        };
+        context.AlertEvents.AddRange(
+            Event(selected, "allowed.example", "Warning", -10), Event(selected, "allowed.example", "Warning", -1),
+            Event(selected, "other.example", "Critical", 0), Event(hidden, "allowed.example", "Critical", 0),
+            Event(selected, "resolved.example", "Critical", 0, true), Event(psa, "PSA connection", "Critical", -5));
+        await context.SaveChangesAsync();
+
+        Assert.Equal(["allowed.example"], await AlertAccess.Visible(context, [group.Id]).Select(alert => alert.DomainName).Distinct().ToListAsync());
+        Assert.Contains("PSA connection", await AlertAccess.Visible(context, []).Select(alert => alert.DomainName).ToListAsync());
+        var scoped = await DashboardRuleAlerts.LoadAsync(context, ["allowed.example", "resolved.example"], includeSystem: false);
+        Assert.Single(scoped);
+        Assert.Equal(now.AddMinutes(-1), scoped[0].CreatedUtc);
+        var unrestricted = await DashboardRuleAlerts.LoadAsync(context, ["allowed.example"], includeSystem: true);
+        Assert.Equal(["PSA connection", "allowed.example"], unrestricted.Select(alert => alert.DomainName));
+        Assert.Equal(["PSA connection"], DashboardRuleAlerts.ForDomains(unrestricted, new HashSet<string>()).Select(alert => alert.DomainName));
+
+        context.AlertEvents.Add(Event(psa, "allowed.example", "Critical", 0));
+        await context.SaveChangesAsync();
+        Assert.DoesNotContain(await AlertAccess.Visible(context, [group.Id]).ToListAsync(), alert => alert.AlertType == AlertTypes.PsaConnectionLost);
+        Assert.Single(await DashboardRuleAlerts.LoadAsync(context, ["allowed.example"], includeSystem: false));
+
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, selected.Id, Input() with { ShowOnDashboard = false });
+        Assert.Empty(await DashboardRuleAlerts.LoadAsync(context, ["allowed.example"], includeSystem: false));
+    }
+
+    [Fact]
+    public async Task MinimumDomainAgeRoundTripsAndResetRemovesIt()
+    {
+        var input = Input() with { MinimumDomainAgeDays = 7 };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using (var context = CreateContext())
+        {
+            var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+            Assert.Equal(7, AlertRulePresentation.ToInput(rule).MinimumDomainAgeDays);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, rule.Id, input with { MinimumDomainAgeDays = 30 });
+            var defaultRule = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.MissedReport);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, defaultRule.Id,
+                AlertRulePresentation.ToInput(defaultRule) with { MinimumDomainAgeDays = 7 });
+            await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, defaultRule.Id);
+        }
+        Assert.Equal(30, (await RulesOfAsync(AlertTypes.MissedReport)).Single(rule => rule.Id == created.Id).MinimumDomainAgeDays);
+        Assert.Null((await DefaultRuleAsync(AlertTypes.MissedReport)).MinimumDomainAgeDays);
+        Assert.Contains(await AuditAsync(AuditActions.AlertRuleChanged), entry => entry.Changes.Any(change => change.Field == "Minimum domain age (days)"));
+    }
+
+    [Fact]
+    public async Task TicketTimingIsStoredEditedAndReset()
+    {
+        var input = Input() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 30 };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using (var context = CreateContext())
+        {
+            var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+            Assert.Equal(AlertTicketTrigger.Delay, AlertRulePresentation.ToInput(rule).TicketTrigger);
+            Assert.Equal(30, rule.TicketDelayMinutes);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, rule.Id,
+                input with { TicketTrigger = AlertTicketTrigger.Escalation, EscalateAfterMinutes = 5 });
+        }
+        await using (var context = CreateContext())
+        {
+            var rule = await context.AlertRules.SingleAsync(candidate => candidate.Id == created.Id);
+            Assert.Equal(AlertTicketTrigger.Escalation, rule.TicketTrigger);
+            Assert.Null(rule.TicketDelayMinutes);
+            var defaultRule = await context.AlertRules.SingleAsync(candidate => candidate.DefaultKey == AlertTypes.MissedReport);
+            await AlertRuleService.UpdateAsync(context, TestActors.Admin, defaultRule.Id,
+                AlertRulePresentation.ToInput(defaultRule) with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 12 });
+            await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, defaultRule.Id);
+        }
+        Assert.Equal(AlertTicketTrigger.Immediate, (await DefaultRuleAsync(AlertTypes.MissedReport)).TicketTrigger);
+        Assert.Null((await DefaultRuleAsync(AlertTypes.MissedReport)).TicketDelayMinutes);
+    }
+
+    [Fact]
     public async Task Create_PutsTheRuleFirstInItsKind_AndAuditsIt()
     {
         var created = await CreateRuleAsync(AlertTypes.MissedReport, Input(parameters: new() { [AlertRuleParameterKeys.MissingDays] = "5" }));
@@ -97,6 +203,116 @@ public sealed class AlertRuleServiceTests : IAsyncLifetime
                 [AlertRuleParameterKeys.UnderReview] = "decided", [AlertRuleParameterKeys.UnderReviewDays] = "14"
             },
             stored);
+    }
+
+    [Fact]
+    public async Task Create_StoresSelectedTicketPsas()
+    {
+        var input = Input(parameters: new() { [AlertRuleParameterKeys.MissingDays] = "5" });
+        input = input with
+        {
+            TicketMode = AlertTicketMode.Always,
+            TicketPsaMode = AlertTicketPsaMode.Selected,
+            TicketPsaIds = [DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise]
+        };
+
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, input);
+        await using var verify = CreateContext();
+        var rule = await verify.AlertRules.Include(candidate => candidate.TicketPsas).SingleAsync(candidate => candidate.Id == created.Id);
+
+        Assert.Equal(AlertTicketPsaMode.Selected, rule.TicketPsaMode);
+        Assert.Equal([DotMarc.Psa.PsaKind.HaloPsa, DotMarc.Psa.PsaKind.ConnectWise], rule.TicketPsas.Select(link => link.Psa).OrderBy(psa => psa));
+    }
+
+    [Fact]
+    public async Task TicketOverrides_RoundTripThroughAnUnrelatedEdit_AndReset()
+    {
+        var options = new PsaTicketOverrides { Halo = new HaloTicketOverrides { PriorityId = 7 }, NinjaOne = new NinjaOneTicketOverrides { Priority = "HIGH" } };
+        var created = await CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketOverrides = options });
+        await using var context = CreateContext();
+        var saved = await context.AlertRules.SingleAsync(rule => rule.Id == created.Id);
+        var input = AlertRulePresentation.ToInput(saved);
+        Assert.Equal(options, input.TicketOverrides);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, saved.Id, input with { Enabled = false });
+        context.ChangeTracker.Clear();
+        Assert.Equal(options, AlertRulePresentation.ToInput(await context.AlertRules.SingleAsync(rule => rule.Id == saved.Id)).TicketOverrides);
+
+        var defaultRule = await context.AlertRules.SingleAsync(rule => rule.DefaultKey == AlertTypes.MissedReport);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, defaultRule.Id, AlertRulePresentation.ToInput(defaultRule) with { TicketOverrides = options });
+        await AlertRuleService.ResetToDefaultAsync(context, TestActors.Admin, defaultRule.Id);
+        Assert.Null((await context.AlertRules.SingleAsync(rule => rule.Id == defaultRule.Id)).TicketOverridesJson);
+    }
+
+    [Fact]
+    public async Task InvalidTicketOverrides_AreRejectedBeforeSaving()
+    {
+        var input = Input() with
+        {
+            TicketOverrides = new PsaTicketOverrides
+            {
+                Halo = new HaloTicketOverrides { PriorityId = -1 },
+                NinjaOne = new NinjaOneTicketOverrides { Priority = "invalid" },
+                SuperOps = new SuperOpsTicketOverrides { Category = " " }
+            }
+        };
+        var exception = await Assert.ThrowsAsync<AlertRuleValidationException>(() => CreateRuleAsync(AlertTypes.MissedReport, input));
+        Assert.Contains(exception.Problems, problem => problem.Contains("HaloPSA priority"));
+        Assert.Contains(exception.Problems, problem => problem.Contains("NinjaOne priority"));
+        Assert.Contains(exception.Problems, problem => problem.Contains("SuperOps category"));
+    }
+
+    [Fact]
+    public async Task TicketPolicy_RoundTripsAndRejectsAnUnknownNewGroup()
+    {
+        await using var context = CreateContext();
+        var group = new Group { Name = "Client A" };
+        context.Groups.Add(group);
+        await context.SaveChangesAsync();
+        var policy = new AlertTicketPolicyOverrides { Default = false, Groups = new() { [group.Id] = true } };
+        var created = await AlertRuleService.CreateAsync(context, TestActors.Admin, AlertTypes.MissedReport, Input() with { TicketPolicy = policy });
+        context.ChangeTracker.Clear();
+        var input = AlertRulePresentation.ToInput(await context.AlertRules.SingleAsync(rule => rule.Id == created.Id));
+        Assert.False(input.TicketPolicy!.Default);
+        Assert.True(input.TicketPolicy.Groups[group.Id]);
+        await AlertRuleService.UpdateAsync(context, TestActors.Admin, created.Id, input with { Name = "Renamed" });
+        context.ChangeTracker.Clear();
+        Assert.True(AlertRulePresentation.ToInput(await context.AlertRules.SingleAsync(rule => rule.Id == created.Id)).TicketPolicy!.Groups[group.Id]);
+
+        var invalid = Input("Another") with { TicketPolicy = new AlertTicketPolicyOverrides { Groups = new() { [int.MaxValue] = true } } };
+        var exception = await Assert.ThrowsAsync<AlertRuleValidationException>(() => AlertRuleService.CreateAsync(context, TestActors.Admin, AlertTypes.MissedReport, invalid));
+        Assert.Contains(exception.Problems, problem => problem.Contains("group chosen for ticket policy"));
+    }
+
+    [Fact]
+    public async Task TicketPolicy_IsValidatedWithoutProviderOverrides()
+    {
+        var policy = new AlertTicketPolicyOverrides { Groups = new() { [0] = true } };
+        var domainError = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketPolicy = policy }));
+        Assert.Contains(domainError.Problems, problem => problem.Contains("group IDs must be positive"));
+
+        var nonDomainError = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.ApiKeyExpiring, Input() with { TicketPolicy = new AlertTicketPolicyOverrides() }));
+        Assert.Contains(nonDomainError.Problems, problem => problem.Contains("only apply to domain alerts"));
+
+        var nullGroups = JsonSerializer.Deserialize<AlertTicketPolicyOverrides>("""{"Groups":null}""")!;
+        var nullError = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketPolicy = nullGroups }));
+        Assert.Contains(nullError.Problems, problem => problem.Contains("groups must be provided"));
+    }
+
+    [Fact]
+    public async Task TicketOverrides_RejectKnownClosedStatuses()
+    {
+        var overrides = new PsaTicketOverrides
+        {
+            NinjaOne = new NinjaOneTicketOverrides { NewStatusId = DotMarc.Psa.NinjaOne.NinjaOneOptions.ResolvedStatusId },
+            SuperOps = new SuperOpsTicketOverrides { NewStatus = "closed" }
+        };
+        var exception = await Assert.ThrowsAsync<AlertRuleValidationException>(() =>
+            CreateRuleAsync(AlertTypes.MissedReport, Input() with { TicketOverrides = overrides }));
+        Assert.Contains(exception.Problems, problem => problem.Contains("NinjaOne new ticket status"));
+        Assert.Contains(exception.Problems, problem => problem.Contains("SuperOps new ticket status"));
     }
 
     [Fact]

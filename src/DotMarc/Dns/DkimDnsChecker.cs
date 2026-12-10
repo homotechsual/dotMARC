@@ -41,6 +41,9 @@ public sealed class DkimDnsChecker : IDkimDnsChecker
 
             switch (expected?.Type)
             {
+                case null when live.TxtValues.Count > 1:
+                    mismatches.Add($"{selector} has multiple TXT records");
+                    break;
                 case null when live.DirectValue is null:
                     missing.Add(selector);
                     break;
@@ -56,21 +59,30 @@ public sealed class DkimDnsChecker : IDkimDnsChecker
                 case DkimRecordType.Cname when !string.Equals(cname, expected.Value, StringComparison.OrdinalIgnoreCase):
                     mismatches.Add($"{selector} points to {cname}, expected {expected.Value}");
                     break;
+                case DkimRecordType.Cname when live.TxtValues.Count > 1:
+                    mismatches.Add($"{selector}'s CNAME target has multiple TXT records");
+                    break;
                 case DkimRecordType.Cname when string.IsNullOrEmpty(DkimRecordValue.PublicKey(live.DirectValue ?? "")):
                     keyNotPublished.Add(selector);
+                    break;
+                case DkimRecordType.Txt when cname is not null:
+                    mismatches.Add($"{selector} is a CNAME, but a TXT record is expected");
+                    break;
+                case DkimRecordType.Txt when live.TxtValues.Count > 1:
+                    mismatches.Add($"{selector} has multiple TXT records");
                     break;
                 case DkimRecordType.Txt when live.DirectValue is null:
                     missing.Add(selector);
                     break;
-                case DkimRecordType.Txt when DkimRecordValue.PublicKey(live.DirectValue!) != DkimRecordValue.PublicKey(expected.Value):
-                    mismatches.Add($"{selector}'s key doesn't match the one stored in dotMARC");
+                case DkimRecordType.Txt when !DkimRecordValue.MatchesTxt(live.DirectValue!, expected.Value):
+                    mismatches.Add($"{selector}'s TXT record doesn't match the one stored in dotMARC");
                     break;
             }
         }
 
         if (unexpectedKeys.Count > 0)
             return new DkimCheckResult(DkimCheckStatus.UnexpectedSendingKey,
-                $"Null SPF declares no senders, but selector(s) {string.Join(", ", unexpectedKeys)} still publish a DKIM public key. Remove or revoke unused keys; do not publish replacement sending keys.");
+                $"This domain is explicitly configured not to send, but selector(s) {string.Join(", ", unexpectedKeys)} still publish a DKIM public key. Review sending intent before removing or revoking unused keys.");
 
         if (missing.Count > 0 || keyNotPublished.Count > 0)
         {

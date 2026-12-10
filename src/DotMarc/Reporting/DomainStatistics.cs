@@ -81,6 +81,9 @@ public static class DomainStatistics
                     authDetails,
                     overrideReasonTypes.Count == 0
                         ? InferFailureReason(disposition, spfResult, dkimResult, g.First().HeaderFrom, authDetails)
+                        : null,
+                    overrideReasonTypes.Count == 0
+                        ? InferFailureReason(disposition, spfResult, dkimResult, g.First().HeaderFrom, authDetails, forwarder: true)
                         : null);
             })
             .ToList();
@@ -93,7 +96,7 @@ public static class DomainStatistics
     /// reason, needs no extrapolation. Domain alignment here is a same-or-subdomain heuristic (not
     /// a strict RFC 7489 org-domain lookup, which would need a public suffix list), so treat the
     /// result as a best-effort explanation rather than an authoritative alignment verdict.</summary>
-    private static string? InferFailureReason(DispositionResult disposition, AuthResult spfResult, AuthResult dkimResult, string headerFrom, IReadOnlyList<AuthDetailSummary> authDetails)
+    private static string? InferFailureReason(DispositionResult disposition, AuthResult spfResult, AuthResult dkimResult, string headerFrom, IReadOnlyList<AuthDetailSummary> authDetails, bool forwarder = false)
     {
         if (disposition == DispositionResult.None || spfResult == AuthResult.Pass || dkimResult == AuthResult.Pass)
         {
@@ -105,7 +108,7 @@ public static class DomainStatistics
 
         return $"SPF: {ExplainMechanism(DmarcAuthMechanism.Spf, spfOutcome, headerFrom, authDetails)}. " +
                $"DKIM: {ExplainMechanism(DmarcAuthMechanism.Dkim, dkimOutcome, headerFrom, authDetails)}. " +
-               BuildRecommendation(spfOutcome, dkimOutcome, authDetails);
+               (forwarder ? $"Recommendation: {SenderDecisionPresentation.ForwarderGuidance}" : BuildRecommendation(spfOutcome, dkimOutcome, authDetails));
     }
 
     private static string ExplainMechanism(DmarcAuthMechanism mechanism, MechanismOutcome outcome, string headerFrom, IReadOnlyList<AuthDetailSummary> authDetails)
@@ -359,7 +362,7 @@ public static class DomainStatistics
 /// <summary>One source IP's aggregated activity within the report window. InferredReason is only
 /// populated when the receiver gave no override reason but the source still failed DMARC -
 /// see DomainStatistics.InferFailureReason.</summary>
-public sealed record SourceAggregate(string SourceIp, int Volume, AuthResult SpfResult, AuthResult DkimResult, DispositionResult Disposition, IReadOnlyList<DmarcPolicyOverrideType> OverrideReasonTypes, IReadOnlyList<AuthDetailSummary> AuthDetails, string? InferredReason);
+public sealed record SourceAggregate(string SourceIp, int Volume, AuthResult SpfResult, AuthResult DkimResult, DispositionResult Disposition, IReadOnlyList<DmarcPolicyOverrideType> OverrideReasonTypes, IReadOnlyList<AuthDetailSummary> AuthDetails, string? InferredReason, string? ForwarderInferredReason = null);
 
 /// <summary>One distinct (mechanism, domain, result) combination seen for a source in-window -
 /// deduplicated so a source failing the same way on every report doesn't repeat itself.</summary>

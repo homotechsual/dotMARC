@@ -1,11 +1,11 @@
 ---
 sidebar_position: 8.5
-description: Set the DMARC policy your domains should reach, system-wide, per group or per domain, and the sender baseline that every domain starts from.
+description: Define reusable domain expectations, resolve exceptions, and set estate-wide sender decisions.
 ---
 
 # Baselines
 
-**Baselines** (`/baselines`) hold the standards your domains are measured against. It opens **Domain** by default, for the DMARC policy every domain should reach, with **Sender** second for sending-service decisions across your estate. People who can access only Sender land on that tab instead. The old Sender baseline page at `/senders/baseline` still redirects to Sender, so existing bookmarks keep working.
+**Baselines** (`/baselines`) hold the standards your domains are measured against. **Domain** contains reusable mail expectations and DMARC targets; **Sender** contains decisions about sending services across your estate. People who can access only Sender land on that tab instead. The old Sender baseline page at `/senders/baseline` still redirects to Sender, so existing bookmarks keep working.
 
 ## Sender
 
@@ -23,7 +23,68 @@ Decisions change dotMARC's labels and alerts, not DNS or receiver enforcement. T
 
 ## Domain
 
-The Domain tab sets a **target DMARC policy**: the policy a domain should publish. dotMARC then shows which domains fall short, raises an alert for them, and can raise their records for you with the [DNS provider push](./dns-provider-push.mdx#dmarc-policy-and-your-target). Nothing changes until a target is set: with no target at any level there are no new alerts, no below-target counts, and pushes behave exactly as before.
+### Reusable domain baselines
+
+A domain baseline is a named set of expectations that can be shared by groups and domains. It can say whether sending or receiving is prohibited, a DMARC reporting destination is required, regular reports are expected, and which DMARC policy the domain should reach. Each setting can be **Unspecified**: that baseline then leaves the setting to another applicable source.
+
+Active, Parked and Alias are editable starting baselines. On a new, empty installation, all three require a DMARC report destination. Active expects regular reports; Parked and Alias do not. Active and Alias leave sending, receiving and the DMARC target unspecified. An alias can legitimately send or receive, so its name alone is not evidence that either is prohibited.
+
+On a new, empty installation, Parked prohibits sending and receiving, requires a report destination and targets DMARC reject (including subdomains). Assign it only to domains that should neither send nor receive mail. Not expecting regular reports avoids missing-report alerts; it does not prevent reports about abuse. The baseline expresses expectations and does not publish DNS or block mail.
+
+Upgrades do not change existing baseline definitions. Unrestricted baseline managers see a prompt when an original baseline differs from these recommendations. On **Baselines → Domain**, choose **Review** for each marked baseline. Apply the suggested settings or leave the current values unchanged, then preview and save your decision. The Parked recommendation replaces all of that baseline's settings except its name; the Active and Alias recommendation changes only the report-destination requirement. The preview shows affected domains and their before-and-after expectations. Domain overrides and other precedence rules still apply. The prompt clears as the decisions are saved and does not publish DNS.
+
+1. On **Baselines → Domain**, create or edit a reusable domain baseline. Review the affected domains and their before-and-after expectations before saving.
+2. Assign it in a group's **Baselines** section, on a domain's Overview, or to selected domains using the bulk action. A group assignment also applies to domains subsequently added to that group.
+3. Check **Mail expectations** and the domain baseline on Overview for each effective setting, its source, and any conflict. A domain can override a setting or restore inheritance without changing the shared baseline.
+
+Changing a definition affects domains that inherit from it. Existing domain overrides continue to win. A bulk baseline assignment preserves individual overrides.
+
+### How mail expectations are inherited
+
+Each sending, receiving, reporting-destination and regular-report expectation is resolved separately:
+
+<img src="/img/domain-baseline-inheritance.svg" alt="For each mail expectation, an explicit domain override wins, followed by its domain baseline. Otherwise, group baseline values must agree; disagreement is shown as a conflict and the existing domain setting remains in use. With no specified group value, the existing setting is used." />
+
+[Open the inheritance diagram full size](/img/domain-baseline-inheritance.svg).
+
+1. An explicit **domain override** wins.
+2. Otherwise, use the value in the domain's assigned baseline, if specified.
+3. Otherwise, compare values specified by its groups' baselines. If they agree, use that value; if they disagree, show a conflict and keep the existing domain setting in use until an administrator resolves it.
+4. If no baseline specifies the value, retain the existing domain setting.
+
+For example, one group can specify “no sending” while another leaves sending unspecified: the domain inherits “no sending.” If the second group instead specifies that sending is permitted, the domain has a sending conflict. The administrator can align the groups or set a domain override. The conflict is not proof that sending is permitted or prohibited.
+
+Regular-report expectations are separate from **monitoring**. Monitoring must be enabled for missing-report alerts; assigning or editing a baseline does not change it. “No sending” expresses intent used for checks and alerts, not a way to block mail or publish DNS. In particular, a null SPF record alone does not establish no-sending intent: a different Return-Path and aligned DKIM can support legitimate sending.
+
+The original Active, Parked and Alias system tags follow those baseline assignments and can be used in filters and alert-rule scopes; they cannot be edited or assigned manually. They identify the original presets even if a preset is renamed. User tags, including same-named tags, remain separate; tags do not determine expectations. Custom baselines do not create system tags.
+
+Baseline assignments and overrides require `BaselinesManage` and the same group scope as DMARC targets; editing shared definitions requires unrestricted baseline access. Domain mail-expectation overrides are also available to users with `DomainsEdit`. Changes are audited. The older Mail expectations presets do not assign baselines; the No sending preset also disables monitoring.
+
+The baseline, DNS check failure, baseline recommendation review and secure-score check failure migrations cannot be downgraded without losing data. To roll back, restore the older application and a database backup from before the upgrade.
+
+### Finding baseline drift
+
+On **Domains**, expand **Baseline drift** to compare expectations with the last saved DNS observations for the matching domains. The domain search and group, tag, assigned-baseline and other domain filters apply before counts are calculated. The baseline filter selects assignments on the domain or its accessible groups; individual overrides can still determine the effective expectation. A domain in several groups is counted once per comparison. Expand a count to see the domains, expectation source, observation time and details. Results include monitored and unmonitored domains.
+
+DMARC policy targets are minimum strengths: a stronger policy meets a weaker target. Missing `sp` follows `p`, missing `np` follows `sp`, and missing `pct` means 100. No-sending intent expects an exact null SPF at the domain name; no-receiving intent expects a sole null MX. Permitting sending or receiving does not require an SPF sender or a mail server. When reporting to dotMARC is required, the observed DMARC record must include the configured primary mailbox; an optional report destination is not a requirement to remove one.
+
+The view distinguishes a valid different value from **Missing**, **Invalid**, **Unknown**, **Stale**, **Lookup failed** and conflicting expectations. Unknown includes checks that have not run, older records without enough retained evidence, and an unconfigured reporting mailbox. DNS observations become stale after 48 hours; checks are normally due every 24 hours, leaving a day for polling and transient outages. A failed lookup is recorded separately from the last successful observation and does not erase it. Failures before this feature was installed cannot be reconstructed. Neither a stale result nor an unchecked result proves that a lookup failed or a domain complies.
+
+The existing DMARC target and SPF, MX and configured-selector DKIM health alerts use these same baseline comparisons where they apply. An unverified observation does not confirm or resolve a baseline-dependent alert; an administrator can still disable its rule or remove the target. Conflicting sending or receiving expectations do not establish which intent applies. These alerts retain their normal rule scope and confirmation recheck. Other drift comparisons, including individual DMARC record overrides, are shown in the drift view and score but do not have a separate baseline-drift alert.
+
+### Baseline security score
+
+Dashboard scores the monitored domains in the current authorised scope and filters: domains meeting every configured check divided by monitored domains. Unmonitored domains are excluded. A domain with no applicable checks is unassessed, not healthy; unknown, stale, lookup-failed and conflicting checks also prevent a pass. With no monitored domains, no percentage is shown. Domains are counted once even when they belong to multiple groups.
+
+The score uses the same DMARC policy, no-sending SPF, no-receiving MX and required reporting comparisons as baseline drift. It also checks configured DKIM selectors and, when MTA-STS hosting is enabled and receiving is not prohibited, MTA-STS hosting and TLS reporting. No-sending domains check known DKIM selectors for absence or revocation, not a valid sending key. Unconfigured selectors are not assessed: dotMARC cannot prove that other selectors do not exist. Permitting sending or receiving does not by itself require DKIM selectors or MTA-STS. Policy strength is not assessed without a DMARC target; the score shows how many domains lack one.
+
+For required reporting, the saved record must contain the current primary mailbox and its reporting authorization must be checked against the current saved record. An aggregate authorization failure involving several destinations cannot identify which one failed, so it is unverified rather than attributed to the primary mailbox. DNS evidence older than 48 hours is stale. New lookup failures for the scored checks are recorded separately from the last successful observation; older failures cannot be reconstructed. Changing selectors, their expected records or MTA-STS configuration requires a fresh check.
+
+The distribution groups domains by confirmed unmet checks: healthy, one issue, two or more issues, or needs checking with no confirmed issue. The separate unverified count can overlap the issue categories. Select a category to inspect its domains and evidence. Traffic, sender decisions, alert deliveries and missing-report alerts do not affect the score. It describes only configured checks, not complete security or a guarantee of protection.
+
+### DMARC policy targets
+
+The **target DMARC policy** is the policy a domain should publish. dotMARC shows which domains fall short, raises an alert for them, and can raise their records with the [DNS provider push](./dns-provider-push.mdx#dmarc-policy-and-your-target). Saving a baseline or target does not publish DNS. With no target at any level there are no new below-target alerts or counts.
 
 The page follows **Set the defaults → Add exceptions only where needed → Review and resolve gaps**:
 
@@ -61,7 +122,7 @@ A target can be set at three levels, and each is optional.
 | Group | Every domain in the group. | The Domain tab, or **Domain baseline** on the Groups page. |
 | Domain | One domain. | The target card on the domain's page. The Domain tab lists these overrides and links to them. |
 
-For each domain dotMARC uses the first of these that applies: the domain's own target, then the strictest target among its groups, then the system target. If none is set, the domain has no target and is never reported as below it.
+For each domain dotMARC uses the first of these that applies: its explicit target, its assigned baseline's target, the strictest target among its groups, then the system target. For each group, an explicit group target takes precedence over that group's baseline target. If none is set, the domain has no target and is never reported as below it.
 
 :::warning Strictest group wins
 A domain can be in more than one group. When it is, and it has no target of its own, it uses the **strictest** of its groups' targets, compared separately for `p` and `sp`.
@@ -101,7 +162,7 @@ The Domain tab shows how many domains are below target and how many need checkin
 
 ### The alert
 
-**DMARC policy below target** is raised for a domain that is below its target, and closes when the domain meets it again or the target is removed. It is a kind of alert with its own [rule](./alert-rules.mdx#dmarc-policy-below-target), enabled by default, and it does not open a PSA ticket by default, because it reports a standing posture rather than a breakage, and setting a target for many domains at once should not flood your PSA. It never fires without a target. While the DMARC record is missing or unreadable the **DMARC record broken** alert covers the domain, so this one stays quiet (a record that is broken but still readable raises both alerts), though the domain still counts as below target on the Domain tab and in the filter. See [DNS health alerts](./alerts.mdx#dns-health-alerts).
+**DMARC policy below target** is raised for a domain that is below its target, and closes when the domain meets it again or the target is removed. It is a kind of alert with its own [rule](./alert-rules.mdx#dmarc-policy-below-target), enabled by default, and it does not open a PSA ticket by default, because it reports a standing posture rather than a breakage, and setting a target for many domains at once should not flood your PSA. It never fires without a target. While the DMARC record is missing or invalid the **DMARC record broken** alert covers the domain; the target alert is neither raised nor resolved until the policy can be assessed again. The Domain tab and filter use their own target status. See [DNS health alerts](./alerts.mdx#dns-health-alerts).
 
 ### Raising records with the push
 

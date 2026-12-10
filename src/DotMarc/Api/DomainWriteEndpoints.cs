@@ -139,6 +139,9 @@ public static class DomainWriteEndpoints
         }
 
         var distinctIds = requestedIds.Distinct().ToList();
+        if (await context.Tags.AnyAsync(tag => distinctIds.Contains(tag.Id) && tag.SystemIntentProfile != null
+            && !tag.Domains.Any(domain => domain.Id == id.Value), cancellationToken))
+            return ApiProblems.Validation("tagIds", "System-owned intent tags cannot be assigned directly.");
         var existingIds = await context.Tags.Where(tag => distinctIds.Contains(tag.Id)).Select(tag => tag.Id).ToListAsync(cancellationToken);
         var missingIds = distinctIds.Except(existingIds).ToList();
         if (missingIds.Count > 0)

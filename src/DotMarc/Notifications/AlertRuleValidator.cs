@@ -24,7 +24,15 @@ public sealed record AlertRuleInput(
     int? QuietEndMinutes = null,
     bool QuietIgnoredForCritical = true,
     int? EscalateAfterMinutes = null,
-    IReadOnlyList<int>? EscalationDestinationIds = null);
+    IReadOnlyList<int>? EscalationDestinationIds = null,
+    AlertTicketPsaMode TicketPsaMode = AlertTicketPsaMode.All,
+    IReadOnlyList<DotMarc.Psa.PsaKind>? TicketPsaIds = null,
+    DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
+    AlertTicketPolicyOverrides? TicketPolicy = null,
+    AlertTicketTrigger TicketTrigger = AlertTicketTrigger.Immediate,
+    int? TicketDelayMinutes = null,
+    int? MinimumDomainAgeDays = null,
+    bool ShowOnDashboard = false);
 
 /// <summary>Checks a rule against its kind's description. Every problem is a sentence that names the field, so a person can fix it
 /// without guessing; all problems are returned, not just the first.</summary>
@@ -33,6 +41,7 @@ public static class AlertRuleValidator
     public const int MaxNameLength = 200;
     public const int MaxCooldownMinutes = 10080;
     public const int MaxAutoCloseDays = 365;
+    public const int MaxMinimumDomainAgeDays = 3650;
     public const int MinEscalateAfterMinutes = 5;
     public const int MaxEscalateAfterMinutes = 10080;
 
@@ -76,10 +85,57 @@ public static class AlertRuleValidator
             }
         }
 
+        if (input.MinimumDomainAgeDays is { } minimumAge)
+        {
+            if (!definition.HasDomainScope)
+                problems.Add("Minimum domain age only applies to domain alerts.");
+            else if (minimumAge is < 1 or > MaxMinimumDomainAgeDays)
+                problems.Add($"Minimum domain age must be from 1 to {MaxMinimumDomainAgeDays} days.");
+        }
+
         problems.AddRange(QuietHoursProblems(input));
         if (input.EscalateAfterMinutes is { } escalateAfter && (escalateAfter < MinEscalateAfterMinutes || escalateAfter > MaxEscalateAfterMinutes))
         {
             problems.Add($"Escalate after must be from {MinEscalateAfterMinutes} to {MaxEscalateAfterMinutes} minutes.");
+        }
+
+        if (!Enum.IsDefined(input.TicketPsaMode))
+        {
+            problems.Add("Ticket PSA mode must be All or Selected.");
+        }
+        if (!Enum.IsDefined(input.TicketTrigger))
+        {
+            problems.Add("Ticket timing must be immediate, delayed or on escalation.");
+        }
+        if (input.TicketTrigger == AlertTicketTrigger.Delay && input.TicketDelayMinutes is not (>= 1 and <= MaxCooldownMinutes))
+        {
+            problems.Add($"Ticket delay must be from 1 to {MaxCooldownMinutes} minutes.");
+        }
+        if (input.TicketTrigger == AlertTicketTrigger.Escalation && input.EscalateAfterMinutes is null)
+        {
+            problems.Add("Ticket creation on escalation requires an escalation time.");
+        }
+        if (!definition.HasDomainScope && input.TicketTrigger != AlertTicketTrigger.Immediate)
+        {
+            problems.Add("Ticket timing only applies to domain alerts.");
+        }
+        if (input.TicketPsaIds is { } psaIds && psaIds.Any(psa => !Enum.IsDefined(psa)))
+        {
+            problems.Add("A selected ticket PSA is not a known PSA.");
+        }
+        if (input.TicketOverrides is { } ticketOverrides)
+        {
+            problems.AddRange(ticketOverrides.Problems());
+            if (!definition.HasDomainScope)
+            {
+                problems.Add("Ticket overrides only apply to domain alerts.");
+            }
+        }
+        if (input.TicketPolicy is { } ticketPolicy)
+        {
+            if (!definition.HasDomainScope) problems.Add("Ticket policy overrides only apply to domain alerts.");
+            if (ticketPolicy.Groups is null) problems.Add("Ticket policy groups must be provided.");
+            else if (ticketPolicy.Groups.Keys.Any(id => id <= 0)) problems.Add("Ticket policy group IDs must be positive.");
         }
 
         foreach (var (key, value) in input.Parameters)

@@ -21,6 +21,7 @@ host="${host#http://}"
 host="${host%%/*}"
 project_id="$2"
 redirect_uri="https://${host}/dns-push/google-cloud-dns/callback"
+discovery_redirect_uri="https://${host}/dns-discovery/google-cloud-dns/callback"
 
 command -v gcloud >/dev/null || { echo "The gcloud CLI isn't installed. Google Cloud Shell has it ready to use." >&2; exit 1; }
 gcloud projects describe "$project_id" --format="value(projectId)" >/dev/null \
@@ -38,13 +39,15 @@ The rest is in the Google Cloud console, as gcloud can't create this kind of OAu
 1. Consent screen (skip if it's already set up):
    $console/branding?project=$project_id
 
-2. Data access: add these two scopes:
+2. Data access: add these scopes:
    https://www.googleapis.com/auth/ndev.clouddns.readwrite
+   https://www.googleapis.com/auth/ndev.clouddns.readonly
    https://www.googleapis.com/auth/cloudplatformprojects.readonly
    $console/scopes?project=$project_id
 
-3. Clients: create a client, type Web application, with this authorized redirect URI:
+3. Clients: create a client, type Web application, with these authorized redirect URIs:
    $redirect_uri
+   $discovery_redirect_uri
    $console/clients/create?project=$project_id
 
 4. Audience: while the app is in Testing, add the accounts that will push as test users. Anyone else needs the

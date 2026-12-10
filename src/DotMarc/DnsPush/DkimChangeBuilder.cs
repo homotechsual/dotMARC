@@ -1,3 +1,4 @@
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Dns;
 
@@ -29,12 +30,18 @@ public sealed class DkimChangeBuilder(ITxtRecordLookup txtLookup) : IDnsChangeBu
     {
         var domain = request.Domain;
         var changes = new List<DnsRecordChange>();
-        foreach (var record in domain.DkimRecords.Where(record => domain.DkimSelectors.Contains(record.Selector, StringComparer.OrdinalIgnoreCase)))
+        var selectors = DkimSelectorResolver.Resolve(domain);
+        var records = domain.DkimRecords.Where(record => selectors.Contains(record.Selector, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (records.Count == 0) return DnsChangePlan.Refuse("dkim-unconfigured");
+        foreach (var record in records)
         {
             var name = $"{record.Selector}._domainkey.{domain.Name}";
             var live = await txtLookup.LookupWithCnameAsync(name, cancellationToken).ConfigureAwait(false);
             var cname = live.DelegatedToCname?.TrimEnd('.');
             var zone = request.DomainZone!;
+
+            if (cname is null && live.TxtValues.Count > 1)
+                return DnsChangePlan.Refuse("dkim-ambiguous");
 
             if (record.RecordType == DkimRecordType.Cname)
             {
@@ -57,7 +64,7 @@ public sealed class DkimChangeBuilder(ITxtRecordLookup txtLookup) : IDnsChangeBu
             {
                 changes.Add(new DnsRecordChange(DnsRecordChangeKind.Create, "TXT", name, record.Value, null, zone));
             }
-            else if (DkimRecordValue.PublicKey(live.DirectValue) != DkimRecordValue.PublicKey(record.Value))
+            else if (!DkimRecordValue.MatchesTxt(live.DirectValue, record.Value))
             {
                 changes.Add(new DnsRecordChange(DnsRecordChangeKind.Merge, "TXT", name, record.Value, live.DirectValue, zone));
             }

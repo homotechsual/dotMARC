@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Notifications;
 using DotMarc.Reporting;
 using DotMarc.Tests.Internal;
@@ -41,8 +42,6 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
             Enabled = enabled,
-            TeamsEnabled = true,
-            TeamsWebhookUrl = "https://example.test/webhook",
             CooldownMinutes = cooldownMinutes
         });
 
@@ -75,7 +74,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         context.Domains.Add(new Domain
         {
             Name = name,
-            IsMonitored = true,
+            IsMonitored = false,
+            SendingProhibited = true,
             FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
             LastReportReceivedUtc = null,
             SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -115,6 +115,72 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         domain.Reports.Add(report);
         context.Domains.Add(domain);
         await context.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task GroupBaselineNoSendingRaisesAndMaintainsUnexpectedActivityForUnmonitoredDomain()
+    {
+        await SeedSettingsAsync();
+        await using (var setup = CreateContext())
+        {
+            var baseline = new DomainBaseline { Name = "No sending", SendingProhibited = true };
+            setup.Domains.Add(new Domain
+            {
+                Name = "baseline.example", IsMonitored = false, FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
+                LastReportReceivedUtc = DateTimeOffset.UtcNow, Groups = [new Group { Name = "Client", DomainBaseline = baseline }]
+            });
+            await setup.SaveChangesAsync();
+        }
+
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(),
+            CreateNoOpPsaTicketService(), NullLogger<AlertingService>.Instance);
+        await service.FlagUnexpectedActivityForNullRoutedDomainAsync("baseline.example", new ReasonBreakdown(0, 0, 0, 0));
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+            Assert.False((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)).IsResolved);
+
+        await using (var update = CreateContext())
+        {
+            var domain = await update.Domains.SingleAsync();
+            domain.SendingProhibitedOverride = false;
+            await update.SaveChangesAsync();
+        }
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+            Assert.True((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.UnexpectedActivityOnNullRoutedDomain)).IsResolved);
+    }
+
+    [Fact]
+    public async Task ChangingGroupProfileResolvesMissingReportWithoutUnmonitoringTheDomain()
+    {
+        await SeedSettingsAsync();
+        int groupId;
+        await using (var setup = CreateContext())
+        {
+            var group = new Group { Name = "Example", IntentProfile = DomainIntentProfile.Active };
+            setup.Domains.Add(new Domain
+            {
+                Name = "profile.example", IsMonitored = true, FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
+                Groups = [group], SpfCheckStatus = SpfCheckStatus.NullSpf
+            });
+            await setup.SaveChangesAsync();
+            groupId = group.Id;
+        }
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString), new FakeAlertWebhookClient(), CreateNoOpPsaTicketService(), NullLogger<AlertingService>.Instance);
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+            Assert.False((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.MissedReport)).IsResolved);
+
+        await using (var update = CreateContext())
+            Assert.True(await DomainIntentProfileService.SetGroupAsync(update, TestActors.Admin, groupId, DomainIntentProfile.Parked));
+        await service.CheckPinnedDomainsAsync();
+        await using (var verify = CreateContext())
+        {
+            Assert.True((await verify.AlertEvents.SingleAsync(alert => alert.AlertType == AlertTypes.MissedReport)).IsResolved);
+            var domain = await verify.Domains.SingleAsync();
+            Assert.True(domain.IsMonitored);
+            Assert.Equal(SpfCheckStatus.NullSpf, domain.SpfCheckStatus);
+        }
     }
 
     [Fact]
@@ -205,8 +271,10 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         Assert.Empty(verifyContext.AlertEvents);
     }
 
-    [Fact]
-    public async Task CheckPinnedDomainsAsync_ResolvesStaleMissedReportAlert_ForADomainThatBecameNullRouted()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CheckPinnedDomainsAsync_ResolvesStaleMissedReportAlert_WhenRegularReportsAreTurnedOff(bool sendingProhibited)
     {
         await SeedSettingsAsync();
         await using (var context = CreateContext())
@@ -214,7 +282,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
             context.Domains.Add(new Domain
             {
                 Name = "contoso.io",
-                IsMonitored = true,
+                IsMonitored = false,
+                SendingProhibited = sendingProhibited,
                 FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
                 LastReportReceivedUtc = null,
                 SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -239,6 +308,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         var alert = await verify.AlertEvents.SingleAsync();
         Assert.True(alert.IsResolved);
         Assert.NotNull(alert.ResolvedUtc);
+        if (!sendingProhibited)
+            Assert.Empty(await verify.DomainAlertStates.ToListAsync());
     }
 
     [Fact]
@@ -250,7 +321,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
             context.Domains.Add(new Domain
             {
                 Name = "contoso.io",
-                IsMonitored = true,
+                IsMonitored = false,
+                SendingProhibited = true,
                 FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
                 LastReportReceivedUtc = DateTimeOffset.UtcNow.AddDays(-5),
                 SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -286,7 +358,8 @@ public sealed class AlertingServiceTests : IAsyncLifetime
             context.Domains.Add(new Domain
             {
                 Name = "contoso.io",
-                IsMonitored = true,
+                IsMonitored = false,
+                SendingProhibited = true,
                 FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10),
                 LastReportReceivedUtc = DateTimeOffset.UtcNow.AddHours(-1),
                 SpfCheckStatus = SpfCheckStatus.NullSpf
@@ -317,6 +390,7 @@ public sealed class AlertingServiceTests : IAsyncLifetime
     public async Task FlagUnexpectedActivityForNullRoutedDomainAsync_CreatesAnAlert()
     {
         await SeedSettingsAsync();
+        await SeedNullRoutedDomainAsync("contoso.io");
         var fakeNotifier = new FakeAlertWebhookClient();
         var service = new AlertingService(new FakeDbContextFactory(_connectionString), fakeNotifier, CreateNoOpPsaTicketService(), NullLogger<AlertingService>.Instance);
 
@@ -326,7 +400,7 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         var alert = await verify.AlertEvents.SingleAsync();
         Assert.Equal("UnexpectedActivityOnNullRoutedDomain", alert.AlertType);
         Assert.Equal("contoso.io", alert.DomainName);
-        Assert.Contains("null-routed", alert.Message);
+        Assert.Contains("explicitly configured not to send", alert.Message);
         Assert.Equal(1, fakeNotifier.CallCount);
     }
 
@@ -561,7 +635,7 @@ public sealed class AlertingServiceTests : IAsyncLifetime
         public Task<int> GetTicketStatusAsync(HaloPsaSettings settings, int ticketId, CancellationToken cancellationToken = default) => Task.FromResult(9);
         public Task CloseTicketAsync(HaloPsaSettings settings, string ticketId, string note, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default)
+        public Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default, DotMarc.Psa.HaloTicketOverrides? overrides = null)
         {
             CreateCallCount++;
             return Task.FromResult("9000");

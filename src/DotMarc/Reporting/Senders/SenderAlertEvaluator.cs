@@ -130,7 +130,8 @@ public static class SenderAlertMessages
         {
             var plural = fresh.Count != 1;
             sentences.Add($"{domainName} has {fresh.Count} new sender{(plural ? "s" : "")} that nobody has reviewed: {List(fresh)}. " +
-                          $"Open the domain's Sources tab and mark {(plural ? "each one" : "it")} Authorised, Unauthorised or Under review.");
+                          $"Open the domain's Sources tab and mark {(plural ? "each one" : "it")} Authorised, Unauthorised or Under review. " +
+                          "A source IP can also be marked Forwarder.");
         }
 
         if (lingering.Count > 0)

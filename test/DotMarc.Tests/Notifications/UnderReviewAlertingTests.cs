@@ -41,7 +41,7 @@ public sealed class UnderReviewAlertingTests(PostgresContainerFixture fixture)
             await using (var context = new DotMarcDbContext(options))
             {
                 await context.Database.MigrateAsync();
-                await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings { Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook" });
+                await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings { Enabled = true });
                 await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
                 var stacked = new AlertRule
                 {

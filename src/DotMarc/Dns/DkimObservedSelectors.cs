@@ -8,13 +8,13 @@ public sealed record DkimObservedSelector(string Selector, long MessageCount, Da
 public static class DkimObservedSelectors
 {
     public static async Task<IReadOnlyList<DkimObservedSelector>> GetAsync(
-        DotMarcDbContext context, int domainId, CancellationToken cancellationToken = default)
+        DotMarcDbContext context, int domainId, IReadOnlyCollection<int> scopedGroupIds, CancellationToken cancellationToken = default)
     {
         var domain = await context.Domains.Where(domain => domain.Id == domainId)
             .Select(domain => domain.Name).SingleAsync(cancellationToken).ConfigureAwait(false);
         var signingDomain = domain.TrimEnd('.').ToLowerInvariant();
         var observations = await context.ReportRecordAuthDetails.AsNoTracking()
-            .Where(detail => detail.ReportRecord.Report.DomainId == domainId
+            .Where(detail => (scopedGroupIds.Count == 0 || detail.ReportRecord.Report.Domain.Groups.Any(group => scopedGroupIds.Contains(group.Id)))
                 && detail.Mechanism == DmarcAuthMechanism.Dkim && detail.Selector != null
                 && detail.Domain.Trim().TrimEnd('.').ToLower() == signingDomain)
             .Select(detail => new

@@ -1,4 +1,5 @@
 using DotMarc.Audit;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Psa;
 using DotMarc.Tests.Internal;
@@ -37,6 +38,100 @@ public sealed class DomainManagementServiceTests : IAsyncLifetime
             .UseNpgsql(_connectionString)
             .Options;
         return new DotMarcDbContext(options);
+    }
+
+    [Theory]
+    [InlineData(DomainMailPreset.NoSending, true, false, false)]
+    [InlineData(DomainMailPreset.NoReceiving, false, true, true)]
+    [InlineData(DomainMailPreset.NoEmail, true, true, false)]
+    public void MailPresetsApplyOnlyTheirIntendedExpectations(DomainMailPreset preset, bool noSending, bool noReceiving, bool regularReports)
+    {
+        var domain = new Domain { Name = "example.com", IsMonitored = true, RequireDmarcReporting = true,
+            SpfCheckStatus = SpfCheckStatus.Ok, MxCheckStatus = MxCheckStatus.Ok };
+        DomainMailPresets.Apply(domain, preset);
+        Assert.Equal(noSending, domain.SendingProhibited);
+        Assert.Equal(noReceiving, domain.ReceivingProhibited);
+        Assert.Equal(regularReports, domain.IsMonitored);
+        Assert.True(domain.RequireDmarcReporting);
+        Assert.Equal(SpfCheckStatus.Ok, domain.SpfCheckStatus);
+        Assert.Equal(MxCheckStatus.Ok, domain.MxCheckStatus);
+    }
+
+    [Fact]
+    public async Task MailExpectationsPersistIndependentlyAndInvalidateAffectedChecksWithAnAudit()
+    {
+        await using var db = CreateContext();
+        var domain = new Domain { Name = "example.com", SendingProhibited = true, RequireDmarcReporting = false, SpfCheckStatus = SpfCheckStatus.NullSpf,
+            DkimCheckStatus = DkimCheckStatus.Ok, DkimCheckedUtc = DateTimeOffset.UtcNow,
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = DateTimeOffset.UtcNow };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        await DomainManagementService.SetMailExpectationsAsync(db, TestActors.Admin, domain.Id, false, true, true, true);
+        await using var verify = CreateContext();
+        var saved = await verify.Domains.SingleAsync();
+        Assert.False(saved.SendingProhibited);
+        Assert.True(saved.ReceivingProhibited);
+        Assert.True(saved.RequireDmarcReporting);
+        Assert.True(saved.IsMonitored);
+        Assert.Null(saved.DkimCheckedUtc);
+        Assert.Null(saved.DmarcCheckedUtc);
+        Assert.Equal(SpfCheckStatus.NullSpf, saved.SpfCheckStatus);
+        Assert.Contains(await verify.AuditEntries.ToListAsync(), entry => entry.Action == AuditActions.DomainMailExpectationsChanged);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task MailExpectationsPreserveReportOverrideWhenUpdateIsNotRequested(bool? existingOverride)
+    {
+        await using var db = CreateContext();
+        var domain = new Domain { Name = "preserve.example", IntentProfile = DomainIntentProfile.Parked,
+            IsMonitored = true, ExpectRegularReportsOverride = existingOverride };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+
+        await DomainManagementService.SetMailExpectationsAsync(db, TestActors.Admin, domain.Id, false, false, true, false,
+            expectRegularReportsOverride: existingOverride == true ? false : true);
+
+        await db.Entry(domain).ReloadAsync();
+        Assert.Equal(existingOverride, domain.ExpectRegularReportsOverride);
+        Assert.Equal(DomainIntentProfile.Parked, domain.IntentProfile);
+        Assert.False(domain.IsMonitored);
+        var entry = await db.AuditEntries.SingleAsync();
+        Assert.Contains(new AuditFieldChange("Monitoring enabled", "Yes", "No"), entry.Changes);
+        Assert.DoesNotContain(entry.Changes, change => change.Field == "Regular reports override");
+    }
+
+    [Theory]
+    [InlineData(null, true, true, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, null, false, true)]
+    public async Task MailExpectationsExplicitlySetAndClearReportOverrideWithAnIndependentAudit(
+        bool? existingOverride, bool? updatedOverride, bool wasMonitored, bool monitored)
+    {
+        await using var db = CreateContext();
+        var checkedUtc = DateTimeOffset.UtcNow;
+        var domain = new Domain { Name = "override.example", IntentProfile = DomainIntentProfile.Alias,
+            IsMonitored = wasMonitored, ExpectRegularReportsOverride = existingOverride,
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = checkedUtc };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+
+        await DomainManagementService.SetMailExpectationsAsync(db, TestActors.Admin, domain.Id, false, false,
+            domain.RequireDmarcReporting, monitored,
+            updateExpectRegularReportsOverride: true, expectRegularReportsOverride: updatedOverride);
+
+        await db.Entry(domain).ReloadAsync();
+        Assert.Equal(updatedOverride, domain.ExpectRegularReportsOverride);
+        Assert.Equal(monitored, domain.IsMonitored);
+        Assert.Equal(DomainIntentProfile.Alias, domain.IntentProfile);
+        Assert.Equal(DmarcCheckStatus.Ok, domain.DmarcCheckStatus);
+        Assert.Equal(checkedUtc.ToUnixTimeMilliseconds(), domain.DmarcCheckedUtc!.Value.ToUnixTimeMilliseconds());
+        var changes = (await db.AuditEntries.SingleAsync()).Changes;
+        Assert.Contains(new AuditFieldChange("Regular reports override", existingOverride?.ToString() ?? "inherit",
+            updatedOverride?.ToString() ?? "inherit"), changes);
+        Assert.Equal(wasMonitored != monitored, changes.Any(change => change.Field == "Monitoring enabled"));
     }
 
     [Fact]
@@ -333,6 +428,37 @@ public sealed class DomainManagementServiceTests : IAsyncLifetime
         using var verify = CreateContext();
         var domain = verify.Domains.Single();
         Assert.Equal(["selector1", "selector2"], domain.DkimSelectors);
+    }
+
+    [Fact]
+    public async Task ChangingConfiguredChecksInvalidatesPriorEvidence()
+    {
+        await using var context = CreateContext();
+        var domain = new Domain
+        {
+            Name = "contoso.com", DkimSelectors = ["old"], DkimCheckStatus = DkimCheckStatus.Ok,
+            DkimCheckedUtc = DateTimeOffset.UtcNow, MtaStsEnabled = true, MtaStsStatus = MtaStsStatus.Active,
+            MtaStsCheckedUtc = DateTimeOffset.UtcNow, MtaStsMxHosts = ["mail.contoso.com"]
+        };
+        context.Domains.Add(domain);
+        await context.SaveChangesAsync();
+        await DomainManagementService.SetDkimSelectorsAsync(context, TestActors.Admin, domain.Id, ["new"]);
+        await DomainManagementService.SetMtaStsConfigAsync(context, TestActors.Admin, domain.Id, true,
+            MtaStsMode.Enforce, ["backup.contoso.com"], 86400);
+        await using var verify = CreateContext();
+        var updated = await verify.Domains.SingleAsync();
+        Assert.Null(updated.DkimCheckedUtc);
+        Assert.Equal(DkimCheckStatus.NotConfigured, updated.DkimCheckStatus);
+        Assert.Null(updated.MtaStsCheckedUtc);
+        Assert.Equal(MtaStsStatus.Active, updated.MtaStsStatus);
+
+        domain.DkimCheckStatus = DkimCheckStatus.Ok;
+        domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
+        await context.SaveChangesAsync();
+        await DomainManagementService.SetDkimRecordsAsync(context, TestActors.Admin, domain.Id,
+            [new DkimRecordInput("new", DkimRecordType.Txt, "v=DKIM1; p=ABC")]);
+        await using var verifyRecord = CreateContext();
+        Assert.Null((await verifyRecord.Domains.SingleAsync()).DkimCheckedUtc);
     }
 
     private static async Task<AuditEntry> LatestEntryAsync(DotMarcDbContext context) =>

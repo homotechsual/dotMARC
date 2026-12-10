@@ -26,7 +26,8 @@ public static class AlertRulePresentation
         var includes = rule.Scope.Where(entry => !entry.Exclude).ToList();
         var excludes = rule.Scope.Where(entry => entry.Exclude).ToList();
         var text = includes.Count == 0 ? "All domains" : Capitalise(Natural(Parts(includes, names)));
-        return excludes.Count == 0 ? text : $"{text} except {Natural(Parts(excludes, names))}";
+        if (excludes.Count > 0) text += $" except {Natural(Parts(excludes, names))}";
+        return rule.MinimumDomainAgeDays is { } days ? $"{text}, known for at least {days} days" : text;
     }
 
     /// <summary>For the rules of one kind, how many of the given domains each applies to, and how many each is hidden from by an
@@ -82,6 +83,15 @@ public static class AlertRulePresentation
             sentences.Add(rule.TicketMode == AlertTicketMode.Always ? "Always opens a ticket." : "Never opens a ticket.");
         }
 
+        if (rule.TicketTrigger == AlertTicketTrigger.Delay)
+        {
+            sentences.Add($"Opens eligible tickets after {rule.TicketDelayMinutes} minutes.");
+        }
+        else if (rule.TicketTrigger == AlertTicketTrigger.Escalation)
+        {
+            sentences.Add("Opens eligible tickets on escalation.");
+        }
+
         if (rule.QuietMode != AlertQuietMode.Off && rule.QuietStartMinutes is { } start && rule.QuietEndMinutes is { } end)
         {
             sentences.Add($"Quiet {ClockTime(start)} to {ClockTime(end)} ({(rule.QuietMode == AlertQuietMode.Hold ? "held" : "muted")}).");
@@ -135,7 +145,11 @@ public static class AlertRulePresentation
             [.. rule.Scope.Select(entry => new AlertRuleScopeInput(entry.Target, entry.TargetId, entry.Exclude))],
             rule.DestinationMode, [.. rule.Destinations.Select(link => link.AlertDestinationId)], rule.TicketMode,
             rule.QuietMode, rule.QuietStartMinutes, rule.QuietEndMinutes, rule.QuietIgnoredForCritical, rule.EscalateAfterMinutes,
-            [.. rule.EscalationDestinations.Select(link => link.AlertDestinationId)]);
+            [.. rule.EscalationDestinations.Select(link => link.AlertDestinationId)],
+            rule.TicketPsaMode, [.. rule.TicketPsas.Select(link => link.Psa)],
+            rule.TicketOverridesJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<DotMarc.Psa.PsaTicketOverrides>(rule.TicketOverridesJson),
+            rule.TicketPolicyJson is null ? null : System.Text.Json.JsonSerializer.Deserialize<AlertTicketPolicyOverrides>(rule.TicketPolicyJson),
+            rule.TicketTrigger, rule.TicketDelayMinutes, rule.MinimumDomainAgeDays, rule.ShowOnDashboard);
     }
 
     public static bool IsDeadTarget(AlertRuleScopeEntry entry, AlertScopeNames names) => entry.Target switch

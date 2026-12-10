@@ -4,6 +4,7 @@
 @using DotMarc.Components.Shared
 @using DotMarc.Notifications
 @using DotMarc.Psa
+@using DotMarc.Portal
 @using System.Globalization
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
@@ -14,6 +15,7 @@
 @inject IEnumerable<IPsaProvider> PsaProviders
 @inject IDialogService DialogService
 @inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IAuthorizationService AuthorizationService
 @inject ISnackbar Snackbar
 
 <AppPageTitle>dotMARC - Alerts</AppPageTitle>
@@ -90,7 +92,19 @@ else
                     <MudText Typo="Typo.caption" Class="mud-text-secondary d-block">@notification</MudText>
                 }
             </MudTd>
-            <MudTd DataLabel="Tickets" Class="@(!_tickets[context.Id].Any() ? "empty-detail-cell" : null)">
+            <MudTd DataLabel="Tickets" Class="@(!_tickets[context.Id].Any() && context.TicketDelivery is null ? "empty-detail-cell" : null)">
+                @if (context.TicketDelivery is { } delivery)
+                {
+                    @if (!context.IsResolved && delivery.State == AlertTicketDeliveryState.Pending)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" title="Ticket delivery is waiting for its trigger">Pending</MudChip>
+                    }
+                    else if (delivery.State is AlertTicketDeliveryState.Failed or AlertTicketDeliveryState.Attempting)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Error" title="@(delivery.Failure ?? "Delivery outcome is unknown. Check the PSA before creating another ticket.")">Failed or unknown</MudChip>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary d-block">@(delivery.Failure ?? "Delivery outcome is unknown. Check the PSA before creating another ticket.")</MudText>
+                    }
+                }
                 @foreach (var ticket in _tickets[context.Id].OrderBy(ticket => ticket.Psa))
                 {
                     var label = $"{ticket.Psa.DisplayName()} #{ticket.TicketId}";
@@ -184,8 +198,11 @@ else
     private async Task LoadAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync();
-        _alerts = await db.AlertEvents
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        var scope = PortalData.ScopedGroupIds(user);
+        _alerts = await AlertAccess.Visible(db, scope)
             .AsNoTracking()
+            .Include(alert => alert.TicketDelivery)
             .OrderByDescending(e => e.CreatedUtc)
             .Take(100)
             .ToListAsync();
@@ -193,7 +210,7 @@ else
         // An alert raised again while an earlier copy's ticket is open shows that ticket too, rather than none.
         _tickets = await AlertTicketLinks.LoadAsync(db, _alerts);
 
-        _showRule = AlertRuleAccess.MayView((await AuthenticationStateProvider.GetAuthenticationStateAsync()).User);
+        _showRule = AlertRuleAccess.MayView(user);
         _rulesById = _showRule ? await db.AlertRules.AsNoTracking().ToDictionaryAsync(rule => rule.Id) : [];
         _ruleNames = _rulesById.ToDictionary(pair => pair.Key, pair => pair.Value.Name);
         _zone = QuietHours.ZoneFor((await NotificationSettingsService.GetAsync(db)).TimeZoneId);
@@ -233,8 +250,15 @@ else
             return;
         }
 
-        // The button only renders with AlertsManage, and Blazor only runs handlers for rendered elements.
         await using var db = await DbFactory.CreateDbContextAsync();
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        if (!(await AuthorizationService.AuthorizeAsync(user, nameof(Permission.AlertsManage))).Succeeded
+            || !await AlertAccess.Visible(db, PortalData.ScopedGroupIds(user)).AnyAsync(candidate => candidate.Id == alert.Id))
+        {
+            Snackbar.Add("That alert is no longer available or you no longer have permission to acknowledge it.", Severity.Warning);
+            await LoadAsync();
+            return;
+        }
         var result = await AlertAcknowledgement.AcknowledgeAsync(db, await AuditActorAccessor.GetAsync(), alert.Id, PsaTicketService);
         var closed = result.Tickets.Closed;
         var failed = result.Tickets.Failed;

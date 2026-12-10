@@ -1,6 +1,7 @@
 using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Demo;
+using DotMarc.DnsPush;
 using DotMarc.Psa;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -36,6 +37,55 @@ public sealed class DemoDataSeederTests : IAsyncLifetime
         new(new DbContextOptionsBuilder<DotMarcDbContext>().UseNpgsql(_connectionString).Options);
 
     private static DemoDataset SampleDataset() => DemoDataGenerator.Generate(new Random(1), new DateTimeOffset(2026, 8, 28, 6, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public async Task ResetAsync_RestoresStartingBaselinesAndRemovesVisitorDefinitions()
+    {
+        await using (var setup = CreateContext())
+        {
+            var parked = await setup.DomainBaselines.SingleAsync(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
+            parked.Name = "Visitor edit";
+            parked.SendingProhibited = false;
+            setup.DomainBaselines.Add(new DomainBaseline { Name = "Visitor baseline", ReceivingProhibited = true });
+            await setup.SaveChangesAsync();
+        }
+
+        await using (var reset = CreateContext())
+            await DemoDataSeeder.ResetAsync(reset, SampleDataset(), CancellationToken.None);
+
+        await using var verify = CreateContext();
+        var baselines = await verify.DomainBaselines.AsNoTracking().OrderBy(baseline => baseline.Name).ToListAsync();
+        Assert.Equal(new[] { "Active", "Alias", "Parked" }, baselines.Select(baseline => baseline.Name));
+        Assert.All(baselines, baseline => { Assert.True(baseline.RequireDmarcReporting); Assert.False(baseline.NeedsRecommendationReview); });
+        var restored = baselines.Single(baseline => baseline.SystemIntentProfile == DomainIntentProfile.Parked);
+        Assert.True(restored.SendingProhibited);
+        Assert.True(restored.ReceivingProhibited);
+        Assert.True(restored.RequireDmarcReporting);
+        Assert.False(restored.ExpectRegularReports);
+        Assert.Equal(DmarcPolicyLevel.Reject, restored.TargetDmarcPolicy);
+        Assert.Null(restored.TargetDmarcSubdomainPolicy);
+    }
+
+    [Fact]
+    public async Task ResetRemovesOldGroupDnsReviews()
+    {
+        await using (var setup = CreateContext())
+        {
+            setup.DnsPushBatches.Add(new DnsPushBatch
+            {
+                Id = Guid.NewGuid(), StartedBy = "demo", Provider = "cloudflare", Target = "dmarc",
+                ScopeGroupId = 1, Status = DnsPushBatchStatus.Planned, CreatedUtc = DateTimeOffset.UtcNow,
+                ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(30),
+                Domains = [new DnsPushBatchDomain { DomainId = 1, DomainName = "old.example" }]
+            });
+            await setup.SaveChangesAsync();
+        }
+        await using (var reset = CreateContext())
+            await DemoDataSeeder.ResetAsync(reset, SampleDataset(), CancellationToken.None);
+        await using var verify = CreateContext();
+        Assert.Empty(await verify.DnsPushBatches.ToListAsync());
+        Assert.Empty(await verify.DnsPushBatchDomains.ToListAsync());
+    }
 
     [Fact]
     public async Task ResetAsync_WritesAllDomainsGroupsAndReports()

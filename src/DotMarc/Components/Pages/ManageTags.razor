@@ -18,6 +18,7 @@
 <MudButton Href="/domains" StartIcon="@Icons.Material.Filled.ArrowBack">Domains</MudButton>
 <MudText Typo="Typo.h4">Tags</MudText>
 <MudText Class="mb-4">Tags help filter domains; they never grant access. Enable management in Domains, then expand a domain to assign tags.</MudText>
+<MudText Class="mb-4">Intent tags are system-owned and follow the effective domain profile; they cannot be edited or assigned manually.</MudText>
 <MudTable Items="@(_tags ?? [])" T="TagRow" Filter="Matches">
 <ToolBarContent>
 <ListToolbar Label="Tag controls" SearchLabel="Search tags" Search="@_search" SearchChanged="@(value => _search = value ?? "")"
@@ -55,19 +56,19 @@
             <MudTh><MudTableSortLabel SortDirectionChanged="RefreshSort" SortLabel="Domains" SortBy="new Func<TagRow, object>(tag => tag.Count)">Domains</MudTableSortLabel></MudTh><MudTh></MudTh>
         </HeaderContent>
         <RowTemplate Context="tag">
-            <MudTd><MudChip T="string" Color="tag.Color">@tag.Name</MudChip></MudTd>
-            <MudTd><AuthorizeView Policy="TagsEdit" Context="editName">
+            <MudTd><MudChip T="string" Color="tag.Color">@tag.Name@(tag.SystemOwned ? " (intent)" : "")</MudChip></MudTd>
+            <MudTd>@if (tag.SystemOwned) { @tag.Name } else { <AuthorizeView Policy="TagsEdit" Context="editName">
                 <Authorized><MudTextField T="string" Value="tag.Name" ValueChanged="@(name => UpdateAsync(tag, name, tag.Color))" /></Authorized>
                 <NotAuthorized>@tag.Name</NotAuthorized>
-            </AuthorizeView></MudTd>
-            <MudTd><AuthorizeView Policy="TagsEdit" Context="editColor">
+            </AuthorizeView> }</MudTd>
+            <MudTd>@if (tag.SystemOwned) { @tag.Color } else { <AuthorizeView Policy="TagsEdit" Context="editColor">
                 <Authorized><MudSelect T="Color" Value="tag.Color" ValueChanged="@(color => UpdateAsync(tag, tag.Name, color))">
                     @foreach (var color in TagManagementService.AllowedColors) { <MudSelectItem Value="color">@color</MudSelectItem> }
                 </MudSelect></Authorized>
                 <NotAuthorized>@tag.Color</NotAuthorized>
-            </AuthorizeView></MudTd>
+            </AuthorizeView> }</MudTd>
             <MudTd>@tag.Count</MudTd>
-            <MudTd><AuthorizeView Policy="TagsDelete" Context="delete"><MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" OnClick="@(() => DeleteAsync(tag))" aria-label="@($"Remove {tag.Name}")" /></AuthorizeView></MudTd>
+            <MudTd>@if (!tag.SystemOwned) { <AuthorizeView Policy="TagsDelete" Context="delete"><MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" OnClick="@(() => DeleteAsync(tag))" aria-label="@($"Remove {tag.Name}")" /></AuthorizeView> }</MudTd>
         </RowTemplate>
         <NoRecordsContent><MudText>No matching tags.</MudText></NoRecordsContent>
     </MudTable>
@@ -82,12 +83,12 @@
     private int? _minDomains;
     private bool _showFilters;
     private bool _showAdd;
-    private sealed record TagRow(int Id, string Name, Color Color, int Count);
+    private sealed record TagRow(int Id, string Name, Color Color, int Count, bool SystemOwned);
     protected override async Task OnInitializedAsync() => await LoadAsync();
     private async Task LoadAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync();
-        _tags = await db.Tags.AsNoTracking().OrderBy(tag => tag.Name).Select(tag => new TagRow(tag.Id, tag.Name, tag.Color, tag.Domains.Count)).ToListAsync();
+        _tags = await db.Tags.AsNoTracking().OrderBy(tag => tag.Name).Select(tag => new TagRow(tag.Id, tag.Name, tag.Color, tag.Domains.Count, tag.SystemIntentProfile != null)).ToListAsync();
     }
     private bool Matches(TagRow tag) => tag.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
         && (_filterColor is null || tag.Color == _filterColor) && (_minDomains is null || tag.Count >= _minDomains);

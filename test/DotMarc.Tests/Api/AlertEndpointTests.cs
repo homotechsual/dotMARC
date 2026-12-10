@@ -74,6 +74,31 @@ public sealed class AlertEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ListAlerts_ExposesPendingAndUncertainTicketDelivery()
+    {
+        await _host.SeedDomainAsync("ticket-state.example", monitored: false);
+        var pendingId = await SeedAlertAsync("ticket-state.example", AlertTypes.TlsrptFailure);
+        var unknownId = await SeedAlertAsync("ticket-state.example", AlertTypes.MissedReport);
+        var due = DateTimeOffset.UtcNow.AddDays(1);
+        await using (var context = _host.CreateContext())
+        {
+            context.AlertTicketDeliveries.AddRange(
+                new AlertTicketDelivery { AlertEventId = pendingId, Trigger = AlertTicketTrigger.Delay, DueUtc = due },
+                new AlertTicketDelivery { AlertEventId = unknownId, Trigger = AlertTicketTrigger.Immediate, State = AlertTicketDeliveryState.Attempting });
+            await context.SaveChangesAsync();
+        }
+        var (_, secret) = await _host.CreateKeyAsync([Permission.AlertsView]);
+        using var client = _host.ClientFor(secret);
+
+        var page = await client.GetFromJsonAsync<ApiPage<ApiAlert>>("/api/v1/alerts?pageSize=200");
+        var pending = Assert.Single(page!.Items, alert => alert.Id == pendingId).TicketDelivery!;
+        Assert.Equal("Pending", pending.State);
+        Assert.Equal("Delay", pending.Trigger);
+        Assert.Equal(due, pending.DueUtc!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal("Unknown", Assert.Single(page.Items, alert => alert.Id == unknownId).TicketDelivery!.State);
+    }
+
+    [Fact]
     public async Task Acknowledge_ClosesAPolicyAlert_AsTheKey()
     {
         await _host.SeedDomainAsync("api-ack.example", configure: domain =>

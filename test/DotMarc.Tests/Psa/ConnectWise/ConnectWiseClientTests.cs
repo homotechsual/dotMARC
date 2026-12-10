@@ -88,11 +88,11 @@ public sealed class ConnectWiseClientTests
     {
         var (client, handler) = Create();
         handler.ResponseBodies.Enqueue("[{\"id\":2,\"name\":\"Projects\"},{\"id\":1,\"name\":\"Help Desk\"}]");
-        handler.ResponseBodies.Enqueue("[{\"id\":16,\"name\":\"New\"}]");
+        handler.ResponseBodies.Enqueue("[{\"id\":16,\"name\":\"New\",\"closedStatus\":false}]");
         handler.ResponseBodies.Enqueue("[{\"id\":4,\"name\":\"Email\"}]");
 
         Assert.Equal([new PsaOption(1, "Help Desk"), new PsaOption(2, "Projects")], await client.ListBoardsAsync(Settings()));
-        Assert.Equal([new PsaOption(16, "New")], await client.ListBoardStatusesAsync(Settings(), 1));
+        Assert.Equal([new ConnectWiseBoardStatus(16, "New", false)], await client.ListBoardStatusesAsync(Settings(), 1));
         Assert.Equal([new PsaOption(4, "Email")], await client.ListBoardTypesAsync(Settings(), 1));
 
         Assert.Equal("/v4_6_release/apis/3.0/service/boards", handler.Requests[0].RequestUri!.AbsolutePath);
@@ -133,6 +133,23 @@ public sealed class ConnectWiseClientTests
 
         using var body = JsonDocument.Parse(handler.RequestBodies[0]);
         Assert.False(body.RootElement.TryGetProperty("type", out _));
+    }
+
+    [Fact]
+    public async Task CreateTicket_UsesRuleOverridesOnTheConfiguredBoard()
+    {
+        var (client, handler) = Create();
+        handler.ResponseBody = "{\"id\":1}";
+        var overrides = new PsaTicketOverrides { ConnectWise = new ConnectWiseTicketOverrides { StatusId = 17, TypeId = 5, PriorityId = 9 } };
+
+        await client.CreateTicketAsync(Settings(), new PsaTicketRequest("250", "contoso.io", "MissedReport", "t", "m", overrides));
+
+        using var body = JsonDocument.Parse(handler.RequestBodies[0]);
+        var root = body.RootElement;
+        Assert.Equal(1, root.GetProperty("board").GetProperty("id").GetInt32());
+        Assert.Equal(17, root.GetProperty("status").GetProperty("id").GetInt32());
+        Assert.Equal(5, root.GetProperty("type").GetProperty("id").GetInt32());
+        Assert.Equal(9, root.GetProperty("priority").GetProperty("id").GetInt32());
     }
 
     [Fact]

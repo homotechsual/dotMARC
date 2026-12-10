@@ -12,6 +12,16 @@ public sealed class AlertRuleValidatorTests
     private static IReadOnlyList<string> Problems(string kind, AlertRuleInput input) => AlertRuleValidator.Problems(kind, input);
 
     [Fact]
+    public void DomainAgeMustBeInRangeAndOnlyAppliesToDomainRules()
+    {
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = 1 }));
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = AlertRuleValidator.MaxMinimumDomainAgeDays }));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = 0 }), problem => problem.Contains("Minimum domain age"));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { MinimumDomainAgeDays = AlertRuleValidator.MaxMinimumDomainAgeDays + 1 }), problem => problem.Contains("Minimum domain age"));
+        Assert.Contains(Problems(AlertTypes.ApiKeyExpiring, Valid() with { MinimumDomainAgeDays = 1 }), problem => problem.Contains("domain alerts"));
+    }
+
+    [Fact]
     public void AValidInput_HasNoProblems()
     {
         var input = Valid(
@@ -20,6 +30,16 @@ public sealed class AlertRuleValidatorTests
             cooldown: 60);
 
         Assert.Empty(Problems(AlertTypes.MissedReport, input));
+    }
+
+    [Fact]
+    public void TicketTimingRequiresValidDelayOrEscalation()
+    {
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Delay }), problem => problem.Contains("Ticket delay"));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 10081 }), problem => problem.Contains("Ticket delay"));
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Delay, TicketDelayMinutes = 1 }));
+        Assert.Contains(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Escalation }), problem => problem.Contains("escalation time"));
+        Assert.Empty(Problems(AlertTypes.MissedReport, Valid() with { TicketTrigger = AlertTicketTrigger.Escalation, EscalateAfterMinutes = 5 }));
     }
 
     [Fact]

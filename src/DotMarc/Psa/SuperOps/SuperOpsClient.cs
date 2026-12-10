@@ -82,13 +82,13 @@ public sealed class SuperOpsClient(HttpClient httpClient, ISecretStore secretSto
             ["subject"] = Truncate(request.Title, MaxSubjectLength),
             ["description"] = ToHtml(request.Body),
             ["client"] = new { accountId = request.CompanyId },
-            ["status"] = settings.NewStatus,
-            ["requestType"] = settings.RequestType,
+            ["status"] = request.Overrides?.SuperOps?.NewStatus ?? settings.NewStatus,
+            ["requestType"] = request.Overrides?.SuperOps?.RequestType ?? settings.RequestType,
             ["source"] = "INTEGRATION",
         };
-        AddIfSet(input, "priority", settings.Priority);
-        AddIfSet(input, "urgency", settings.Urgency);
-        AddIfSet(input, "category", settings.Category);
+        AddIfSet(input, "priority", request.Overrides?.SuperOps?.Priority ?? settings.Priority);
+        AddIfSet(input, "urgency", request.Overrides?.SuperOps?.Urgency ?? settings.Urgency);
+        AddIfSet(input, "category", request.Overrides?.SuperOps?.Category ?? settings.Category);
 
         var data = await ExecuteAsync(settings, query, new { input }, "createTicket", cancellationToken).ConfigureAwait(false);
         return Text(data.GetProperty("createTicket"), "ticketId")

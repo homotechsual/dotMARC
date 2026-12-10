@@ -21,4 +21,5 @@ public sealed class AlertEvent
     /// <summary>The rule that raised this alert. Null only for an alert raised before rules existed and not yet adopted by its default rule.</summary>
     public int? AlertRuleId { get; set; }
     public List<DotMarc.Psa.AlertTicket> Tickets { get; set; } = [];
+    public AlertTicketDelivery? TicketDelivery { get; set; }
 }

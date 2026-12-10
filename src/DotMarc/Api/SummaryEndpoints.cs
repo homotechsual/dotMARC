@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Portal;
@@ -24,7 +25,7 @@ public static class SummaryEndpoints
     {
         var scope = ApiScope.From(user);
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var domains = await scope.Domains(context.Domains.AsNoTracking()).Include(domain => domain.Groups).Include(domain => domain.Tags).AsSplitQuery().ToListAsync(cancellationToken);
+        var domains = await scope.Domains(context.Domains.AsNoTracking()).WithBaselineExpectations().Include(domain => domain.Tags).AsSplitQuery().ToListAsync(cancellationToken);
         var rules = await AlertRuleSet.LoadAsync(context, cancellationToken);
         var ids = domains.Select(domain => domain.Id).ToList();
         var cutoffUtc = DomainStatistics.GetWindowCutoffUtc(timeProvider.GetUtcNow());

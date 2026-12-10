@@ -20,7 +20,7 @@ public sealed class PortalStatusTests
     {
         var domain = new Domain
         {
-            Name = "aurora-retail.example", FirstSeenUtc = DateTimeOffset.UtcNow,
+            Name = "aurora-retail.example", IsMonitored = true, FirstSeenUtc = DateTimeOffset.UtcNow,
             DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcPolicy = DmarcPolicyLevel.Reject, DmarcPercent = 100,
             DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.Ok, SpfCheckStatus = SpfCheckStatus.Ok,
             MxCheckStatus = MxCheckStatus.Ok, DkimCheckStatus = DkimCheckStatus.Ok, TlsrptCheckStatus = TlsrptCheckStatus.Ok,
@@ -81,6 +81,13 @@ public sealed class PortalStatusTests
 
         Assert.Equal(PortalHealth.NoReportsYet, status.Health);
         Assert.Equal(["No DMARC reports have arrived yet. They usually start within a few days."], status.Reasons);
+    }
+
+    [Fact]
+    public void NoRegularReportExpectationDoesNotSuggestReportsAreMissing()
+    {
+        Assert.Equal(PortalHealth.Protected,
+            PortalStatus.For(HealthyDomain(domain => domain.IsMonitored = false), hasReports: false, []).Health);
     }
 
     [Fact]

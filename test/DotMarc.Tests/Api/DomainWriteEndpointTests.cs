@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using DotMarc.Api;
 using DotMarc.Audit;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -273,6 +274,31 @@ public sealed class DomainWriteEndpointTests : IAsyncLifetime
         var domain = await context.Domains.Include(candidate => candidate.Tags).SingleAsync(candidate => candidate.Id == domainId);
         Assert.Equal([tagId], domain.Tags.Select(tag => tag.Id));
         Assert.False(domain.IsMonitored);
+    }
+
+    [Fact]
+    public async Task SetTagsRejectsDirectIntentMembershipAndPreservesItOnUserTagUpdates()
+    {
+        var userTag = await _host.SeedTagAsync("api-user-tag");
+        var domainId = await _host.SeedDomainAsync("api-intent-tag.example",
+            configure: domain => domain.IntentProfile = DomainIntentProfile.Active);
+        int systemTag, otherSystemTag;
+        await using (var db = _host.CreateContext())
+        {
+            systemTag = await db.Tags.Where(tag => tag.SystemIntentProfile == DomainIntentProfile.Active).Select(tag => tag.Id).SingleAsync();
+            otherSystemTag = await db.Tags.Where(tag => tag.SystemIntentProfile == DomainIntentProfile.Parked).Select(tag => tag.Id).SingleAsync();
+        }
+        var (_, secret) = await _host.CreateKeyAsync([Permission.DomainsEdit]);
+        using var client = _host.ClientFor(secret);
+
+        var rejected = await client.PutAsJsonAsync($"/api/v1/domains/{domainId}/tags", new { tagIds = new[] { otherSystemTag } });
+        var accepted = await client.PutAsJsonAsync($"/api/v1/domains/{domainId}/tags", new { tagIds = new[] { userTag, systemTag } });
+
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, accepted.StatusCode);
+        await using var verify = _host.CreateContext();
+        var tags = await verify.Domains.Where(domain => domain.Id == domainId).SelectMany(domain => domain.Tags.Select(tag => tag.Id)).ToListAsync();
+        Assert.Equal(new[] { userTag, systemTag }.Order(), tags.Order());
     }
 
     [Fact]

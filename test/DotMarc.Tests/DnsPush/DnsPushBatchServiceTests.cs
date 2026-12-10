@@ -223,7 +223,7 @@ public sealed class DnsPushBatchServiceTests : IAsyncLifetime
         var ids = await AddDomainsAsync("a.example");
 
         await Assert.ThrowsAsync<DnsPushBatchException>(() => CreateBatchAsync([]));
-        foreach (var target in new[] { "spf", "dkim", "dmarc-auth", "nonsense" })
+        foreach (var target in new[] { "spf", "dmarc-auth", "nonsense" })
         {
             await Assert.ThrowsAsync<DnsPushBatchException>(() => CreateBatchAsync(ids, target: target));
         }
@@ -236,11 +236,11 @@ public sealed class DnsPushBatchServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TheThreeBulkTargets_AreAllowed()
+    public async Task TheBulkTargets_AreAllowed()
     {
         var ids = await AddDomainsAsync("a.example");
 
-        foreach (var target in new[] { "dmarc", "tlsrpt", "mta-sts" })
+        foreach (var target in new[] { "dmarc", "dkim", "tlsrpt", "mta-sts" })
         {
             Assert.Equal(target, (await CreateBatchAsync(ids, target: target)).Target);
         }

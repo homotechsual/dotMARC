@@ -71,7 +71,7 @@ public sealed class PsaIntegrationTestServiceTests : IAsyncLifetime
         // 2 is an open status, 9 the closed status the settings use.
         public Task<int> GetTicketStatusAsync(HaloPsaSettings settings, int ticketId, CancellationToken cancellationToken = default) => Task.FromResult(_closed ? 9 : 2);
 
-        public Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default)
+        public Task<string> CreateTicketAsync(HaloPsaSettings settings, int haloClientId, string domainName, string alertType, string title, string message, CancellationToken cancellationToken = default, DotMarc.Psa.HaloTicketOverrides? overrides = null)
         {
             Calls.Add("create");
             LastClientId = haloClientId;

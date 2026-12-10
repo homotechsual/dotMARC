@@ -50,6 +50,93 @@ public sealed class DnsChangeBuilderTests
         Assert.Empty(plan.Changes);
     }
 
+    [Fact]
+    public async Task Dmarc_ReviewedTargetAndPreservationUseDraftWithoutChangingStoredTarget()
+    {
+        var lookup = new FakeDmarcTxtLookup { Result = new("v=DMARC1; p=none; adkim=s; rua=mailto:old@example.com", null) };
+        var reader = new FakeDnsRecordSettingsReader
+        {
+            Settings = new() { KeepOtherRuaAddresses = false },
+            Destination = new(null, "Domain override")
+        };
+        var builder = new DmarcChangeBuilder(lookup, Graph(), reader, new FakeDmarcTargetReader());
+        var plan = await builder.BuildAsync(Request() with
+        {
+            ReviewTarget = new DmarcReviewTarget(Effective(DmarcPolicyLevel.Reject)),
+            PreserveDmarcDestinations = true
+        }, CancellationToken.None);
+        var value = Assert.Single(plan.Changes).DesiredValue;
+        Assert.Contains("p=reject", value);
+        Assert.Contains("adkim=s", value);
+        Assert.Contains("mailto:old@example.com", value);
+        Assert.True(ManagedDmarcIntent.PreservesUnrelatedValues(plan));
+    }
+
+    [Fact]
+    public async Task Dmarc_ManagedReviewRefusesWhenConfiguredDestinationsWouldDisplaceExistingOnes()
+    {
+        var lookup = new FakeDmarcTxtLookup { Result = new("v=DMARC1; p=none; rua=mailto:old@example.com", null) };
+        var settings = new FakeDnsRecordSettingsReader { Destination = new("second@example.com", "Domain override") };
+        var builder = new DmarcChangeBuilder(lookup, Graph(), settings, new FakeDmarcTargetReader());
+        var plan = await builder.BuildAsync(Request() with { PreserveDmarcDestinations = true }, CancellationToken.None);
+        Assert.False(ManagedDmarcIntent.PreservesUnrelatedValues(plan));
+    }
+
+    [Fact]
+    public async Task Dmarc_RecordOverridesChangeOnlyExplicitTagsAndPreserveOtherDestinations()
+    {
+        var domain = new Domain { Name = "contoso.com", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=s\n-ruf") };
+        var lookup = new FakeDmarcTxtLookup { Result = new("v=DMARC1; p=reject; adkim=r; aspf=s; ruf=mailto:forensic@example.com; rua=mailto:old@example.com", null) };
+        var builder = new DmarcChangeBuilder(lookup, Graph(), new FakeDnsRecordSettingsReader(), new FakeDmarcTargetReader());
+        var plan = await builder.BuildAsync(new(domain, "cloudflare", domain.Name, null, PreserveDmarcDestinations: true), CancellationToken.None);
+        var desired = Assert.Single(plan.Changes).DesiredValue;
+        Assert.Contains("adkim=s", desired);
+        Assert.Contains("aspf=s", desired);
+        Assert.Contains("mailto:old@example.com", desired);
+        Assert.DoesNotContain("ruf=", desired);
+        Assert.True(ManagedDmarcIntent.PreservesUnrelatedValues(plan, DmarcRecordOverrides.Resolve(domain).Values));
+        Assert.False(ManagedDmarcIntent.PreservesUnrelatedValues(plan));
+    }
+
+    [Fact]
+    public async Task Dmarc_ConflictingGroupRecordOverridesRefuseThePush()
+    {
+        var domain = new Domain { Name = "contoso.com", Groups = [
+            new() { Name = "one", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=s") },
+            new() { Name = "two", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=r") }
+        ] };
+        var builder = new DmarcChangeBuilder(new FakeDmarcTxtLookup(), Graph(), new FakeDnsRecordSettingsReader(), new FakeDmarcTargetReader());
+        var request = new DnsPushRequest(domain, "cloudflare", domain.Name, null);
+        Assert.Equal("dmarc-override-conflict", (await builder.BuildAsync(request, CancellationToken.None)).Refusal);
+        domain.DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("adkim=s");
+        Assert.Null((await builder.BuildAsync(request, CancellationToken.None)).Refusal);
+    }
+
+    [Theory]
+    [InlineData("np=none", "v=DMARC1; p=reject; np=reject", true)]
+    [InlineData("-np", "v=DMARC1; p=none; np=reject", true)]
+    [InlineData("-np", "v=DMARC1; p=reject; np=reject", false)]
+    [InlineData("np=reject", "v=DMARC1; p=none; np=quarantine", false)]
+    public async Task Dmarc_RecordOverrideCannotWeakenNonExistentSubdomainPolicy(string input, string existing, bool refused)
+    {
+        var domain = new Domain { Name = "contoso.com", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput(input) };
+        var builder = new DmarcChangeBuilder(new FakeDmarcTxtLookup { Result = new(existing, null) }, Graph(),
+            new FakeDnsRecordSettingsReader(), new FakeDmarcTargetReader());
+        var plan = await builder.BuildAsync(new(domain, "cloudflare", domain.Name, null, PreserveDmarcDestinations: true), CancellationToken.None);
+        Assert.Equal(refused ? "dmarc-policy-weakened" : null, plan.Refusal);
+    }
+
+    [Fact]
+    public async Task Dmarc_NonExistentOverrideCannotUndercutReviewedMinimum()
+    {
+        var domain = new Domain { Name = "contoso.com", DmarcRecordOverridesJson = DmarcRecordOverrides.ParseInput("np=none") };
+        var builder = new DmarcChangeBuilder(new FakeDmarcTxtLookup(), Graph(),
+            new FakeDnsRecordSettingsReader(), new FakeDmarcTargetReader());
+        var plan = await builder.BuildAsync(new(domain, "cloudflare", domain.Name, null,
+            new DmarcReviewTarget(Effective(DmarcPolicyLevel.Reject))), CancellationToken.None);
+        Assert.Equal("dmarc-policy-weakened", plan.Refusal);
+    }
+
     [Theory]
     [InlineData(false, true, 2)]
     [InlineData(true, true, 3)]

@@ -118,14 +118,15 @@ public class DashboardSummaryTests
     }
 
     [Fact]
-    public void Build_NeverMarksANullRoutedDomainMissing_RegardlessOfLastReportReceivedUtc()
+    public void Build_NullSpfDoesNotOverrideExplicitRegularReportExpectation()
     {
         var domain = DomainWith("contoso.io", isMonitored: true, lastReportReceivedUtc: null, SpfCheckStatus.NullSpf);
+        domain.FirstSeenUtc = DateTimeOffset.UtcNow.AddDays(-10);
 
         var (summary, rows) = DashboardSummary.Build([domain], parseFailureCount: 0);
 
-        Assert.NotEqual("Missing", Assert.Single(rows).Status);
-        Assert.Equal(0, summary.MissingCount);
+        Assert.Equal("Missing", Assert.Single(rows).Status);
+        Assert.Equal(1, summary.MissingCount);
     }
 
     [Fact]

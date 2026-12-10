@@ -156,6 +156,24 @@ public sealed class AlertTicketPolicyTests
     }
 
     [Fact]
+    public void RulePolicy_UsesTheDecidingGroupForEachPsa_AndDomainLinksUseTheRuleDefault()
+    {
+        var halo = new Group { Id = 1, Name = "Halo", PsaCompanyLinks = [new PsaCompanyLink { Psa = PsaKind.HaloPsa, CompanyId = "7", CompanyName = "A" }] };
+        var cw = new Group { Id = 2, Name = "CW", PsaCompanyLinks = [new PsaCompanyLink { Psa = PsaKind.ConnectWise, CompanyId = "8", CompanyName = "B" }] };
+        var multi = new Domain { Name = "multi.test", FirstSeenUtc = DateTimeOffset.UtcNow, Groups = [halo, cw] };
+        var direct = DomainIn(clientOverride: 99, halo);
+        AlertTicketRule[] shared = [GlobalRule(AlertTypes.MissedReport, false), GroupRule(2, AlertTypes.MissedReport, false)];
+        var policy = new AlertTicketPolicyOverrides { Default = true, Groups = new() { [1] = false } };
+
+        Assert.False(AlertTicketPolicy.ShouldCreateTicket(AlertTypes.MissedReport, multi, PsaKind.HaloPsa, shared, overrides: policy));
+        Assert.True(AlertTicketPolicy.ShouldCreateTicket(AlertTypes.MissedReport, multi, PsaKind.ConnectWise, shared, overrides: policy));
+        Assert.True(AlertTicketPolicy.ShouldCreateTicket(AlertTypes.MissedReport, direct, PsaKind.HaloPsa, shared, overrides: policy));
+        Assert.False(AlertTicketPolicy.ShouldCreateTicket(AlertTypes.MissedReport, direct, PsaKind.HaloPsa, shared, AlertTicketMode.Never, policy));
+        policy.Default = null;
+        Assert.False(AlertTicketPolicy.ShouldCreateTicket(AlertTypes.MissedReport, multi, PsaKind.ConnectWise, shared, overrides: policy));
+    }
+
+    [Fact]
     public void NeverMode_CreatesNoTicket_EvenWhenAGroupRuleSaysCreate()
     {
         var domain = DomainIn(null, MakeGroup(1, 7));

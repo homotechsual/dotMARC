@@ -1,9 +1,37 @@
 @using DotMarc.Data
 @using DotMarc.Reporting
 @using DotMarc.Components.Dialogs
+@using DotMarc.Notifications
 @inject IDialogService Dialogs
 
 <DashboardOperations ParseFailures="ParseFailures" />
+@if (CanViewAlerts)
+{
+    <MudPaper Outlined="true" Class="pa-4 mb-4">
+        <div class="dashboard-section-header mb-2">
+            <MudText Typo="Typo.h6">Open rule alerts</MudText>
+            <MudButton Href="/alerts" Size="Size.Small">Open alerts</MudButton>
+        </div>
+        <MudText Typo="Typo.caption" Class="mud-text-secondary">Selected rules only. Domain alerts follow the current filters; system alerts do not.</MudText>
+        @if (RuleAlerts.Count == 0)
+        {
+            <MudText Typo="Typo.body2">No open alerts from selected rules in this scope.</MudText>
+        }
+        else
+        {
+            <MudTable T="AlertEvent" Items="RuleAlerts" Dense="true" RowsPerPage="5">
+                <HeaderContent><MudTh>Severity</MudTh><MudTh>Subject</MudTh><MudTh>Alert</MudTh><MudTh>Raised</MudTh></HeaderContent>
+                <RowTemplate Context="alert">
+                    <MudTd DataLabel="Severity">@alert.Severity</MudTd>
+                    <MudTd DataLabel="Subject">@alert.DomainName</MudTd>
+                    <MudTd DataLabel="Alert"><strong>@alert.Title</strong><MudText Typo="Typo.body2">@alert.Message</MudText></MudTd>
+                    <MudTd DataLabel="Raised">@alert.CreatedUtc.ToLocalTime().ToString("g")</MudTd>
+                </RowTemplate>
+                <PagerContent><MudTablePager PageSizeOptions="@([5, 10, 25])" /></PagerContent>
+            </MudTable>
+        }
+    </MudPaper>
+}
 <div class="domain-list-toolbar mb-3">
     <div>
         <MudText Typo="Typo.h6">Your mail estate at a glance</MudText>
@@ -62,7 +90,7 @@
             <RowTemplate Context="row">
                 <MudTd DataLabel="Domain / reporting">
                     <a class="dashboard-domain-name" href="@DashboardActionCentre.DomainUrl(row.Domain)" data-domain-link>@row.Domain.Name</a>
-                    <MudText Typo="Typo.caption" Class="d-block mud-text-secondary">@(row.Domain.SpfCheckStatus == SpfCheckStatus.NullSpf ? "No senders (null SPF)" : row.Domain.IsMonitored ? "Reports expected" : "Reports not required")</MudText>
+                    <MudText Typo="Typo.caption" Class="d-block mud-text-secondary">@(DotMarc.Baselines.DomainBaselineResolver.OperationalSending(row.Domain) ? "No sending expected" : DotMarc.Baselines.DomainBaselineResolver.OperationalExpectRegularReports(row.Domain) ? "Reports expected" : "Regular reports not expected")</MudText>
                 </MudTd>
                 <MudTd DataLabel="Why it needs attention / next action">
                     @foreach (var problem in row.Problems.Take(2))
@@ -138,6 +166,8 @@
 @code {
     [Parameter, EditorRequired] public DashboardActionCentre Data { get; set; } = null!;
     [Parameter] public int ParseFailures { get; set; }
+    [Parameter] public bool CanViewAlerts { get; set; }
+    [Parameter] public IReadOnlyList<AlertEvent> RuleAlerts { get; set; } = [];
     [Parameter, EditorRequired] public DomainListState State { get; set; } = new();
     [Parameter] public EventCallback<DomainListState> Changed { get; set; }
     private string AttentionMode => State.AttentionView ?? "all";

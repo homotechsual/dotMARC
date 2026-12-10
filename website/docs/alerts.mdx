@@ -64,6 +64,8 @@ The webhook URL is a secret: it lets anyone post to the channel. It is shown as 
 
 What is alerted on, for which domains, how serious it is, where it goes and when is decided by alert rules, which have their own page: [Alert rules](./alert-rules.mdx). It covers what a rule sets, the order rules run in and Stop processing, the default rules, tickets, quiet hours and escalation, and the **New sender to review** rule's Under review setting.
 
+The monitor loads report records only for domains with applicable enabled report-based rules, and authentication and rejection details only where those rules need them. This reduces database work without changing alert windows, check frequency or automatic resolution.
+
 ## Sender alerts
 
 Two alerts watch the services that send as a domain, using the decisions your team records on the domain's Sources tab (see [Decide which senders are authorised](./getting-started.mdx#decide-which-senders-are-authorised)).
@@ -71,7 +73,7 @@ Two alerts watch the services that send as a domain, using the decisions your te
 **New sender to review** (`NewUnreviewedSender`) is raised once for a domain, listing its new senders:
 
 > shop.example has 1 new sender that nobody has reviewed: SendGrid (274 messages). Open the domain's
-> Sources tab and mark it Authorised, Unauthorised or Under review.
+> Sources tab and mark it Authorised, Unauthorised or Under review. A source IP can also be marked Forwarder.
 
 * A sender is **new** only if it first appeared on that domain within the configured number of days. A domain's existing senders never alert, so turning this on doesn't flood you. A sender that returns after a quiet spell isn't new either, because new means the first time ever.
 * A service is new only if all of its sending IPs are new, so a known service gaining an IP isn't a new sender. A source dotMARC can't match to a service is judged on its own, by its IP.
@@ -86,7 +88,9 @@ Two alerts watch the services that send as a domain, using the decisions your te
 * **Delivered** means receivers didn't quarantine or reject it, whether it passes DMARC or fails it. An unauthorised sender whose mail passes DMARC is the more serious case, because it authenticates as your domain.
 * It closes when the delivered volume falls below the minimum, for example after the policy moves to quarantine or reject.
 
-Neither alert is raised for a null-routed domain, which has its own unexpected-activity alert. Switch a rule off, or change its thresholds, under [Alert rules](./alert-rules.mdx). Switching a rule off closes the alerts it has open. The new sender alert doesn't create tickets by default, and the delivered alert does.
+An IP marked **Forwarder** counts as reviewed when unmatched, and overrides an inherited Unauthorised decision for the delivered alert only for that IP. A recognised service still needs a service-level decision for the new-sender alert. Other IPs and metric, DNS and unexpected-activity alerts remain unaffected; recorded authentication failures and receiver dispositions remain unchanged.
+
+Neither alert is raised for a domain explicitly configured not to send, which has its own unexpected-activity alert. Null SPF alone does not suppress sender alerts. Switch a rule off, or change its thresholds, under [Alert rules](./alert-rules.mdx). Switching a rule off closes the alerts it has open. The new sender alert doesn't create tickets by default, and the delivered alert does.
 
 ## Metric alerts
 
@@ -118,8 +122,8 @@ dotMARC checks each domain's DMARC, DMARC authorization, TLS-RPT, SPF, MX, DKIM 
 | `DmarcAuthorizationBroken` | The record that lets reports go to dotMARC's mailbox is missing. | The check passes again. | Warning |
 | `TlsrptRecordBroken` | The TLS-RPT record is missing or broken. | The check passes again. | Warning |
 | `SpfRecordBroken` | The SPF record is missing, duplicated or broken. A `-all`-only record counts as passing. | The check passes again. | Warning |
-| `MxRecordBroken` | There's no MX record, or the mail server's name doesn't resolve. A null MX counts as passing. | The check passes again. | Warning |
-| `DkimRecordBroken` | A configured sending selector is missing or broken; on a null-SPF domain, a configured selector publishes a key or malformed revocation rather than being absent or revoked. | The check passes again, or the selectors are removed. | Warning |
+| `MxRecordBroken` | There's no MX record, a malformed null MX, or the mail server's name doesn't resolve. A valid null MX counts as passing. Explicit no-receiving intent also flags ordinary receiving MX records. | The check passes again. | Warning |
+| `DkimRecordBroken` | A configured sending selector is missing or broken; on an explicitly no-sending domain, a configured selector publishes a key or malformed revocation rather than being absent or revoked. | The check passes again, or the selectors are removed. | Warning |
 | `MtaStsFailing` | dotMARC stopped being able to serve the domain's MTA-STS policy. | MTA-STS is active again, or turned off. | Warning |
 | `DmarcPolicyWeakened` | `p`, effective `sp` or effective `np` went down, testing was enabled on an enforcing policy, or legacy `pct` fell on an enforcing policy. Sampling changes on an entirely monitoring-only policy do not weaken enforcement. | The policy goes back up, or the alert is closed (see below). | Warning |
 | `DmarcPolicyBelowTarget` | The domain's DMARC policy is below the [target](./baselines.mdx#domain) set for it. It never fires without a target, stays quiet while the DMARC record is missing or unreadable, and doesn't raise tickets by default. | The domain meets its target, or the target is removed. | Warning |
@@ -127,20 +131,32 @@ dotMARC checks each domain's DMARC, DMARC authorization, TLS-RPT, SPF, MX, DKIM 
 
 A check that hasn't run yet, or doesn't apply (no DKIM selectors, MTA-STS turned off or still being set up), never alerts.
 
-### Non-sending and parked domains
+### Mail expectations and presets
 
-dotMARC uses an observed SPF record containing only `v=spf1 -all` to identify a no-sender domain. Null MX (`0 .`) separately declares no inbound mail; it does not establish that a domain sends no mail.
+On a domain's Overview, **Mail expectations** stores sending, receiving, required DMARC reporting destination and regular-report expectations separately. DNS records and tags never establish intent. `v=spf1 -all` denies SPF senders at that DNS name, not all mail using the domain in its visible From header: a separate Return-Path and aligned DKIM can legitimately pass DMARC.
+
+A [domain baseline](./baselines.mdx#reusable-domain-baselines) can supply sending, receiving and reporting expectations without changing the domain's monitoring setting. The starting Active baseline expects regular reports; Parked and Alias do not. Administrators can edit these baselines and add domain overrides.
+
+The **No email**, **No sending** and **No receiving** presets are partial bundles, not permanent domain classifications. No sending prohibits outbound mail and disables monitoring; No receiving prohibits inbound mail and leaves sending unchanged; No email applies both. Reporting destinations remain required unless explicitly changed. Review the controls and save. Presets can also be applied through bulk actions after selecting domains, including a filtered group. They do not change DNS, tags or group membership. DNS publication still requires its own review and provider authorization.
 
 For a domain that neither sends nor receives mail, the expected posture is:
 
 * **SPF:** `v=spf1 -all`.
 * **MX:** a null MX, `0 .`, as defined by [RFC 7505](https://www.rfc-editor.org/rfc/rfc7505).
 * **DKIM:** no published keys at known selectors, or an explicitly revoked key such as `v=DKIM1; p=`. [RFC 6376 section 3.6.1](https://www.rfc-editor.org/rfc/rfc6376#section-3.6.1) defines an empty `p` as revocation; an absent `p` is malformed, not revoked. A published key can still permit aligned DKIM to pass despite null SPF, so unused keys remain visible for investigation.
-* **DMARC:** a valid enforcing record such as `v=DMARC1; p=reject`, with subdomains inheriting reject unless explicitly set. Avoid weaker `sp`/`np`, testing mode and partial legacy enforcement. A `rua` destination is optional for this posture; dotMARC does not require its reporting mailbox or reporting-authorization record on a null-SPF domain. See [RFC 9989](https://www.rfc-editor.org/rfc/rfc9989).
+* **DMARC:** a valid enforcing record such as `v=DMARC1; p=reject`, with subdomains inheriting reject unless explicitly set. Avoid weaker `sp`/`np`, testing mode and partial legacy enforcement. A `rua` destination is protocol-optional but recommended to detect spoofing. dotMARC requires its destination by default, independently of regular-report expectations. If reporting is explicitly optional, published reporting mailboxes still receive external-authorization checks. See [RFC 9989](https://www.rfc-editor.org/rfc/rfc9989).
 
 DKIM checks cover **only configured selectors**, including their CNAME targets; DNS does not offer reliable enumeration of every selector. No configured selectors means **Not configured**, not proof that every key is absent. Confirmed absent/revoked configured selectors produce `NoSendingKeys`; a published key produces `UnexpectedSendingKey`. Both are exposed by the API and its DKIM filter. A DNS resolver error, malformed response or truncated answer is logged as a failed lookup and keeps the last recorded result and timestamp, never establishing healthy absence.
 
-Null SPF never suppresses a real DMARC policy downgrade. Older accepted policies learn previously untracked `np`/testing fields before comparing later changes, without inventing a historical downgrade. After upgrading, recheck existing null-SPF domains to replace older sending-key/reporting statuses; old missing-key evidence appears as needing verification rather than a recommendation to publish a sending key.
+Null SPF never suppresses a real DMARC policy downgrade or missing-report expectations. Upgrading does not infer no-sending or no-receiving intent from existing DNS. Previously null-SPF-derived DKIM and reporting checks are invalidated for rechecking; accepted DMARC policy history is preserved. Set explicit expectations for genuinely non-sending domains.
+
+### Observed Return-Path SPF
+
+The domain Overview lists explicit SPF `MAIL FROM` authentication domains in its recent DMARC reports, with message counts, raw SPF passes, receiver-reported aligned SPF/DKIM counts, DMARC failures and last observed report-period end. HELO and unspecified-scope results are not assumed to be Return-Paths. A raw SPF pass is authentication evidence, not your approval of a sender.
+
+The daily SPF cycle checks the 50 most recently observed descendant subdomains of each monitored domain name, using the same SPF health checker for missing/duplicate records, include/redirect targets and lookup limits. **Check Return-Path SPF** refreshes these checks manually. Results and lookup errors are stored separately from apex SPF and shown with their check time. External authentication domains and unobserved routes are not automatically queried, and DNS cannot enumerate every configured Return-Path.
+
+A healthy Return-Path SPF record can still fail strict DMARC SPF alignment: `mailer.example.com` does not exactly match From `example.com` under `aspf=s`. Aligned DKIM can still make DMARC pass. The displayed alignment verdicts come from receivers; dotMARC does not guess organizational-domain alignment from suffixes. Current DNS health is not proof of what DNS contained when a historical message was received. These observations do not automatically approve senders or raise new route-specific alerts.
 
 ### When a check alerts
 

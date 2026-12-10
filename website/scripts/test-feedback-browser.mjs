@@ -26,11 +26,13 @@ const roadmap = {
     {number: 1, title: 'Bulk DNS push', url: `${repository}/issues/1`, status: 'planned', milestone: 1, completed: false, awaitingRelease: false, statusWarning: false, changeType: 'enhancement', areas: ['dns', 'domains'], classificationWarning: false},
     {number: 2, title: 'Action-centre Dashboard', url: `${repository}/issues/2`, status: 'in-progress', milestone: 1, completed: true, awaitingRelease: true, statusWarning: false, changeType: 'feature', areas: ['domains', 'dmarc', 'alerts'], classificationWarning: false},
     {number: 3, title: 'An unscheduled idea', url: `${repository}/issues/3`, status: 'considering', milestone: null, completed: false, awaitingRelease: false, statusWarning: false},
-    {number: 4, title: 'An older shipped feature', url: `${repository}/issues/4`, status: 'shipped', milestone: 2, completed: true, awaitingRelease: false, statusWarning: false},
+    {number: 4, title: 'Latest shipped feature', url: `${repository}/issues/4`, status: 'shipped', milestone: 2, completed: true, awaitingRelease: false, statusWarning: false},
+    {number: 5, title: 'An older shipped feature', url: `${repository}/issues/5`, status: 'shipped', milestone: 3, completed: true, awaitingRelease: false, statusWarning: false},
   ],
   milestones: [
     {number: 1, title: 'v0.14.0', description: 'Bulk push and action centre', url: `${repository}/milestone/1`, dueOn: null, released: false, releaseUrl: null},
     {number: 2, title: 'v0.13.0', description: 'Previously shipped', url: `${repository}/milestone/2`, dueOn: null, released: true, releaseUrl: `${repository}/releases/tag/v0.13.0`},
+    {number: 3, title: 'v0.12.0', description: 'Older release', url: `${repository}/milestone/3`, dueOn: null, released: true, releaseUrl: `${repository}/releases/tag/v0.12.0`},
   ],
 };
 try {
@@ -75,9 +77,17 @@ try {
     assert.equal(switchStyle.borderColor, switchStyle.surfaceColor);
   }
   await page.getByRole('heading', {name: 'v0.14.0', exact: true}).waitFor();
+  assert.equal(await page.getByRole('link', {name: 'Latest shipped feature', exact: true}).isVisible(), true);
   assert.equal(await page.getByRole('link', {name: 'An older shipped feature', exact: true}).isVisible(), false);
   await page.getByText('Previously shipped releases (1)', {exact: true}).click();
   assert.equal(await page.getByRole('link', {name: 'An older shipped feature', exact: true}).isVisible(), true);
+  await page.getByText('Previously shipped releases (1)', {exact: true}).click();
+  await page.getByRole('searchbox', {name: 'Find an item'}).fill('An older shipped feature');
+  assert.equal(await page.getByRole('link', {name: 'Latest shipped feature', exact: true}).count(), 0);
+  assert.equal(await page.getByRole('link', {name: 'An older shipped feature', exact: true}).isVisible(), false);
+  await page.getByText('Previously shipped releases (1)', {exact: true}).click();
+  assert.equal(await page.getByRole('link', {name: 'An older shipped feature', exact: true}).isVisible(), true);
+  await page.getByRole('searchbox', {name: 'Find an item'}).fill('');
   for (const width of [1024, 1100, 1280]) {
     await page.setViewportSize({width, height: 900});
     const links = page.locator('.navbar__items--left > .navbar__link');
@@ -109,9 +119,9 @@ try {
   assert.equal(await page.getByRole('link', {name: 'Action-centre Dashboard', exact: true}).count(), 0);
   await page.getByRole('button', {name: 'Clear filters', exact: true}).click();
   await page.getByRole('button', {name: 'Board', exact: true}).click();
-  assert.equal(await page.getByRole('heading', {name: 'Shipped (1)', exact: true}).count(), 0);
+  assert.equal(await page.getByRole('heading', {name: 'Shipped (2)', exact: true}).count(), 0);
   await page.getByLabel('Include shipped items').check();
-  await page.getByRole('heading', {name: 'Shipped (1)', exact: true}).waitFor();
+  await page.getByRole('heading', {name: 'Shipped (2)', exact: true}).waitFor();
   await page.getByLabel('Include shipped items').uncheck();
   await page.getByRole('heading', {name: 'Planned (1)', exact: true}).waitFor();
   await page.getByRole('searchbox', {name: 'Find an item'}).fill('Bulk DNS');
@@ -168,6 +178,19 @@ try {
   await page.getByRole('link', {name: '#42 on GitHub'}).waitFor();
   await page.getByText('For comments and progress updates, open the issue', {exact: false}).waitFor();
   assert.equal(await page.getByRole('link', {name: '#42 on GitHub'}).getAttribute('href'), `${repository}/issues/42`);
+  const olderRelease = roadmap.milestones.pop();
+  const olderIssue = roadmap.issues.pop();
+  await page.reload();
+  await page.getByRole('link', {name: 'Latest shipped feature', exact: true}).waitFor();
+  assert.equal(await page.getByText('Previously shipped releases', {exact: false}).count(), 0);
+  const latestRelease = roadmap.milestones.pop();
+  const latestIssue = roadmap.issues.pop();
+  await page.reload();
+  await page.getByRole('heading', {name: 'v0.14.0', exact: true}).waitFor();
+  assert.equal(await page.getByRole('link', {name: 'Latest shipped feature', exact: true}).count(), 0);
+  assert.equal(await page.getByText('Previously shipped releases', {exact: false}).count(), 0);
+  roadmap.milestones.push(latestRelease, olderRelease);
+  roadmap.issues.push(latestIssue, olderIssue);
   roadmap.stale = true;
   await page.reload();
   await page.getByText('Showing cached data; GitHub refresh is unavailable.', {exact: false}).waitFor();

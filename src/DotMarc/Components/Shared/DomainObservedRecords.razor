@@ -1,3 +1,4 @@
+@using DotMarc.Baselines
 @using DotMarc.Data
 @using DotMarc.Dns
 @implements IDisposable
@@ -6,21 +7,30 @@
 
 <details class="my-3 domain-observed-records">
     <summary>Current DNS records (observed, not suggested)</summary>
-    <MudText Typo="Typo.body2" Class="my-2">The DMARC values below are from the last saved health check. Load current records to query the public DNS resolver for DMARC, authorization, SPF/apex TXT, MX, configured DKIM selectors, TLS reporting, MTA-STS and nameservers. Resolver caches may lag recent DNS changes. This does not change DNS or update the saved health statuses.</MudText>
-    <MudText Typo="Typo.subtitle2">DMARC at last saved check</MudText>
-    @if (Domain.DmarcRecords.Count == 0)
-    {
-        <MudText Typo="Typo.body2">No stored record values. Load current records to distinguish absence from an older check that did not retain the record.</MudText>
-    }
-    @foreach (var value in Domain.DmarcRecords)
-    {
-        <pre class="dns-record-value">@value</pre>
-    }
-    <MudButton OnClick="LoadAsync" Disabled="@(_loading || !RendererInfo.IsInteractive)" Variant="Variant.Outlined" Class="my-2">Load current records</MudButton>
-    @if (Domain.DkimSelectors.Count == 0)
-    {
-        <MudText Typo="Typo.caption">No DKIM selectors configured; this does not prove no DKIM keys exist.</MudText>
-    }
+    <div class="domain-observed-section">
+        <MudText Typo="Typo.subtitle2">DMARC at last saved check</MudText>
+        @if (Domain.DmarcRecords.Count == 0)
+        {
+            <MudText Typo="Typo.body2">No stored record values.</MudText>
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">Load current records to distinguish a missing record from an older check that did not retain its value.</MudText>
+        }
+        @foreach (var value in Domain.DmarcRecords)
+        {
+            <pre class="dns-record-value">@value</pre>
+        }
+    </div>
+    <div class="domain-observed-section">
+        <MudText Typo="Typo.subtitle2">Live DNS lookup</MudText>
+        <MudText Typo="Typo.body2">Query public DNS for DMARC, authorization, SPF/apex TXT, MX, configured DKIM selectors, TLS reporting, MTA-STS and nameservers.</MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary">Resolver caches may lag recent changes. This does not change DNS or update the saved health statuses.</MudText>
+        @if (DkimSelectorResolver.Resolve(Domain).Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">No DKIM selectors configured; this does not prove no DKIM keys exist.</MudText>
+        }
+        <div class="domain-observed-actions">
+            <MudButton OnClick="LoadAsync" Disabled="@(_loading || !RendererInfo.IsInteractive)" Variant="Variant.Outlined">Load current records</MudButton>
+        </div>
+    </div>
     @if (_loading) { <MudProgressLinear Indeterminate="true" /> }
     @if (_startedUtc is { } started)
     {
@@ -85,7 +95,7 @@
         var mailboxDomain = ReportingMailbox?.Split('@').LastOrDefault();
         if (!string.IsNullOrWhiteSpace(mailboxDomain) && ReportingMailbox!.Contains('@') && !string.Equals(mailboxDomain, name, StringComparison.OrdinalIgnoreCase))
             requests.Add(("DMARC authorization", $"{name}._report._dmarc.{mailboxDomain}", ObservedDnsRecordType.Txt));
-        requests.AddRange(Domain.DkimSelectors.Distinct(StringComparer.OrdinalIgnoreCase).Select(selector =>
+        requests.AddRange(DkimSelectorResolver.Resolve(Domain).Distinct(StringComparer.OrdinalIgnoreCase).Select(selector =>
             ("DKIM", $"{selector}._domainkey.{name}", ObservedDnsRecordType.Txt)));
         try
         {

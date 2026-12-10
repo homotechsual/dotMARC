@@ -37,9 +37,6 @@ public sealed class DmarcDnsChecker : IDmarcDnsChecker
                 string.Join(" ", breaking.Select(problem => problem.Description)), policy, analysis);
         }
 
-        if (!expectsReports)
-            return new DmarcCheckResult(DmarcCheckStatus.Ok, "Valid DMARC record. Reporting to dotMARC is optional for a domain with null SPF.", policy, analysis);
-
         var ownRecord = analysis.Records[0];
         var ruaEntries = DmarcRua.Parse(ownRecord);
 
@@ -55,7 +52,7 @@ public sealed class DmarcDnsChecker : IDmarcDnsChecker
         }
 
         var ruaAddresses = ruaEntries.Select(e => e.Address).ToList();
-        if (!ruaAddresses.Any(a => string.Equals(a, mailboxAddress, StringComparison.OrdinalIgnoreCase)))
+        if (expectsReports && !ruaAddresses.Any(a => string.Equals(a, mailboxAddress, StringComparison.OrdinalIgnoreCase)))
         {
             return new DmarcCheckResult(DmarcCheckStatus.Misconfigured,
                 ruaAddresses.Count == 0
@@ -63,22 +60,25 @@ public sealed class DmarcDnsChecker : IDmarcDnsChecker
                     : $"_dmarc.{domainName}'s rua= points to {string.Join(", ", ruaAddresses)}, not {mailboxAddress}",
                 policy, analysis);
         }
-
-        // dotMARC's mailbox is in rua=. Any other addresses beside it are information while there are few, and a
-        // fault once there are more than MaxReportAddresses: receivers are allowed to cap how many report
-        // addresses they send to (RFC 7489 section 6.2), and some only honour the first couple.
         var distinctAddresses = ruaAddresses.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var otherAddresses = distinctAddresses
-            .Where(a => !string.Equals(a, mailboxAddress, StringComparison.OrdinalIgnoreCase))
-            .ToList();
         if (distinctAddresses.Count > MaxReportAddresses)
         {
             return new DmarcCheckResult(DmarcCheckStatus.TooManyReportAddresses,
                 $"_dmarc.{domainName}'s rua= lists {distinctAddresses.Count} addresses ({string.Join(", ", distinctAddresses)}). "
-                + $"Some receivers only send reports to the first {MaxReportAddresses}, so reports may not reach {mailboxAddress}. "
-                + $"Keep {mailboxAddress} and at most {MaxReportAddresses - 1} other address.",
+                + $"Some receivers only send reports to the first {MaxReportAddresses}. "
+                + (expectsReports ? $"Keep {mailboxAddress} and at most {MaxReportAddresses - 1} other address." : $"Keep at most {MaxReportAddresses} report addresses."),
                 policy, analysis);
         }
+
+        if (!expectsReports)
+            return new DmarcCheckResult(DmarcCheckStatus.Ok, "Valid DMARC record. Reporting to dotMARC is optional by explicit domain setting.", policy, analysis);
+
+        // dotMARC's mailbox is in rua=. Any other addresses beside it are information while there are few, and a
+        // fault once there are more than MaxReportAddresses: receivers are allowed to cap how many report
+        // addresses they send to (RFC 7489 section 6.2), and some only honour the first couple.
+        var otherAddresses = distinctAddresses
+            .Where(a => !string.Equals(a, mailboxAddress, StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
         if (otherAddresses.Count > 0)
         {

@@ -92,7 +92,7 @@ public static class SenderIdentification
     public static string FixText(string serviceName, SenderFailureCause cause) => cause switch
     {
         SenderFailureCause.SpfNotAligned =>
-            $"{serviceName} sends mail whose SPF passes for its own domain, not yours. Set up a custom return path on your domain with {serviceName}, then recheck.",
+            $"{serviceName} sends mail whose SPF passes but doesn't align with the visible From domain. Check its Return-Path and your DMARC alignment policy: strict SPF alignment needs an exact domain match. Configure an appropriately aligned Return-Path or aligned DKIM, then recheck.",
         SenderFailureCause.DkimNotAligned =>
             $"{serviceName} signs mail with its own domain, not yours. Set up DKIM signing as your domain with {serviceName}, then recheck.",
         SenderFailureCause.DkimMissing =>

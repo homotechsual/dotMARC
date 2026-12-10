@@ -1,9 +1,15 @@
+using System.Data.Common;
 using DotMarc.Audit;
 using DotMarc.Data;
 using DotMarc.Notifications;
 using DotMarc.Psa;
+using DotMarc.Psa.Autotask;
+using DotMarc.Psa.ConnectWise;
+using DotMarc.Psa.NinjaOne;
+using DotMarc.Psa.SuperOps;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -73,6 +79,25 @@ public sealed class PsaTicketPollerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ClosingATicketResolvesCooldownCopiesAndCancelsTheirPendingDelivery()
+    {
+        await SeedTicketAsync(PsaKind.ConnectWise, "250", alertResolved: false);
+        await using (var context = CreateContext())
+        {
+            context.AlertEvents.Add(new AlertEvent
+            {
+                DomainName = "250.example", AlertType = AlertTypes.MissedReport, Severity = "Warning", Title = "repeat", Message = "m",
+                TicketDelivery = new AlertTicketDelivery { Trigger = AlertTicketTrigger.Delay, DueUtc = DateTimeOffset.UtcNow.AddMinutes(5) }
+            });
+            await context.SaveChangesAsync();
+        }
+        var provider = new FakePsaProvider(PsaKind.ConnectWise) { States = { ["250"] = PsaTicketState.Closed } };
+        await CreatePoller(provider).PollOnceAsync(CancellationToken.None);
+        await using var verify = CreateContext();
+        Assert.All(await verify.AlertEvents.ToListAsync(), alert => Assert.True(alert.IsResolved));
+    }
+
+    [Fact]
     public async Task ResolvingFromAClosedTicket_DoesntTryToCloseThatSameTicketAgain()
     {
         await SeedTicketAsync(PsaKind.ConnectWise, "250", alertResolved: false);
@@ -107,6 +132,89 @@ public sealed class PsaTicketPollerTests : IAsyncLifetime
         var ticket = await verify.AlertTickets.SingleAsync();
         Assert.True(ticket.IsOpen);
         Assert.Equal(_clock.GetUtcNow(), ticket.LastCheckedUtc);
+    }
+
+    [Fact]
+    public async Task HaloSettings_AreReadOnceForChecksAndClosures_AndRefreshedNextCycle()
+    {
+        await SeedTicketAsync(PsaKind.HaloPsa, "100", alertResolved: false);
+        await SeedTicketAsync(PsaKind.HaloPsa, "101", alertResolved: false);
+        await SeedTicketAsync(PsaKind.HaloPsa, "102", alertResolved: true);
+        await using (var context = CreateContext())
+        {
+            var settings = await context.HaloPsaSettings.SingleAsync();
+            settings.Enabled = true;
+            settings.AuthServerUrl = "https://halo.example/auth";
+            settings.ResourceServerUrl = "https://halo.example/api";
+            settings.ClientId = "test-client";
+            settings.ClientSecretConfigured = true;
+            settings.ClosedStatusId = 8;
+            await context.SaveChangesAsync();
+        }
+
+        var counter = new SettingsReadCounter();
+        var provider = new HaloPsaProvider(new NoOpHaloPsaClient());
+        var poller = new PsaTicketPoller(new FakeDbContextFactory(_connectionString, counter), [provider],
+            new PsaTicketService([provider], NullLogger<PsaTicketService>.Instance),
+            new ConfigurationBuilder().Build(), _clock, NullLogger<PsaTicketPoller>.Instance);
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(1, counter.Reads);
+        await using (var context = CreateContext())
+        {
+            Assert.Equal(2, await context.AlertTickets.CountAsync(ticket => ticket.IsOpen));
+            var settings = await context.HaloPsaSettings.SingleAsync();
+            settings.ClosedStatusId = 9;
+            await context.SaveChangesAsync();
+        }
+
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, counter.Reads);
+        await using var verify = CreateContext();
+        Assert.All(await verify.AlertEvents.ToListAsync(), alert => Assert.True(alert.IsResolved));
+        Assert.All(await verify.AlertTickets.ToListAsync(), ticket => Assert.False(ticket.IsOpen));
+    }
+
+    [Fact]
+    public async Task AllProviders_ReuseSettingsOnlyWithinTheGivenContext()
+    {
+        await AssertSingleReadAsync("HaloPsaSettings", HaloPsaSettingsService.GetAsync);
+        await AssertSingleReadAsync("ConnectWiseSettings", ConnectWiseSettingsService.GetAsync);
+        await AssertSingleReadAsync("AutotaskSettings", AutotaskSettingsService.GetAsync);
+        await AssertSingleReadAsync("NinjaOneSettings", NinjaOneSettingsService.GetAsync);
+        await AssertSingleReadAsync("SuperOpsSettings", SuperOpsSettingsService.GetAsync);
+
+        async Task AssertSingleReadAsync<T>(string table, Func<DotMarcDbContext, CancellationToken, Task<T>> load)
+            where T : class
+        {
+            var counter = new SettingsReadCounter(table);
+            var factory = new FakeDbContextFactory(_connectionString, counter);
+            T first;
+            await using (var context = factory.CreateDbContext())
+            {
+                first = await load(context, CancellationToken.None);
+                Assert.Same(first, await load(context, CancellationToken.None));
+                Assert.Equal(1, counter.Reads);
+            }
+            await using var nextCycle = factory.CreateDbContext();
+            Assert.NotSame(first, await load(nextCycle, CancellationToken.None));
+            Assert.Equal(2, counter.Reads);
+        }
+    }
+
+    private sealed class SettingsReadCounter(string table = "HaloPsaSettings") : DbCommandInterceptor
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains($"FROM \"{table}\"", StringComparison.Ordinal))
+            {
+                Reads++;
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     [Fact]

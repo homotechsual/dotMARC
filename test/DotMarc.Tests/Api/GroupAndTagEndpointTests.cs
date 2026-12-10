@@ -67,6 +67,17 @@ public sealed class GroupAndTagEndpointTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task IntentTagsAreDistinguishableFromSameNamedUserTags()
+    {
+        var userTag = await _host.SeedTagAsync("Active");
+        var (_, secret) = await _host.CreateKeyAsync([Permission.TagsView]);
+        using var client = _host.ClientFor(secret);
+        var tags = await client.GetFromJsonAsync<List<ApiTag>>("/api/v1/tags?search=Active");
+        Assert.Null(Assert.Single(tags!, tag => tag.Id == userTag).IntentProfile);
+        Assert.Equal("Active", Assert.Single(tags!, tag => tag.Id != userTag && tag.Name == "Active").IntentProfile);
+    }
+
+    [Fact]
     public async Task GroupsAndTags_CanBeSearchedByName()
     {
         await _host.SeedGroupAsync("api-search-Contoso");

@@ -10,8 +10,9 @@ namespace DotMarc.Psa.Autotask;
 /// row; <see cref="AutotaskSettings.SecretConfigured"/> says whether one is saved.</summary>
 public static class AutotaskSettingsService
 {
-    public static Task<AutotaskSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
-        context.AutotaskSettings.SingleAsync(cancellationToken);
+    public static async Task<AutotaskSettings> GetAsync(DotMarcDbContext context, CancellationToken cancellationToken = default) =>
+        await context.AutotaskSettings.FindAsync([1], cancellationToken).ConfigureAwait(false)
+        ?? throw new InvalidOperationException("The seeded Autotask settings row is missing.");
 
     public static async Task SaveAsync(DotMarcDbContext context, AuditActor actor, ISecretStore secretStore, AutotaskSettings updated, string? newSecret, CancellationToken cancellationToken = default)
     {

@@ -1,19 +1,29 @@
 namespace DotMarc.Data;
 
 /// <summary>A monitored domain. Rows are created automatically the first time a report arrives
-/// for a domain (auto-discovery); <see cref="IsMonitored"/> is set explicitly via the dashboard
-/// and only affects whether a missing-report warning is shown for that domain - it does not
-/// change ingestion behavior.</summary>
+/// for a domain (auto-discovery). <see cref="IsMonitored"/> controls monitoring and eligibility
+/// for missing-report alerts; it does not change ingestion behavior.</summary>
 public sealed class Domain
 {
     public int Id { get; set; }
     public required string Name { get; set; }
     public bool IsMonitored { get; set; }
+    public DotMarc.Baselines.DomainIntentProfile? IntentProfile { get; set; }
+    public bool? ExpectRegularReportsOverride { get; set; }
+    public int? DomainBaselineId { get; set; }
+    public DotMarc.Baselines.DomainBaseline? DomainBaseline { get; set; }
+    public bool? SendingProhibitedOverride { get; set; }
+    public bool? ReceivingProhibitedOverride { get; set; }
+    public bool? RequireDmarcReportingOverride { get; set; }
+    public bool SendingProhibited { get; set; }
+    public bool ReceivingProhibited { get; set; }
+    public bool RequireDmarcReporting { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTimeOffset FirstSeenUtc { get; set; }
     public DateTimeOffset? LastReportReceivedUtc { get; set; }
     public DmarcCheckStatus DmarcCheckStatus { get; set; }
     public DateTimeOffset? DmarcCheckedUtc { get; set; }
+    public DateTimeOffset? DmarcCheckFailedUtc { get; set; }
     public string? DmarcCheckDetail { get; set; }
     // Read from the DMARC record by the DMARC check, with sp and pct filled in from their defaults; all null when
     // there's no DMARC record. The DMARC policy weakened alert compares these with the accepted policy.
@@ -39,6 +49,7 @@ public sealed class Domain
 
     /// <summary>The target subdomain policy. Null follows <see cref="TargetDmarcPolicy"/>.</summary>
     public DmarcPolicyLevel? TargetDmarcSubdomainPolicy { get; set; }
+    public string? DmarcRecordOverridesJson { get; set; }
     public bool OverrideAdditionalRuaAddress { get; set; }
     public string? AdditionalRuaAddress { get; set; }
 
@@ -47,14 +58,17 @@ public sealed class Domain
         TargetDmarcPolicy is { } policy ? new(policy, TargetDmarcSubdomainPolicy) : null;
     public TlsrptCheckStatus TlsrptCheckStatus { get; set; }
     public DateTimeOffset? TlsrptCheckedUtc { get; set; }
+    public DateTimeOffset? TlsrptCheckFailedUtc { get; set; }
     public string? TlsrptCheckDetail { get; set; }
 
     public DmarcAuthorizationCheckStatus DmarcAuthorizationCheckStatus { get; set; }
     public DateTimeOffset? DmarcAuthorizationCheckedUtc { get; set; }
+    public DateTimeOffset? DmarcAuthorizationCheckFailedUtc { get; set; }
     public string? DmarcAuthorizationCheckDetail { get; set; }
 
     public SpfCheckStatus SpfCheckStatus { get; set; }
     public DateTimeOffset? SpfCheckedUtc { get; set; }
+    public DateTimeOffset? SpfCheckFailedUtc { get; set; }
     public string? SpfCheckDetail { get; set; }
 
     /// <summary>The IP ranges the domain's SPF record authorises, as JSON written by the SPF check (see <c>SpfServiceRanges</c>).</summary>
@@ -62,16 +76,20 @@ public sealed class Domain
 
     public MxCheckStatus MxCheckStatus { get; set; }
     public DateTimeOffset? MxCheckedUtc { get; set; }
+    public DateTimeOffset? MxCheckFailedUtc { get; set; }
     public string? MxCheckDetail { get; set; }
 
     public List<string> DkimSelectors { get; set; } = [];
+    public bool DkimSelectorsOverride { get; set; }
     public DkimCheckStatus DkimCheckStatus { get; set; }
     public DateTimeOffset? DkimCheckedUtc { get; set; }
+    public DateTimeOffset? DkimCheckFailedUtc { get; set; }
     public string? DkimCheckDetail { get; set; }
 
     public bool MtaStsEnabled { get; set; }
     public MtaStsStatus MtaStsStatus { get; set; }
     public DateTimeOffset? MtaStsCheckedUtc { get; set; }
+    public DateTimeOffset? MtaStsCheckFailedUtc { get; set; }
     public string? MtaStsCheckDetail { get; set; }
     public MtaStsMode MtaStsMode { get; set; }
     public int MtaStsMaxAgeSeconds { get; set; } = 604_800;

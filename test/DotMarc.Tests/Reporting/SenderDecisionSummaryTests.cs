@@ -106,6 +106,18 @@ public sealed class SenderDecisionSummaryTests
     }
 
     [Fact]
+    public void ForwarderIsReviewedAndNotCountedAsUnauthorisedButDoesNotReviewItsService()
+    {
+        var unknown = ReportsOf(Mail(UnrecognisedIp, 20, passing: false, mailchimp: false));
+        var forwarder = Decision(SenderDecisionScope.Domain, SenderDecisionStatus.Forwarder, UnrecognisedIp, SenderDecisionKind.Ip);
+        Assert.Equal(new SenderDecisionSummary(0, 0, 0, 0), Summarise(unknown, forwarder));
+
+        var recognised = ReportsOf(Mail(MailchimpIp, 20, passing: false));
+        forwarder.Key = MailchimpIp;
+        Assert.Equal(1, Summarise(recognised, forwarder).UnreviewedSenders);
+    }
+
+    [Fact]
     public void Summarise_ConflictingGroupDecisionsResolveToTheMostCautious()
     {
         var summary = Summarise(ReportsOf(Mail(MailchimpIp, 9)),

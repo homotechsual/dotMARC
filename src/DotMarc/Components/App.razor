@@ -98,6 +98,42 @@
         window.dotMarcReleaseDnsPush = pushId => {
             if (currentDnsPush?.pushId === pushId) currentDnsPush.finish(null);
         };
+
+        let currentDkimDiscovery = null;
+        window.dotMarcOpenDkimDiscovery = (url, dotNetRef) => {
+            currentDkimDiscovery?.finish(null);
+            const pushId = crypto.randomUUID();
+            const popup = window.open(`${url}&pushId=${pushId}`, 'dkimDiscovery', 'width=520,height=680');
+            if (!popup) {
+                dotNetRef.invokeMethodAsync('OnDkimDiscoveryBlocked');
+                return;
+            }
+            const channel = 'BroadcastChannel' in window ? new BroadcastChannel('dotmarc-dkim-discovery') : null;
+            let settled = false;
+            const finish = result => {
+                if (settled) return;
+                settled = true;
+                window.removeEventListener('message', onMessage);
+                channel?.close();
+                clearTimeout(timeout);
+                currentDkimDiscovery = null;
+                try { popup.close(); } catch { }
+                if (result !== null) dotNetRef.invokeMethodAsync('OnDkimDiscoveryResult', result);
+            };
+            const accept = data => {
+                if (data && data.pushId === pushId && data.dkimDiscovery) {
+                    finish(data.dkimDiscovery);
+                }
+            };
+            const onMessage = event => {
+                if (event.origin === window.location.origin) accept(event.data);
+            };
+            window.addEventListener('message', onMessage);
+            if (channel) channel.onmessage = event => accept(event.data);
+            const timeout = setTimeout(() => finish({ records: [], complete: false, error: 'DNS discovery timed out or was cancelled.' }), 6 * 60 * 1000);
+            currentDkimDiscovery = { finish };
+        };
+        window.dotMarcCancelDkimDiscovery = () => currentDkimDiscovery?.finish(null);
     </script>
 </body>
 </html>

@@ -1,5 +1,10 @@
 using System.Net;
 using System.Reflection;
+using System.Security.Claims;
+using DotMarc.Audit;
+using DotMarc.Baselines;
+using DotMarc.Dns;
+using DotMarc.Security;
 using DotMarc.Components.Pages;
 using DotMarc.Data;
 using DotMarc.Demo;
@@ -25,6 +30,10 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     private IAsyncDisposable? _cleanup;
     private WebApplicationFactory<Program> _factory = null!;
     private readonly FakeDnsPushProvider _dnsPush = new("cloudflare");
+    private readonly FakeSpfDnsChecker _bulkSpf = new();
+    private readonly FakeDmarcDnsChecker _bulkDmarc = new();
+    private readonly FakeDkimDnsChecker _bulkDkim = new();
+    private readonly FakeDnsProviderDetector _bulkProvider = new();
     public async Task InitializeAsync()
     {
         var (connection, cleanup) = await fixture.CreateDatabaseAsync();
@@ -37,6 +46,18 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
             {
                 services.RemoveAll<IDnsPushProvider>();
                 services.AddSingleton<IDnsPushProvider>(_dnsPush);
+                services.RemoveAll<ISpfDnsChecker>();
+                services.RemoveAll<IMxDnsChecker>();
+                services.RemoveAll<IDmarcDnsChecker>();
+                services.RemoveAll<ITlsrptDnsChecker>();
+                services.RemoveAll<IDkimDnsChecker>();
+                services.RemoveAll<IDnsProviderDetector>();
+                services.AddSingleton<ISpfDnsChecker>(_bulkSpf);
+                services.AddSingleton<IMxDnsChecker>(new FakeMxDnsChecker());
+                services.AddSingleton<IDmarcDnsChecker>(_bulkDmarc);
+                services.AddSingleton<ITlsrptDnsChecker>(new FakeTlsrptDnsChecker());
+                services.AddSingleton<IDkimDnsChecker>(_bulkDkim);
+                services.AddSingleton<IDnsProviderDetector>(_bulkProvider);
             });
         });
     }
@@ -50,6 +71,67 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
         await client.PostAsync($"/demo/sign-in/{persona}", null);
         return client;
+    }
+
+    [Fact]
+    public async Task DiscoveryRechecksOwnerPermissionsAndDomainScopeAtCallback()
+    {
+        using var admin = await SignInAsync("admin");
+        using var viewer = await SignInAsync("viewer");
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var domain = await db.Domains.SingleAsync(candidate => candidate.Name == "shop.aurora-retail.example");
+        var expired = await admin.GetStringAsync("/dns-discovery/cloudflare/callback?state=invalid");
+        Assert.Contains("no longer authorized", expired);
+        Assert.Contains("Close this window", expired);
+        Assert.DoesNotContain("window.close()", expired);
+        var requestId = Guid.NewGuid();
+        _bulkProvider.Result = new(DetectedDnsProvider.Cloudflare, domain.Name, []);
+        _dnsPush.DiscoveryResult = new([new("selector1", "CNAME")], true, null);
+
+        using var crossOrigin = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={domain.Id}&pushId={requestId}");
+        crossOrigin.Headers.Add("Sec-Fetch-Site", "cross-site");
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.SendAsync(crossOrigin)).StatusCode);
+
+        using var start = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={domain.Id}&pushId={requestId}");
+        start.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var response = await admin.SendAsync(start);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var state = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(response.Headers.Location!.Query)["state"].ToString();
+        var callback = $"/dns-discovery/cloudflare/callback?code=code&state={Uri.EscapeDataString(state)}";
+
+        var otherUserResult = await viewer.GetStringAsync(callback);
+        Assert.Contains("no longer authorized", otherUserResult);
+        Assert.Equal(0, _dnsPush.DiscoveryCalls);
+
+        var viewerAccess = await db.UserAccesses.Include(user => user.Role).SingleAsync(user => user.Email == DemoDataSeeder.ViewerEmail);
+        viewerAccess.Role.Permissions.Add(Permission.DomainsEdit);
+        var hidden = new Domain { Name = "hidden-discovery.example", Groups = [new Group { Name = "Hidden discovery" }] };
+        db.Domains.Add(hidden);
+        await db.SaveChangesAsync();
+        using var hiddenStart = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={hidden.Id}&pushId={Guid.NewGuid()}");
+        hiddenStart.Headers.Add("Sec-Fetch-Site", "same-origin");
+        Assert.Equal(HttpStatusCode.NotFound, (await viewer.SendAsync(hiddenStart)).StatusCode);
+
+        var visibleGroup = await db.Groups.SingleAsync(group => group.Name == "Aurora Retail");
+        var scoped = new Domain { Name = "scoped-discovery.example", Groups = [visibleGroup] };
+        db.Domains.Add(scoped);
+        await db.SaveChangesAsync();
+        using var scopedStart = new HttpRequestMessage(HttpMethod.Get, $"/dns-discovery/cloudflare/start?domainId={scoped.Id}&pushId={Guid.NewGuid()}");
+        scopedStart.Headers.Add("Sec-Fetch-Site", "same-origin");
+        var scopedResponse = await viewer.SendAsync(scopedStart);
+        Assert.Equal(HttpStatusCode.Redirect, scopedResponse.StatusCode);
+        var scopedState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(scopedResponse.Headers.Location!.Query)["state"].ToString();
+        scoped.Groups.Clear();
+        await db.SaveChangesAsync();
+        var removedScope = await viewer.GetStringAsync($"/dns-discovery/cloudflare/callback?code=code&state={Uri.EscapeDataString(scopedState)}");
+        Assert.Contains("no longer accessible", removedScope);
+        Assert.Equal(0, _dnsPush.DiscoveryCalls);
+
+        var result = await admin.GetStringAsync(callback);
+        Assert.Contains("selector1", result);
+        Assert.Contains("CNAME", result);
+        Assert.Equal(1, _dnsPush.DiscoveryCalls);
+        Assert.Empty(_dnsPush.Pushes);
     }
 
     [Fact]
@@ -93,6 +175,28 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     }
 
     [Fact]
+    public async Task DriftCountsRespectScopeAndDoNotDiscloseHiddenGroupAssignments()
+    {
+        using var client = await SignInAsync("viewer");
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var visible = await db.Groups.SingleAsync(group => group.Name == "Aurora Retail");
+        var hidden = new Group { Name = "Private drift group", DomainBaseline = new DomainBaseline
+            { Name = "Private drift baseline", TargetDmarcPolicy = DmarcPolicyLevel.Reject } };
+        var domain = new Domain { Name = "scoped-drift.example", Groups = [visible, hidden], RequireDmarcReporting = false,
+            DmarcCheckStatus = DmarcCheckStatus.Ok, DmarcCheckedUtc = DateTimeOffset.UtcNow, DmarcPolicy = DmarcPolicyLevel.None };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+
+        var html = await client.GetStringAsync("/domains?filters=1&search=scoped-drift.example&group=all");
+        Assert.Contains("Baseline drift for 1 matching domain", html);
+        Assert.Contains("expect p=reject", html);
+        Assert.Contains("observed p=none", html);
+        Assert.Contains("Group targets", html);
+        Assert.DoesNotContain("Private drift group", html);
+        Assert.DoesNotContain("Private drift baseline", html);
+    }
+
+    [Fact]
     public async Task ServerLogsRenderCompleteLongValuesWithResponsiveLabels()
     {
         var store = new InMemoryLogStore(true);
@@ -113,6 +217,264 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         Assert.Contains(message, html);
         Assert.Contains(exception, html);
         Assert.DoesNotContain("white-space:nowrap", html);
+    }
+
+    private static ClaimsPrincipal BulkUser(IEnumerable<Permission> permissions, IEnumerable<int>? groups = null, bool portal = false)
+    {
+        var claims = permissions.Select(permission => new Claim(UserAccessClaimsTransformation.PermissionClaimType, permission.ToString())).ToList();
+        claims.AddRange((groups ?? []).Select(id => new Claim(UserAccessClaimsTransformation.ScopedGroupClaimType, id.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+        if (portal) claims.Add(new(UserAccessClaimsTransformation.ClientPortalClaimType, "true"));
+        return new(new ClaimsIdentity(claims, "Test"));
+    }
+
+    [Theory]
+    [InlineData(Permission.DomainsDelete, true, false, true)]
+    [InlineData(Permission.BaselinesManage, true, false, false)]
+    [InlineData(Permission.DomainsEdit, true, true, false)]
+    [InlineData(Permission.MtaStsManage, false, true, false)]
+    public async Task SelectionAndDetailActionsReflectIndividualWritePermissions(Permission permission, bool bulk, bool dns, bool remove)
+    {
+        using var client = await SignInAsync("viewer");
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var viewer = await db.UserAccesses.Include(user => user.Role).SingleAsync(user => user.Email == DemoDataSeeder.ViewerEmail);
+        viewer.Role.Permissions.Add(permission);
+        await db.SaveChangesAsync();
+        var list = await client.GetStringAsync("/domains");
+        Assert.Equal(bulk, list.Contains("Bulk actions", StringComparison.Ordinal));
+        Assert.Equal(dns, list.Contains("Review selected DNS", StringComparison.Ordinal));
+        Assert.Contains("Select shop.aurora-retail.example", list);
+        var detail = await client.GetStringAsync("/domains/shop.aurora-retail.example");
+        Assert.Equal(remove, detail.Contains("Remove domain", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BulkActionsRecheckPermissionsScopeAndPreserveUnrelatedMemberships()
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var visible = new Group { Name = "Bulk visible" };
+        var second = new Group { Name = "Bulk second" };
+        var hidden = new Group { Name = "Bulk hidden" };
+        var existingTag = new Tag { Name = "Bulk existing", Color = Color.Primary };
+        var newTag = new Tag { Name = "Bulk added", Color = Color.Secondary };
+        var domain = new Domain { Name = "bulk-scope.example", Groups = [visible, hidden], Tags = [existingTag] };
+        db.Domains.Add(domain);
+        db.Groups.Add(second);
+        db.Tags.Add(newTag);
+        await db.SaveChangesAsync();
+        var actor = AuditActor.ForSystem("Bulk test");
+        var editor = BulkUser([Permission.DomainsView, Permission.DomainsEdit, Permission.DomainsDelete, Permission.BaselinesManage], [visible.Id, second.Id]);
+        var viewOnly = BulkUser([Permission.DomainsView], [visible.Id]);
+        var portal = BulkUser(Enum.GetValues<Permission>(), [visible.Id], portal: true);
+        foreach (var action in Enum.GetValues<BulkDomainAction>())
+        {
+            var request = new BulkDomainActionRequest(action, [newTag.Id]);
+            Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, viewOnly, actor)).Outcome);
+            Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, portal, actor)).Outcome);
+            Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, BulkUser(Enum.GetValues<Permission>(), [second.Id]), actor)).Outcome);
+        }
+        Assert.DoesNotContain(domain.Name, _bulkProvider.CheckedDomains);
+        Assert.DoesNotContain(domain.Name, _bulkSpf.CheckedDomains);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.AddGroups, [second.Id]), editor, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RemoveGroups, [visible.Id]), editor, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RemoveGroups, [second.Id]), editor, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.AddGroups, [hidden.Id]), editor, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.AddTags, [newTag.Id]), editor, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RemoveTags, [int.MaxValue]), editor, actor)).Outcome);
+        db.ChangeTracker.Clear();
+        var stored = await db.Domains.Include(item => item.Groups).Include(item => item.Tags).AsSplitQuery().SingleAsync(item => item.Id == domain.Id);
+        Assert.Equal(new[] { second.Id, hidden.Id }.Order(), stored.Groups.Select(group => group.Id).Order());
+        Assert.Equal(new[] { existingTag.Id, newTag.Id }.Order(), stored.Tags.Select(tag => tag.Id).Order());
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RemoveTags, [newTag.Id]), editor, actor)).Outcome);
+        db.ChangeTracker.Clear();
+        stored = await db.Domains.Include(item => item.Groups).Include(item => item.Tags).AsSplitQuery().SingleAsync(item => item.Id == domain.Id);
+        Assert.Equal(existingTag.Id, Assert.Single(stored.Tags).Id);
+        stored.Groups.Clear();
+        await db.SaveChangesAsync();
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.Remove, []), editor, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(int.MaxValue, new(BulkDomainAction.Remove, []), editor, actor)).Outcome);
+        Assert.True(await db.Domains.AnyAsync(item => item.Id == domain.Id));
+        Assert.True(await db.AuditEntries.AnyAsync(entry => entry.ActorName == "Bulk test"));
+    }
+
+    [Fact]
+    public async Task BulkMailPresetsPreserveIndependentSettingsAndRecheckScope()
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var domain = new Domain { Name = "preset.example", IsMonitored = true, RequireDmarcReporting = false,
+            IntentProfile = DomainIntentProfile.Parked, ExpectRegularReportsOverride = true,
+            SpfCheckStatus = SpfCheckStatus.NullSpf, MxCheckStatus = MxCheckStatus.Ok };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        var editor = BulkUser([Permission.DomainsView, Permission.DomainsEdit]);
+        var actor = AuditActor.ForSystem("Preset test");
+        var request = new BulkDomainActionRequest(BulkDomainAction.ApplyMailPreset, [], MailPreset: DomainMailPreset.NoReceiving);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, BulkUser([Permission.DomainsView]), actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.True(domain.ReceivingProhibited);
+        Assert.False(domain.SendingProhibited);
+        Assert.True(domain.IsMonitored);
+        Assert.False(domain.RequireDmarcReporting);
+        Assert.Equal(MxCheckStatus.Ok, domain.MxCheckStatus);
+        request = request with { MailPreset = DomainMailPreset.NoSending };
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.True(domain.SendingProhibited);
+        Assert.True(domain.ReceivingProhibited);
+        Assert.False(domain.IsMonitored);
+        Assert.False(domain.RequireDmarcReporting);
+        Assert.True(domain.ExpectRegularReportsOverride);
+        Assert.Equal(DomainIntentProfile.Parked, domain.IntentProfile);
+        Assert.True(await db.AuditEntries.AnyAsync(entry => entry.ActorName == "Preset test"));
+    }
+
+    [Theory]
+    [InlineData(DomainIntentProfile.Parked)]
+    [InlineData(DomainIntentProfile.Alias)]
+    public async Task MailReportOverridesRequireOnlyDomainsEditAndPreserveProfileAndScope(DomainIntentProfile profile)
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var group = new Group { Name = "Report override scope" };
+        var domain = new Domain { Name = "report-override.example", IntentProfile = profile,
+            IsMonitored = true, Groups = [group], DmarcCheckStatus = DmarcCheckStatus.Ok };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        var actor = AuditActor.ForSystem("Report override test");
+        var editor = BulkUser([Permission.DomainsView, Permission.DomainsEdit], [group.Id]);
+        var request = new BulkDomainActionRequest(BulkDomainAction.SetMailExpectations, [],
+            MailExpectations: new(false, false, domain.RequireDmarcReporting, true,
+                UpdateExpectRegularReportsOverride: true, ExpectRegularReportsOverride: true));
+
+        foreach (var denied in new[]
+        {
+            BulkUser([Permission.DomainsView], [group.Id]),
+            BulkUser([Permission.DomainsView, Permission.BaselinesManage], [group.Id]),
+            BulkUser([Permission.DomainsView, Permission.DomainsEdit], [int.MaxValue]),
+            BulkUser([Permission.DomainsView, Permission.DomainsEdit], [group.Id], portal: true)
+        })
+        {
+            Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, request, denied, actor)).Outcome);
+        }
+        await db.Entry(domain).ReloadAsync();
+        Assert.Null(domain.ExpectRegularReportsOverride);
+
+        foreach (bool? reportOverride in new bool?[] { true, false, null })
+        {
+            request = request with { MailExpectations = request.MailExpectations! with { ExpectRegularReportsOverride = reportOverride } };
+            var reviewed = await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Id == domain.Id);
+            var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+            request = request with { BaselinePreview = DomainBaselineReview.MailExpectations(reviewed, request.MailExpectations!, settings) };
+            Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+            await db.Entry(domain).ReloadAsync();
+            Assert.Equal(reportOverride, domain.ExpectRegularReportsOverride);
+            Assert.True(domain.IsMonitored);
+            Assert.Equal(reportOverride == true, DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports);
+            Assert.Equal(profile, domain.IntentProfile);
+            Assert.Equal(DmarcCheckStatus.Ok, domain.DmarcCheckStatus);
+        }
+
+        request = request with { MailExpectations = request.MailExpectations! with { ExpectRegularReportsOverride = true, ExpectRegularReports = false } };
+        request = request with { BaselinePreview = DomainBaselineReview.MailExpectations(
+            await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Id == domain.Id),
+            request.MailExpectations!, await db.DnsRecordSettings.AsNoTracking().SingleAsync()) };
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        request = request with { MailExpectations = new(false, false, domain.RequireDmarcReporting, true) };
+        request = request with { BaselinePreview = DomainBaselineReview.MailExpectations(
+            await db.Domains.AsNoTracking().WithBaselineExpectations().SingleAsync(d => d.Id == domain.Id),
+            request.MailExpectations!, await db.DnsRecordSettings.AsNoTracking().SingleAsync()) };
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, request, editor, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.True(domain.ExpectRegularReportsOverride);
+        Assert.True(DomainIntentProfileResolver.Resolve(domain).ExpectRegularReports);
+        var changes = (await db.AuditEntries.Where(entry => entry.ActorName == "Report override test").ToListAsync())
+            .SelectMany(entry => entry.Changes).ToList();
+        Assert.Contains(changes, change => change.Field == "Monitoring enabled");
+        Assert.Contains(new AuditFieldChange("Regular reports override", "False", "inherit"), changes);
+        Assert.DoesNotContain(changes, change => change.Field == "Intent profile");
+        Assert.DoesNotContain(domain.Name, _bulkDmarc.CheckedDomains);
+    }
+
+    [Fact]
+    public async Task BulkTargetsCanBeInheritedAndRemovalDeletesFullDmarcAndTlsHistoryWithAudit()
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var domain = new Domain { Name = "bulk-delete.example", FirstSeenUtc = DateTimeOffset.UtcNow.AddYears(-1) };
+        domain.Reports.Add(new Report { ReportingOrg = "Old reporter", ReportId = "old", RawXml = "<report/>", ReceivedUtc = DateTimeOffset.UtcNow.AddMonths(-6) });
+        domain.TlsrptReports.Add(new TlsrptReport { ReportingOrg = "TLS reporter", ReportId = "old-tls", RawJson = "{}", ReceivedUtc = DateTimeOffset.UtcNow.AddMonths(-6) });
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        var user = BulkUser([Permission.DomainsView, Permission.BaselinesManage, Permission.DomainsDelete]);
+        var actor = AuditActor.ForSystem("Bulk delete test");
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.SetTarget, [], new(DmarcPolicyLevel.Reject, DmarcPolicyLevel.Reject)), user, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.Equal(DmarcPolicyLevel.Reject, domain.TargetDmarcPolicy);
+        Assert.Null(domain.TargetDmarcSubdomainPolicy);
+        Assert.Equal(DomainActionOutcome.Skipped, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.SetTarget, [], new((DmarcPolicyLevel)999, null)), user, actor)).Outcome);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.SetTarget, []), user, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.Null(domain.TargetDmarcPolicy);
+        var html = await client.GetStringAsync("/domains/bulk-delete.example");
+        Assert.Contains("Remove domain", html);
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.Remove, []), user, actor)).Outcome);
+        Assert.False(await db.Domains.AnyAsync(item => item.Id == domain.Id));
+        Assert.False(await db.Reports.AnyAsync(report => report.DomainId == domain.Id));
+        Assert.False(await db.TlsrptReports.AnyAsync(report => report.DomainId == domain.Id));
+        Assert.True(await db.AuditEntries.AnyAsync(entry => entry.Action == AuditActions.DomainRemoved && entry.ActorName == actor.Name));
+    }
+
+    [Fact]
+    public async Task BulkDnsChecksRespectNullSendersPersistFailuresAndContinueOnNextDomain()
+    {
+        using var client = await SignInAsync("admin");
+        var service = _factory.Services.GetRequiredService<BulkDomainActionService>();
+        await using var db = await _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var domain = new Domain
+        {
+            Name = "bulk-dns.example", SendingProhibited = true, RequireDmarcReporting = false, DkimSelectors = ["selector1"],
+            DkimRecords = [new DomainDkimRecord { Selector = "selector1", RecordType = DkimRecordType.Txt, Value = "v=DKIM1; p=" }],
+            MtaStsEnabled = true, MtaStsStatus = MtaStsStatus.PendingDns
+        };
+        db.Domains.Add(domain);
+        await db.SaveChangesAsync();
+        _bulkSpf.Result = new(SpfCheckStatus.NullSpf, null);
+        var user = BulkUser([Permission.DomainsView, Permission.DomainsEdit]);
+        var actor = AuditActor.ForSystem("Bulk DNS test");
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.CheckDns, []), user, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.NotNull(domain.SpfCheckedUtc);
+        Assert.NotNull(domain.MxCheckedUtc);
+        Assert.NotNull(domain.DmarcCheckedUtc);
+        Assert.NotNull(domain.DkimCheckedUtc);
+        Assert.NotNull(domain.TlsrptCheckedUtc);
+        Assert.False(_bulkDmarc.ExpectsReports);
+        Assert.True(_bulkDkim.ExpectsNoSenders);
+        Assert.Equal("v=DKIM1; p=", Assert.Single(_bulkDkim.LastExpectedRecords!).Value);
+        Assert.Empty(_bulkDmarc.AuthorizationCheckedDomains);
+        Assert.Equal(DmarcAuthorizationCheckStatus.NotApplicable, domain.DmarcAuthorizationCheckStatus);
+        Assert.Equal(MtaStsStatus.PendingDns, domain.MtaStsStatus);
+        Assert.Null(domain.MtaStsCheckedUtc);
+        var previousCheck = domain.SpfCheckedUtc;
+        _bulkDmarc.ShouldThrow = true;
+        Assert.Equal(DomainActionOutcome.Failed, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.CheckDns, []), user, actor)).Outcome);
+        await db.Entry(domain).ReloadAsync();
+        Assert.Equal(previousCheck, domain.SpfCheckedUtc);
+        Assert.NotNull(domain.DmarcCheckFailedUtc);
+        _bulkDmarc.ShouldThrow = false;
+        _bulkProvider.ShouldThrow = true;
+        Assert.Equal(DomainActionOutcome.Failed, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RecheckProviders, []), user, actor)).Outcome);
+        _bulkProvider.ShouldThrow = false;
+        Assert.Equal(DomainActionOutcome.Succeeded, (await service.ExecuteAsync(domain.Id, new(BulkDomainAction.RecheckProviders, []), user, actor)).Outcome);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ExecuteAsync(domain.Id, new(BulkDomainAction.CheckDns, []), user, actor, stop.Token));
     }
 
     [Fact]
@@ -175,6 +537,86 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     }
 
     [Theory]
+    [InlineData("dmarc")]
+    [InlineData("dkim")]
+    public async Task SinglePushRequiresAReviewAndRejectsChangedPlansAndRevokedScope(string target)
+    {
+        var builder = new ScriptedDnsChangeBuilder(target);
+        _bulkProvider.Result = new(DetectedDnsProvider.Cloudflare, "aurora-retail.example", []);
+        await using var factory = _factory.WithWebHostBuilder(host => host.ConfigureServices(services =>
+        {
+            services.RemoveAll<IDnsChangeBuilder>();
+            services.AddSingleton<IDnsChangeBuilder>(builder);
+        }));
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await client.PostAsync("/demo/sign-in/viewer", null);
+        client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
+        await using var db = await factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>().CreateDbContextAsync();
+        var viewer = await db.UserAccesses.Include(user => user.Role).SingleAsync(user => user.Email == DemoDataSeeder.ViewerEmail);
+        viewer.Role.Permissions.Add(Permission.DomainsEdit);
+        var domain = await db.Domains.Include(candidate => candidate.Groups).SingleAsync(candidate => candidate.Name == "shop.aurora-retail.example");
+        await db.SaveChangesAsync();
+
+        var url = $"/dns-push/cloudflare/start?domainId={domain.Id}&target={target}";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(url)).StatusCode);
+        var plan = await builder.BuildAsync(new(domain, "cloudflare", "aurora-retail.example", null), CancellationToken.None);
+        var receipts = factory.Services.GetRequiredService<DnsPushReviewReceiptProtector>();
+        var token = receipts.Protect(domain.Id, target, "cloudflare", DemoDataSeeder.ViewerEmail, plan, DateTimeOffset.UtcNow);
+        var start = await client.GetAsync($"{url}&payload={Uri.EscapeDataString(token)}");
+        Assert.Equal(HttpStatusCode.Redirect, start.StatusCode);
+        var state = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(start.Headers.Location!.Query)["state"].ToString();
+        builder.DefaultValue = "v=DMARC1; p=reject";
+        var changed = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(state)}");
+        Assert.Contains("changed after review", changed);
+        Assert.Equal(0, _dnsPush.ExchangeCalls);
+        Assert.Empty(_dnsPush.Pushes);
+
+        builder.DefaultValue = "v=DMARC1; p=none";
+        var current = await db.Domains.AsNoTracking().Include(candidate => candidate.DkimRecords).WithBaselineExpectations().AsSplitQuery()
+            .SingleAsync(candidate => candidate.Id == domain.Id);
+        var settings = await db.DnsRecordSettings.AsNoTracking().SingleAsync();
+        var intentSnapshot = target == "dkim" ? ManagedDkimIntent.Snapshot(current) : ManagedDmarcIntent.Snapshot(current, settings);
+        var boundToken = receipts.Protect(domain.Id, target, "cloudflare", DemoDataSeeder.ViewerEmail, plan, DateTimeOffset.UtcNow, intentSnapshot: intentSnapshot);
+        var boundStart = await client.GetAsync($"{url}&payload={Uri.EscapeDataString(boundToken)}");
+        var boundState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(boundStart.Headers.Location!.Query)["state"].ToString();
+        var oldTarget = domain.TargetDmarcPolicy;
+        var oldSelectors = domain.DkimSelectors.ToList();
+        if (target == "dmarc") domain.TargetDmarcPolicy = oldTarget == DmarcPolicyLevel.Reject ? DmarcPolicyLevel.None : DmarcPolicyLevel.Reject;
+        else domain.DkimSelectors = ["new-selector"];
+        await db.SaveChangesAsync();
+        var changedIntent = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(boundState)}");
+        Assert.Contains("changed after review", changedIntent);
+        Assert.Equal(0, _dnsPush.ExchangeCalls);
+        domain.TargetDmarcPolicy = oldTarget;
+        domain.DkimSelectors = oldSelectors;
+        await db.SaveChangesAsync();
+
+        using var otherUser = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await otherUser.PostAsync("/demo/sign-in/admin", null);
+        otherUser.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
+        Assert.Equal(HttpStatusCode.BadRequest, (await otherUser.GetAsync($"{url}&payload={Uri.EscapeDataString(token)}")).StatusCode);
+        Assert.Contains("Push not started", await otherUser.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(state)}"));
+        Assert.Equal(0, _dnsPush.ExchangeCalls);
+
+        builder.DefaultValue = "v=DMARC1; p=reject";
+        var updatedPlan = await builder.BuildAsync(new(domain, "cloudflare", "aurora-retail.example", null), CancellationToken.None);
+        var updatedToken = receipts.Protect(domain.Id, target, "cloudflare", DemoDataSeeder.ViewerEmail, updatedPlan, DateTimeOffset.UtcNow);
+        var updatedStart = await client.GetAsync($"{url}&payload={Uri.EscapeDataString(updatedToken)}");
+        var updatedState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(updatedStart.Headers.Location!.Query)["state"].ToString();
+        var pushed = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(updatedState)}");
+        Assert.Contains("Records pushed", pushed);
+        Assert.Equal(1, _dnsPush.ExchangeCalls);
+        Assert.Single(_dnsPush.Pushes);
+
+        domain.Groups.Clear();
+        await db.SaveChangesAsync();
+        var revoked = await client.GetStringAsync($"/dns-push/cloudflare/callback?code=test-code&state={Uri.EscapeDataString(state)}");
+        Assert.Contains("Push not started", revoked);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"{url}&payload={Uri.EscapeDataString(token)}")).StatusCode);
+        Assert.Equal(1, _dnsPush.ExchangeCalls);
+    }
+
+    [Theory]
     [InlineData("/dashboard")]
     [InlineData("/domains")]
     [InlineData("/domains/import")]
@@ -216,6 +658,7 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
     {
         using var client = await SignInAsync(persona);
         var overview = await client.GetStringAsync("/domains/aurora-retail.example");
+        Assert.Equal(editor, overview.Contains("Remove domain", StringComparison.Ordinal));
         Assert.Contains("domain-groups", overview);
         Assert.Equal(editor, overview.Contains(">Change groups<", StringComparison.Ordinal));
         Assert.Equal(editor, overview.Contains("Review sender decisions for aurora-retail.example", StringComparison.Ordinal));
@@ -389,11 +832,14 @@ public sealed class DomainInventoryTests(PostgresContainerFixture fixture) : IAs
         var group = await db.Groups.SingleAsync(group => group.Name == "Aurora Retail");
         group.TargetDmarcPolicy = null;
         await db.SaveChangesAsync();
-        Assert.Contains("DMARC policy target: Inherited (Reject)", await client.GetStringAsync("/groups"));
+        Assert.Contains("DMARC policy target: p=reject (system default)", await client.GetStringAsync("/groups"));
+        group.DomainBaseline = new DomainBaseline { Name = "Group target baseline", TargetDmarcPolicy = DmarcPolicyLevel.None };
+        await db.SaveChangesAsync();
+        Assert.Contains("DMARC policy target: p=none (group baseline)", await client.GetStringAsync("/groups"));
         group.TargetDmarcPolicy = DmarcPolicyLevel.Quarantine;
         group.TargetDmarcSubdomainPolicy = DmarcPolicyLevel.Reject;
         await db.SaveChangesAsync();
-        Assert.Contains("DMARC policy target: Quarantine; subdomains: Reject", await client.GetStringAsync("/groups"));
+        Assert.Contains("DMARC policy target: p=quarantine; sp=reject (group override)", await client.GetStringAsync("/groups"));
     }
 
     [Fact]

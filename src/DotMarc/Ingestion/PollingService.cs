@@ -1,4 +1,5 @@
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Dns;
 using DotMarc.DnsPush;
 using DotMarc.Graph;
@@ -343,9 +344,7 @@ public sealed class PollingService : BackgroundService
     /// <summary>Runs a DMARC DNS status check for every domain whose last check (DmarcCheckedUtc)
     /// is null or more than 24 hours old - independent of, and under a separate advisory lock from,
     /// the mailbox poll cycle above, since the two concerns don't need to share timing or a leader.
-    /// A domain whose check itself fails (network error, Cloudflare unreachable) is left with its
-    /// prior status/timestamp untouched and simply retried next cycle - matching this service's
-    /// existing "leave it, retry later" policy for other kinds of per-item failure.</summary>
+    /// A failed lookup retains its last successful observation and is retried next cycle.</summary>
     internal async Task RunDmarcCheckCycleAsync(DotMarcDbContext context, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
         var connectionString = context.Database.GetConnectionString()
@@ -374,7 +373,9 @@ public sealed class PollingService : BackgroundService
             var nowUtc = DateTimeOffset.UtcNow;
             var staleDomains = await context.Domains
                 .Where(d => d.DmarcCheckedUtc == null || d.DmarcCheckedUtc < cutoff
+                    || d.DmarcCheckFailedUtc > d.DmarcCheckedUtc
                     || d.AlertStates.Any(state => (state.Item == DnsHealthItems.Dmarc || state.Item == DnsHealthItems.DmarcPolicy || state.Item == DnsHealthItems.DmarcTarget) && state.RecheckDueUtc <= nowUtc && d.DmarcCheckedUtc < state.RecheckDueUtc))
+                .WithBaselineExpectations().AsSplitQuery()
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -389,6 +390,7 @@ public sealed class PollingService : BackgroundService
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "DMARC DNS check failed for {Domain}; will retry next cycle.", domain.Name);
+                    if (domain.DmarcCheckFailedUtc is not null) anyUpdated = true;
                 }
             }
 
@@ -431,6 +433,7 @@ public sealed class PollingService : BackgroundService
             var nowUtc = DateTimeOffset.UtcNow;
             var staleDomains = await context.Domains
                 .Where(domain => domain.TlsrptCheckedUtc == null || domain.TlsrptCheckedUtc < cutoff
+                    || domain.TlsrptCheckFailedUtc > domain.TlsrptCheckedUtc
                     || domain.AlertStates.Any(state => state.Item == DnsHealthItems.Tlsrpt && state.RecheckDueUtc <= nowUtc && domain.TlsrptCheckedUtc < state.RecheckDueUtc))
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -445,6 +448,7 @@ public sealed class PollingService : BackgroundService
                 }
                 catch (Exception ex)
                 {
+                    anyUpdated = true;
                     _logger.LogWarning(ex, "TLSRPT DNS check failed for {Domain}; will retry next cycle.", domain.Name);
                 }
             }
@@ -467,9 +471,19 @@ public sealed class PollingService : BackgroundService
     /// batch, a manual recheck saves immediately for just the one domain).</summary>
     internal static async Task RunSingleDmarcCheckAsync(Domain domain, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        var result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, domain.SpfCheckStatus != SpfCheckStatus.NullSpf).ConfigureAwait(false);
+        DmarcCheckResult result;
+        try
+        {
+            result = await dmarcChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken, DomainBaselineResolver.OperationalReportingDestination(domain)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            domain.DmarcCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.DmarcCheckStatus = result.Status;
         domain.DmarcCheckedUtc = DateTimeOffset.UtcNow;
+        domain.DmarcCheckFailedUtc = null;
         domain.DmarcCheckDetail = result.Detail;
         domain.DmarcPolicy = result.Policy?.Policy;
         domain.DmarcSubdomainPolicy = result.Policy?.SubdomainPolicy;
@@ -483,41 +497,75 @@ public sealed class PollingService : BackgroundService
     /// <summary>TLSRPT counterpart to RunSingleDmarcCheckAsync - see its remarks.</summary>
     internal static async Task RunSingleTlsrptCheckAsync(Domain domain, ITlsrptDnsChecker tlsrptChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        var result = await tlsrptChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken).ConfigureAwait(false);
+        TlsrptCheckResult result;
+        try
+        {
+            result = await tlsrptChecker.CheckAsync(domain.Name, mailboxAddress, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            domain.TlsrptCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.TlsrptCheckStatus = result.Status;
         domain.TlsrptCheckedUtc = DateTimeOffset.UtcNow;
+        domain.TlsrptCheckFailedUtc = null;
         domain.TlsrptCheckDetail = result.Detail;
     }
 
     /// <summary>DMARC-authorization counterpart to RunSingleDmarcCheckAsync - see its remarks.
-    /// Independent of the own-record DMARC status; null-SPF domains do not require reporting authorization.</summary>
+    /// Independent of sending intent; configured report destinations still require authorization.</summary>
     internal static async Task RunSingleDmarcAuthorizationCheckAsync(Domain domain, IDmarcDnsChecker dmarcChecker, string mailboxAddress, CancellationToken cancellationToken)
     {
-        if (domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
+        var addresses = domain.DmarcRecords.SelectMany(DotMarc.Dns.DmarcRua.Parse)
+            .Where(entry => entry.HasMailtoScheme && entry.Address.Contains('@')).Select(entry => entry.Address)
+            .Concat(DomainBaselineResolver.OperationalReportingDestination(domain) ? [mailboxAddress] : Array.Empty<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (addresses.Count == 0)
         {
             domain.DmarcAuthorizationCheckStatus = DmarcAuthorizationCheckStatus.NotApplicable;
             domain.DmarcAuthorizationCheckedUtc = DateTimeOffset.UtcNow;
-            domain.DmarcAuthorizationCheckDetail = "Reporting to dotMARC is optional for a domain with null SPF.";
+            domain.DmarcAuthorizationCheckFailedUtc = null;
+            domain.DmarcAuthorizationCheckDetail = "Reporting is optional and the last observed DMARC record has no reporting mailboxes.";
             return;
         }
-        var result = await dmarcChecker.CheckAuthorizationAsync(domain.Name, mailboxAddress, cancellationToken).ConfigureAwait(false);
-        domain.DmarcAuthorizationCheckStatus = result.Status;
+        var results = new List<DmarcAuthorizationCheckResult>();
+        try
+        {
+            foreach (var address in addresses)
+                results.Add(await dmarcChecker.CheckAuthorizationAsync(domain.Name, address, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception)
+        {
+            domain.DmarcAuthorizationCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
+        domain.DmarcAuthorizationCheckStatus = results.Any(result => result.Status == DmarcAuthorizationCheckStatus.Missing)
+            ? DmarcAuthorizationCheckStatus.Missing
+            : results.Any(result => result.Status == DmarcAuthorizationCheckStatus.Ok)
+                ? DmarcAuthorizationCheckStatus.Ok : DmarcAuthorizationCheckStatus.NotApplicable;
         domain.DmarcAuthorizationCheckedUtc = DateTimeOffset.UtcNow;
-        domain.DmarcAuthorizationCheckDetail = result.Detail;
+        domain.DmarcAuthorizationCheckFailedUtc = null;
+        var details = results.Where(result => result.Detail is not null).Select(result => result.Detail);
+        domain.DmarcAuthorizationCheckDetail = string.Join(" ", details) is { Length: > 0 } detail ? detail : null;
     }
 
     /// <summary>SPF counterpart to RunSingleDmarcCheckAsync - see its remarks.</summary>
     internal static async Task RunSingleSpfCheckAsync(Domain domain, ISpfDnsChecker spfChecker, CancellationToken cancellationToken)
     {
-        var result = await spfChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
-        if ((domain.SpfCheckStatus == SpfCheckStatus.NullSpf) != (result.Status == SpfCheckStatus.NullSpf))
+        SpfCheckResult result;
+        try
         {
-            domain.DkimCheckedUtc = null;
-            domain.DmarcCheckedUtc = null;
-            domain.DmarcAuthorizationCheckedUtc = null;
+            result = await spfChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            domain.SpfCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
         }
         domain.SpfCheckStatus = result.Status;
         domain.SpfCheckedUtc = DateTimeOffset.UtcNow;
+        domain.SpfCheckFailedUtc = null;
         domain.SpfCheckDetail = result.Detail;
         if (result.Ranges is { } ranges)
         {
@@ -528,9 +576,19 @@ public sealed class PollingService : BackgroundService
     /// <summary>MX counterpart to RunSingleDmarcCheckAsync - see its remarks.</summary>
     internal static async Task RunSingleMxCheckAsync(Domain domain, IMxDnsChecker mxChecker, CancellationToken cancellationToken)
     {
-        var result = await mxChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        MxCheckResult result;
+        try
+        {
+            result = await mxChecker.CheckAsync(domain.Name, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            domain.MxCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.MxCheckStatus = result.Status;
         domain.MxCheckedUtc = DateTimeOffset.UtcNow;
+        domain.MxCheckFailedUtc = null;
         domain.MxCheckDetail = result.Detail;
     }
 
@@ -538,18 +596,30 @@ public sealed class PollingService : BackgroundService
     /// (a neutral default, not a failure) without calling the checker at all.</summary>
     internal static async Task RunSingleDkimCheckAsync(Domain domain, IDkimDnsChecker dkimChecker, CancellationToken cancellationToken)
     {
-        if (domain.DkimSelectors.Count == 0)
+        var selectors = DkimSelectorResolver.Resolve(domain);
+        if (selectors.Count == 0)
         {
             domain.DkimCheckStatus = DkimCheckStatus.NotConfigured;
             domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
+            domain.DkimCheckFailedUtc = null;
             domain.DkimCheckDetail = null;
             return;
         }
 
         var expectedRecords = domain.DkimRecords.Select(record => new DkimExpectedRecord(record.Selector, record.RecordType, record.Value)).ToList();
-        var result = await dkimChecker.CheckAsync(domain.Name, domain.DkimSelectors, cancellationToken, expectedRecords, domain.SpfCheckStatus == SpfCheckStatus.NullSpf).ConfigureAwait(false);
+        DkimCheckResult result;
+        try
+        {
+            result = await dkimChecker.CheckAsync(domain.Name, selectors, cancellationToken, expectedRecords, DomainBaselineResolver.OperationalSending(domain)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            domain.DkimCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
         domain.DkimCheckStatus = result.Status;
         domain.DkimCheckedUtc = DateTimeOffset.UtcNow;
+        domain.DkimCheckFailedUtc = null;
         domain.DkimCheckDetail = result.Detail;
     }
 
@@ -813,7 +883,10 @@ public sealed class PollingService : BackgroundService
             var nowUtc = DateTimeOffset.UtcNow;
             var staleDomains = await context.Domains
                 .Where(d => d.DmarcAuthorizationCheckedUtc == null || d.DmarcAuthorizationCheckedUtc < cutoff
+                    || d.DmarcAuthorizationCheckFailedUtc > d.DmarcAuthorizationCheckedUtc
+                    || d.DmarcCheckedUtc > d.DmarcAuthorizationCheckedUtc
                     || d.AlertStates.Any(state => state.Item == DnsHealthItems.DmarcAuthorization && state.RecheckDueUtc <= nowUtc && d.DmarcAuthorizationCheckedUtc < state.RecheckDueUtc))
+                .WithBaselineExpectations().AsSplitQuery()
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -827,6 +900,7 @@ public sealed class PollingService : BackgroundService
                 }
                 catch (Exception ex)
                 {
+                    anyUpdated = true;
                     _logger.LogWarning(ex, "DMARC authorization check failed for {Domain}; will retry next cycle.", domain.Name);
                 }
             }
@@ -874,6 +948,7 @@ public sealed class PollingService : BackgroundService
                 // Also a domain whose DNS health alert is waiting for its confirmation recheck (see
                 // DnsHealthAlertEvaluator): re-running the check now is what confirms or clears the failure.
                 .Where(d => d.SpfCheckedUtc == null || d.SpfCheckedUtc < cutoff
+                    || d.SpfCheckFailedUtc > d.SpfCheckedUtc
                     || d.AlertStates.Any(state => state.Item == DnsHealthItems.Spf && state.RecheckDueUtc <= nowUtc && d.SpfCheckedUtc < state.RecheckDueUtc))
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -885,10 +960,12 @@ public sealed class PollingService : BackgroundService
                 {
                     await RunSingleSpfCheckAsync(domain, spfChecker, cancellationToken).ConfigureAwait(false);
                     anyUpdated = true;
+                    await ReturnPathSpfMonitor.RefreshAsync(context, domain, spfChecker, _logger, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "SPF check failed for {Domain}; will retry next cycle.", domain.Name);
+                    if (domain.SpfCheckFailedUtc is not null) anyUpdated = true;
                 }
             }
 
@@ -933,6 +1010,7 @@ public sealed class PollingService : BackgroundService
             var nowUtc = DateTimeOffset.UtcNow;
             var staleDomains = await context.Domains
                 .Where(d => d.MxCheckedUtc == null || d.MxCheckedUtc < cutoff
+                    || d.MxCheckFailedUtc > d.MxCheckedUtc
                     || d.AlertStates.Any(state => state.Item == DnsHealthItems.Mx && state.RecheckDueUtc <= nowUtc && d.MxCheckedUtc < state.RecheckDueUtc))
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -948,6 +1026,7 @@ public sealed class PollingService : BackgroundService
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "MX check failed for {Domain}; will retry next cycle.", domain.Name);
+                    if (domain.MxCheckFailedUtc is not null) anyUpdated = true;
                 }
             }
 
@@ -995,7 +1074,9 @@ public sealed class PollingService : BackgroundService
             var staleDomains = await context.Domains
                 .Include(d => d.DkimRecords)
                 .Where(d => d.DkimCheckedUtc == null || d.DkimCheckedUtc < cutoff
+                    || d.DkimCheckFailedUtc > d.DkimCheckedUtc
                     || d.AlertStates.Any(state => state.Item == DnsHealthItems.Dkim && state.RecheckDueUtc <= nowUtc && d.DkimCheckedUtc < state.RecheckDueUtc))
+                .WithBaselineExpectations().AsSplitQuery()
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -1009,6 +1090,7 @@ public sealed class PollingService : BackgroundService
                 }
                 catch (Exception ex)
                 {
+                    anyUpdated = true;
                     _logger.LogWarning(ex, "DKIM check failed for {Domain}; will retry next cycle.", domain.Name);
                 }
             }
@@ -1180,7 +1262,8 @@ public sealed class PollingService : BackgroundService
 
             var staleDomains = await context.Domains
                 .Where(d => d.MtaStsEnabled && (
-                    (d.MtaStsStatus == MtaStsStatus.Active && (d.MtaStsCheckedUtc == null || d.MtaStsCheckedUtc < slowCutoff)) ||
+                    (d.MtaStsStatus == MtaStsStatus.Active && (d.MtaStsCheckedUtc == null || d.MtaStsCheckedUtc < slowCutoff
+                        || d.MtaStsCheckFailedUtc > d.MtaStsCheckedUtc)) ||
                     (d.MtaStsStatus != MtaStsStatus.Active && (d.MtaStsCheckedUtc == null || d.MtaStsCheckedUtc < fastCutoff))))
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -1194,6 +1277,7 @@ public sealed class PollingService : BackgroundService
                 }
                 catch (Exception ex)
                 {
+                    anyUpdated = true;
                     _logger.LogWarning(ex, "MTA-STS check failed for {Domain}; will retry next cycle.", domain.Name);
                 }
             }
@@ -1224,6 +1308,31 @@ public sealed class PollingService : BackgroundService
         string hostingHostname,
         CancellationToken cancellationToken,
         ILogger? logger = null)
+    {
+        var (status, detail, checkedUtc) = (domain.MtaStsStatus, domain.MtaStsCheckDetail, domain.MtaStsCheckedUtc);
+        try
+        {
+            await RunSingleMtaStsCheckCoreAsync(domain, dnsVerifier, servingVerifier, hostProvisioner, hostingHostname, cancellationToken, logger).ConfigureAwait(false);
+            domain.MtaStsCheckFailedUtc = null;
+        }
+        catch (Exception)
+        {
+            domain.MtaStsStatus = status;
+            domain.MtaStsCheckDetail = detail;
+            domain.MtaStsCheckedUtc = checkedUtc;
+            domain.MtaStsCheckFailedUtc = DateTimeOffset.UtcNow;
+            throw;
+        }
+    }
+
+    private static async Task RunSingleMtaStsCheckCoreAsync(
+        Domain domain,
+        IMtaStsDnsVerifier dnsVerifier,
+        IMtaStsServingVerifier servingVerifier,
+        IMtaStsHostProvisioner hostProvisioner,
+        string hostingHostname,
+        CancellationToken cancellationToken,
+        ILogger? logger)
     {
         if (domain.MtaStsStatus == MtaStsStatus.PendingDns)
         {
@@ -1496,7 +1605,7 @@ public sealed class PollingService : BackgroundService
                 {
                     await _alertingService.ResolveDomainAlertAsync(domain.Name, cancellationToken).ConfigureAwait(false);
 
-                    if (domain.SpfCheckStatus == SpfCheckStatus.NullSpf)
+                    if (DomainBaselineResolver.OperationalSending(domain))
                     {
                         await _alertingService.FlagUnexpectedActivityForNullRoutedDomainAsync(domain.Name, reasonBreakdown, cancellationToken).ConfigureAwait(false);
                     }
@@ -1532,7 +1641,8 @@ public sealed class PollingService : BackgroundService
 
     private async Task<(Domain Domain, ReasonBreakdown ReasonBreakdown)> StoreReportAsync(DotMarcDbContext context, ParsedReport parsed, string rawXml, CancellationToken cancellationToken)
     {
-        var domain = await context.Domains.SingleOrDefaultAsync(d => d.Name == parsed.Domain, cancellationToken).ConfigureAwait(false);
+        var domain = await context.Domains.WithBaselineExpectations().AsSplitQuery()
+            .SingleOrDefaultAsync(d => d.Name == parsed.Domain, cancellationToken).ConfigureAwait(false);
         if (domain is null)
         {
             var nextSortOrder = (await context.Domains.MaxAsync(d => (int?)d.SortOrder, cancellationToken).ConfigureAwait(false) ?? -1) + 1;

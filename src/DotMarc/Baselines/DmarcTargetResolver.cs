@@ -37,11 +37,13 @@ public static class DmarcTargetResolver
     }
 
     /// <summary>Resolves for a domain loaded with its <see cref="Domain.Groups"/>; <paramref name="settings"/> holds the system target.</summary>
-    public static EffectiveDmarcTarget? Resolve(Domain domain, DnsRecordSettings settings) =>
-        Resolve(
-            domain.DmarcTarget,
-            domain.Groups.Where(group => group.DmarcTarget is not null).Select(group => (group.Name, group.DmarcTarget!)),
-            settings.DmarcTarget);
+    public static EffectiveDmarcTarget? Resolve(Domain domain, DnsRecordSettings settings)
+    {
+        if (domain.DmarcTarget is { } own) return FromSingle(own, DmarcTargetSource.Domain);
+        if (domain.DomainBaseline?.DmarcTarget is { } direct) return FromSingle(direct, DmarcTargetSource.DomainBaseline);
+        return Resolve(null, domain.Groups.Select(group => (group.Name, Target: group.DmarcTarget ?? group.DomainBaseline?.DmarcTarget))
+            .Where(group => group.Target is not null).Select(group => (group.Name, group.Target!)), settings.DmarcTarget);
+    }
 
     private static EffectiveDmarcTarget FromSingle(DmarcTarget target, DmarcTargetSource source) =>
         new(target.Policy, target.EffectiveSubdomainPolicy, source, [], null, null);

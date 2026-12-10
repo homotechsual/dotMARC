@@ -10,7 +10,7 @@ public sealed record ApiPage<T>(IReadOnlyList<T> Items, int Page, int PageSize, 
 
 public sealed record ApiGroup(int Id, string Name, int DomainCount);
 
-public sealed record ApiTag(int Id, string Name, string Color, int DomainCount);
+public sealed record ApiTag(int Id, string Name, string Color, int DomainCount, string? IntentProfile);
 
 /// <summary>The DMARC policy a domain should reach, where it comes from (domain, group or system) and whether the domain
 /// meets it (meets, below or checking, meaning not yet checked). All lower case.</summary>
@@ -42,7 +42,7 @@ public sealed record ApiDmarcTarget(string Policy, string SubdomainPolicy, strin
 
 public sealed record ApiDomain(
     int Id, string Name, bool Monitored, IReadOnlyList<ApiNamedRef> Groups, IReadOnlyList<ApiNamedRef> Tags,
-    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget)
+    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget, ApiMailExpectations MailExpectations)
 {
     /// <summary>Needs Groups and Tags loaded; the pass rate comes from DomainReadEndpoints.PassRatesAsync.</summary>
     public static ApiDomain From(Domain domain, ApiScope scope, double? passRate, ApiDmarcTarget? dmarcTarget) => new(
@@ -53,8 +53,39 @@ public sealed record ApiDomain(
         domain.Tags.OrderBy(tag => tag.Name).Select(tag => new ApiNamedRef(tag.Id, tag.Name)).ToList(),
         domain.LastReportReceivedUtc,
         passRate,
-        dmarcTarget);
+        dmarcTarget, ApiMailExpectations.From(domain));
 }
+
+public sealed record ApiMailExpectations(
+    bool SendingProhibited, bool ReceivingProhibited, bool RequireDmarcReporting, bool ExpectRegularReports,
+    string? IntentProfile, string IntentProfileSource, bool? ExpectRegularReportsOverride)
+{
+    public ApiBaselineExpectations? BaselineExpectations { get; init; }
+
+    public static ApiMailExpectations From(Domain domain)
+    {
+        var effective = DomainIntentProfileResolver.Resolve(domain);
+        var baseline = DomainBaselineResolver.Resolve(domain);
+        var source = effective.Conflict ? "conflict" : domain.IntentProfile is not null ? "domain"
+            : effective.Profile is not null ? "group" : "unassigned";
+        return new(DomainBaselineResolver.OperationalSending(domain), DomainBaselineResolver.OperationalReceiving(domain),
+            DomainBaselineResolver.OperationalReportingDestination(domain),
+            DomainBaselineResolver.OperationalExpectRegularReports(domain), effective.Profile?.ToString(), source, domain.ExpectRegularReportsOverride)
+        {
+            BaselineExpectations = new(
+                ApiBaselineValue.From(baseline.SendingProhibited), ApiBaselineValue.From(baseline.ReceivingProhibited),
+                ApiBaselineValue.From(baseline.RequireDmarcReporting), ApiBaselineValue.From(baseline.ExpectRegularReports))
+        };
+    }
+}
+
+public sealed record ApiBaselineValue(bool? Value, string Source)
+{
+    public static ApiBaselineValue From(BaselineValue value) => new(value.Value, value.Source);
+}
+
+public sealed record ApiBaselineExpectations(ApiBaselineValue SendingProhibited, ApiBaselineValue ReceivingProhibited,
+    ApiBaselineValue RequireDmarcReporting, ApiBaselineValue ExpectRegularReports);
 
 public sealed record ApiCheck(string Status, DateTimeOffset? CheckedUtc, string? Detail);
 
@@ -66,7 +97,7 @@ public sealed record ApiDnsProvider(string Provider, string? Zone);
 
 public sealed record ApiDomainDetail(
     int Id, string Name, bool Monitored, IReadOnlyList<ApiNamedRef> Groups, IReadOnlyList<ApiNamedRef> Tags,
-    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget, ApiDomainHealth Health, ApiDmarcPolicy DmarcPolicy, ApiDnsProvider DnsProvider)
+    DateTimeOffset? LastReportReceivedUtc, double? PassRate, ApiDmarcTarget? DmarcTarget, ApiDomainHealth Health, ApiDmarcPolicy DmarcPolicy, ApiDnsProvider DnsProvider, ApiMailExpectations MailExpectations)
 {
     public static ApiDomainDetail From(Domain domain, ApiScope scope, double? passRate, ApiDmarcTarget? dmarcTarget)
     {
@@ -82,7 +113,7 @@ public sealed record ApiDomainDetail(
                 new ApiCheck(domain.MtaStsStatus.ToString(), domain.MtaStsCheckedUtc, domain.MtaStsCheckDetail),
                 new ApiCheck(domain.DmarcAuthorizationCheckStatus.ToString(), domain.DmarcAuthorizationCheckedUtc, domain.DmarcAuthorizationCheckDetail)),
             new ApiDmarcPolicy(domain.DmarcPolicy?.ToString(), domain.DmarcSubdomainPolicy?.ToString(), domain.DmarcPercent),
-            new ApiDnsProvider(domain.DnsProvider.ToString(), domain.DnsZone));
+            new ApiDnsProvider(domain.DnsProvider.ToString(), domain.DnsZone), summary.MailExpectations);
     }
 }
 
@@ -121,14 +152,20 @@ public sealed record ApiImportResponse(
 public sealed record ApiAlert(
     int Id, string Type, string TypeName, string Subject, ApiNamedRef? Domain, string Severity, string Title, string Message,
     DateTimeOffset RaisedUtc, bool Resolved, DateTimeOffset? ResolvedUtc, bool Acknowledgeable, IReadOnlyList<ApiAlertTicket> Tickets,
-    ApiNamedRef? Rule = null);
+    ApiNamedRef? Rule = null, ApiTicketDelivery? TicketDelivery = null);
+
+public sealed record ApiTicketDelivery(string State, string Trigger, DateTimeOffset? DueUtc, string? Failure);
 
 /// <summary>An alert rule as the API shows it. Times of day are "HH:mm" in the time zone set on the Settings tab of Alerts &amp; PSA. DestinationMode is All or
 /// Selected (Destinations is only meaningful for Selected). TicketMode is FollowRules, Never or Always. A destination's URL is never included.</summary>
 public sealed record ApiAlertRule(
     int Id, string Kind, string Name, bool Enabled, string Severity, int Position, bool StopProcessing, int? CooldownMinutes, int? AutoCloseDays,
     IReadOnlyDictionary<string, string> Parameters, string DestinationMode, IReadOnlyList<ApiNamedRef> Destinations, string TicketMode,
-    ApiQuietHours QuietHours, ApiEscalation Escalation, string AppliesTo, IReadOnlyList<ApiRuleScopeEntry> Scope);
+    string TicketPsaMode, IReadOnlyList<string> TicketPsas,
+    ApiQuietHours QuietHours, ApiEscalation Escalation, string AppliesTo, IReadOnlyList<ApiRuleScopeEntry> Scope,
+    DotMarc.Psa.PsaTicketOverrides? TicketOverrides = null,
+    DotMarc.Notifications.AlertTicketPolicyOverrides? TicketPolicy = null,
+    string TicketTrigger = "Immediate", int? TicketDelayMinutes = null, int? MinimumDomainAgeDays = null, bool ShowOnDashboard = false);
 
 /// <summary>Mode is Off, Hold or Mute. Start and End are null when there is no window.</summary>
 public sealed record ApiQuietHours(string Mode, string? Start, string? End, bool IgnoredForCritical);
@@ -160,7 +197,8 @@ public sealed record ApiAuditEntry(
 /// <summary>A sending IP over the range. Passed means SPF or DKIM passed; Spf and Dkim are Pass if they passed in any
 /// record; Disposition is the most severe seen. Organization and Country come from dotMARC's cache of IP lookups. Service is
 /// the sending service the reports point to (such as Mailchimp), or null when none is recognised. Decision is what the team has
-/// decided about the sender: Authorised, UnderReview, Unauthorised, or Unreviewed when nobody has. It comes from the domain's own
+/// decided about the sender: Authorised, Forwarder, UnderReview, Unauthorised, or Unreviewed when nobody has. Forwarder is an
+/// IP-specific domain decision. It comes from the domain's own
 /// decision, else its groups', else the baseline, and it is read-only.</summary>
 public sealed record ApiSourceDetail(string Ip, int Volume, int Passed, int Failed, double? PassRate, string Spf, string Dkim, string Disposition,
     string? Organization, string? Country, string? Service = null, string? Decision = null);

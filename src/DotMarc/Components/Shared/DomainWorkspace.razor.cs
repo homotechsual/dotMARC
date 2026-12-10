@@ -1,7 +1,9 @@
 using DotMarc.Components.Dialogs;
+using DotMarc.Baselines;
 using DotMarc.Data;
 using DotMarc.Dns;
 using DotMarc.DnsPush;
+using DotMarc.Graph;
 using DotMarc.IpEnrichment;
 using DotMarc.Notifications;
 using DotMarc.Portal;
@@ -13,6 +15,7 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.JSInterop;
+using Microsoft.Extensions.Options;
 using MudBlazor;
 
 namespace DotMarc.Components.Shared;
@@ -32,6 +35,7 @@ public partial class DomainWorkspace : IAsyncDisposable
     [Inject] private IJSRuntime JS { get; set; } = null!;
     [Inject] private TimeProvider Clock { get; set; } = null!;
     [Inject] private DnsProviderCheckService ProviderChecks { get; set; } = null!;
+    [Inject] private IOptions<GraphOptions> Graph { get; set; } = null!;
 
     private DomainListState _state = new();
     private string? _userKey, _error;
@@ -43,6 +47,8 @@ public partial class DomainWorkspace : IAsyncDisposable
     private bool _focusAddDomain;
     private bool _showAddDomain;
     private bool _canBulkDns;
+    private bool _canBulkActions;
+    private bool _canSelectDomains;
     private bool _checkingProviders, _canCheckProviders;
     private int _providersChecked, _providerCheckTotal;
     private readonly List<DnsProviderCheckOutcome> _providerCheckResults = [];
@@ -54,14 +60,14 @@ public partial class DomainWorkspace : IAsyncDisposable
     private void ClearDomainSelection() { _selectedDnsDomains.Clear(); _includeHiddenSelection = false; }
     private void SelectAllDomains()
     {
-        if (!_canBulkDns || _checkingProviders) return;
+        if (!_canSelectDomains || _checkingProviders) return;
         _includeHiddenSelection = true;
         _selectedDnsDomains.Clear();
         _selectedDnsDomains.UnionWith(_allRows.Select(row => row.Id));
     }
     private void SelectVisibleDomains()
     {
-        if (!_canBulkDns || _checkingProviders) return;
+        if (!_canSelectDomains || _checkingProviders) return;
         _includeHiddenSelection = false;
         _selectedDnsDomains.Clear();
         _selectedDnsDomains.UnionWith(_rows.Select(row => row.Id));
@@ -74,12 +80,15 @@ public partial class DomainWorkspace : IAsyncDisposable
     private IReadOnlyCollection<int> _scope = [];
     private List<Group> _groups = [];
     private List<Tag> _tags = [];
+    private List<DomainBaseline> _baselines = [];
     private List<Domain> _domains = [];
     private Dictionary<int, Domain> _domainsById = [];
     private Dictionary<int, int> _reportCounts = [];
     private List<DashboardDomainRow> _allRows = [], _rows = [];
     private IReadOnlyList<DashboardDomainGroup> _grouped = [];
     private DashboardActionCentre? _actionCentre;
+    private IReadOnlyList<AlertEvent> _dashboardAlerts = [];
+    private bool _canViewAlerts;
     private Dictionary<int, int> _senderReviews = [];
     private DateTimeOffset _snapshotUtc;
     private DnsRecordSettings _settings = new();
@@ -182,7 +191,7 @@ public partial class DomainWorkspace : IAsyncDisposable
             var tags = await db.Tags.AsNoTracking().OrderBy(tag => tag.Name).ToListAsync();
             var cutoff = DomainStatistics.GetWindowCutoffUtc(snapshotUtc);
             var domains = await db.Domains.AsNoTracking().Where(domain => scope.Count == 0 || domain.Groups.Any(group => scope.Contains(group.Id)))
-                .Include(domain => domain.Groups).Include(domain => domain.Tags).Include(domain => domain.PsaCompanyLinks)
+                .WithBaselineExpectations().Include(domain => domain.Tags).Include(domain => domain.PsaCompanyLinks)
                 .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.OverrideReasons)
                 .Include(domain => domain.Reports.Where(report => report.ReceivedUtc >= cutoff)).ThenInclude(report => report.Records).ThenInclude(record => record.AuthDetails)
                 .AsSplitQuery().OrderBy(domain => domain.SortOrder).ThenBy(domain => domain.Name).ToListAsync();
@@ -190,6 +199,10 @@ public partial class DomainWorkspace : IAsyncDisposable
             var counts = await db.Reports.Where(report => ids.Contains(report.DomainId)).GroupBy(report => report.DomainId).ToDictionaryAsync(group => group.Key, group => group.Count());
             var settings = await DnsRecordSettingsService.GetAsync(db);
             var alertRules = await AlertRuleSet.LoadAsync(db, CancellationToken.None);
+            var canViewAlerts = !Inventory && (await Authorization.AuthorizeAsync(user, nameof(Permission.AlertsView))).Succeeded;
+            var dashboardAlerts = canViewAlerts
+                ? await DashboardRuleAlerts.LoadAsync(db, domains.Select(domain => domain.Name).ToArray(), AlertRuleAccess.MayView(user))
+                : [];
             var parseFailures = (await Authorization.AuthorizeAsync(user, "DomainsWrite")).Succeeded ? await db.ParseFailures.CountAsync() : 0;
             var canEdit = (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsEdit))).Succeeded;
             var senderReviews = new Dictionary<int, int>();
@@ -213,13 +226,22 @@ public partial class DomainWorkspace : IAsyncDisposable
             if (Inventory && canEdit) lists = await Directory.LoadAsync(db);
             if (_disposed || version != _loadVersion) return;
             _scope = scope; _groups = groups; _tags = tags; _domains = domains;
+            _baselines = domains.Select(domain => domain.DomainBaseline)
+                .Concat(domains.SelectMany(domain => domain.Groups.Where(group => scope.Count == 0 || scope.Contains(group.Id))
+                    .Select(group => group.DomainBaseline)))
+                .OfType<DomainBaseline>().DistinctBy(baseline => baseline.Id).OrderBy(baseline => baseline.Name).ToList();
             _senderReviews = senderReviews; _snapshotUtc = snapshotUtc;
             _alertRules = alertRules;
+            _canViewAlerts = canViewAlerts; _dashboardAlerts = dashboardAlerts;
             _domainsById = domains.ToDictionary(domain => domain.Id); _reportCounts = counts; _settings = settings; _parseFailures = parseFailures;
             _canReorder = (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsReorder))).Succeeded;
             _canBulkDns = !ClientPortalGate.IsPortalUser(user) && (canEdit || (await Authorization.AuthorizeAsync(user, nameof(Permission.MtaStsManage))).Succeeded);
             _canCheckProviders = !ClientPortalGate.IsPortalUser(user) && canEdit;
-            if (!_canBulkDns) _selectedDnsDomains.Clear();
+            _canBulkActions = !ClientPortalGate.IsPortalUser(user) &&
+                (canEdit || (await Authorization.AuthorizeAsync(user, nameof(Permission.DomainsDelete))).Succeeded ||
+                 (await Authorization.AuthorizeAsync(user, nameof(Permission.BaselinesManage))).Succeeded);
+            _canSelectDomains = _canBulkDns || _canBulkActions;
+            if (!_canSelectDomains) _selectedDnsDomains.Clear();
             _psaLists = lists;
             _companyOptions = domains.SelectMany(domain => domain.PsaCompanyLinks).Select(link => link.Psa).Concat(lists.Select(list => list.Psa)).Distinct().ToDictionary(
                 psa => psa, psa => domains.SelectMany(domain => domain.PsaCompanyLinks).Where(link => link.Psa == psa).Select(link => new PsaCompany(link.CompanyId, link.CompanyName))
@@ -252,6 +274,11 @@ public partial class DomainWorkspace : IAsyncDisposable
             _state = _state with { GroupId = null, AllMyGroups = false };
             Snackbar.Add("The selected Group is unavailable. Your current access scope is still enforced.", Severity.Warning);
         }
+        if (_state.BaselineId is { } baseline && _baselines.All(candidate => candidate.Id != baseline))
+        {
+            _state = _state with { BaselineId = null };
+            Snackbar.Add("The selected baseline is unavailable and was removed from the filters.", Severity.Warning);
+        }
         if (_scope.Count == 1 || _scope.Count > 1 && !_state.AllMyGroups && _state.GroupId is null)
             _state = _state with { GroupId = _groups.FirstOrDefault()?.Id, AllMyGroups = false };
     }
@@ -263,7 +290,8 @@ public partial class DomainWorkspace : IAsyncDisposable
         var matched = _allRows.Where(row =>
         {
             var domain = _domainsById[row.Id];
-            return _state.Matches(row, VisibleGroups(domain), domain.Tags.Select(tag => tag.Id).ToList(), _reportCounts.GetValueOrDefault(row.Id), domain.PsaCompanyLinks);
+            return _state.Matches(row, VisibleGroups(domain), domain.Tags.Select(tag => tag.Id).ToList(), _reportCounts.GetValueOrDefault(row.Id), domain.PsaCompanyLinks)
+                && _state.MatchesBaseline(domain, _scope);
         });
         int CountOf(DashboardDomainRow row) => _state.Sort switch
         {
@@ -292,7 +320,7 @@ public partial class DomainWorkspace : IAsyncDisposable
 
     private void SelectDnsDomain(int id, bool selected)
     {
-        if (!_canBulkDns || !_rows.Any(row => row.Id == id)) return;
+        if (!_canSelectDomains || _checkingProviders || !_rows.Any(row => row.Id == id)) return;
         if (_selectedDnsDomains.Count == 0) _includeHiddenSelection = false;
         if (selected) _selectedDnsDomains.Add(id);
         else _selectedDnsDomains.Remove(id);
@@ -301,6 +329,17 @@ public partial class DomainWorkspace : IAsyncDisposable
     private Task ReviewSelectedDnsAsync() => Dialogs.ShowAsync<DnsPushSelectionDialog>("Review DNS push",
         new DialogParameters<DnsPushSelectionDialog> { { dialog => dialog.DomainIds, SelectedDomainIds } },
         new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+
+    private async Task OpenBulkActionsAsync()
+    {
+        var ids = SelectedDomainIds;
+        if (!_canBulkActions || ids.Length == 0) return;
+        var dialog = await Dialogs.ShowAsync<BulkDomainActionDialog>("Bulk domain actions",
+            new DialogParameters<BulkDomainActionDialog> { { choice => choice.DomainIds, ids } },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        await dialog.Result;
+        await LoadAsync();
+    }
 
     private async Task RecheckSelectedProvidersAsync()
     {
@@ -428,13 +467,24 @@ public partial class DomainWorkspace : IAsyncDisposable
 
     private async Task DeleteAsync(int id)
     {
-        var domain = _domainsById[id];
-        var dialog = await Dialogs.ShowAsync<ConfirmDeleteDomainDialog>("Remove domain", new DialogParameters<ConfirmDeleteDomainDialog>
+        try
         {
-            { choice => choice.DomainName, domain.Name }, { choice => choice.ReportCount, _reportCounts.GetValueOrDefault(id) }
-        });
-        if (await dialog.Result is { Canceled: false })
-            await MutateAsync(id, Permission.DomainsDelete, async db => await DomainManagementService.RemoveDomainAsync(db, await Actor.GetAsync(), id));
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (!await MayWriteAsync(db, Permission.DomainsDelete, id)) return;
+            var domain = await db.Domains.SingleAsync(domain => domain.Id == id);
+            var count = await db.Reports.CountAsync(report => report.DomainId == id) + await db.TlsrptReports.CountAsync(report => report.DomainId == id);
+            var dialog = await Dialogs.ShowAsync<ConfirmDeleteDomainDialog>("Remove domain", new DialogParameters<ConfirmDeleteDomainDialog>
+            {
+                { choice => choice.DomainName, domain.Name }, { choice => choice.ReportCount, count }
+            });
+            if (await dialog.Result is { Canceled: false })
+                await MutateAsync(id, Permission.DomainsDelete, async context => await DomainManagementService.RemoveDomainAsync(context, await Actor.GetAsync(), id));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Npgsql.NpgsqlException)
+        {
+            Logger.LogWarning(exception, "Preparing removal for domain {DomainId} failed", id);
+            Snackbar.Add("Could not prepare removal. Refresh before trying again.", Severity.Error);
+        }
     }
 
     private async Task DropAsync(int target)

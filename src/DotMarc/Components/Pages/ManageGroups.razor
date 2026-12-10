@@ -3,6 +3,7 @@
 @using DotMarc.Baselines
 @using DotMarc.Psa
 @using DotMarc.Data
+@using DotMarc.DnsPush
 @using DotMarc.Components.Dialogs
 @using DotMarc.Components.Shared
 @using DotMarc.Notifications
@@ -20,6 +21,8 @@
 @inject PsaDirectory PsaDirectory
 @inject ILogger<ManageGroups> Logger
 @inject NavigationManager Navigation
+@inject ManagedGroupDmarcIntent ManagedGroupDmarc
+@inject ManagedGroupDkimIntent ManagedGroupDkim
 
 <AppPageTitle>dotMARC - Manage Groups</AppPageTitle>
 <MudButton Href="/dashboard" StartIcon="@Icons.Material.Filled.ArrowBack" Class="mb-2">Back</MudButton>
@@ -203,12 +206,19 @@
                         <section class="group-card-section">
                             <MudText Typo="Typo.subtitle2">Baselines</MudText>
                             <MudText Typo="Typo.caption" Class="d-block mb-2">DMARC policy target: @GroupPolicyLabel(group)</MudText>
+                            <DomainIntentProfileAssignment GroupId="group.Id" GroupProfile="group.IntentProfile" Name="@group.Name" Saved="LoadAsync" />
                             <MudText Typo="Typo.body2" Class="mud-text-secondary">Group DMARC target and inherited sender decisions.</MudText>
                             <div class="group-card-actions">
                                 <AuthorizeView Policy="@nameof(Permission.BaselinesManage)" Context="baselineState">
                                     @if (BaselineAccess.MayChangeGroup(baselineState.User, group.Id))
                                     {
                                         <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Flag" aria-label="@($"Domain baseline for {group.Name}")" OnClick="@(() => OpenDomainBaselineAsync(group))">Domain baseline</MudButton>
+                                        <AuthorizeView Policy="@nameof(Permission.DomainsEdit)" Context="dnsState">
+                                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(_reviewingGroupId is not null)"
+                                                       OnClick="@(() => ReviewGroupDmarcAsync(group))">Review group DMARC and push</MudButton>
+                                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(_reviewingGroupId is not null)"
+                                                       OnClick="@(() => ReviewGroupDkimAsync(group))">Review group DKIM and push</MudButton>
+                                        </AuthorizeView>
                                     }
                                 </AuthorizeView>
                                 <AuthorizeView Policy="@nameof(Permission.SenderReview)" Context="senderState">
@@ -218,6 +228,16 @@
                                     }
                                 </AuthorizeView>
                             </div>
+                            @if (_groupDnsBatches.TryGetValue(group.Id, out var dnsBatches) && dnsBatches.Count > 0)
+                            {
+                                <details class="mt-2">
+                                    <summary>Recent group DNS reviews and results</summary>
+                                    @foreach (var batch in dnsBatches)
+                                    {
+                                        <div><MudLink Href="@($"/dns-push/batches/{batch.Id}")">@batch.Target.ToUpperInvariant() · @batch.Provider · @batch.Status · @batch.CreatedUtc.ToLocalTime().ToString("g")</MudLink></div>
+                                    }
+                                </details>
+                            }
                         </section>
                         }
                         <section class="group-card-section">
@@ -316,13 +336,11 @@
     private bool _showBaselines;
     private bool _showAddGroup;
     private DmarcTarget? _systemTarget;
+    private int? _reviewingGroupId;
+    private Dictionary<int, List<DnsPushBatch>> _groupDnsBatches = [];
 
-    private string GroupPolicyLabel(GroupRow group) => group.Target is { } target
-        ? PolicyLabel(target)
-        : _systemTarget is { } inherited ? $"Inherited ({PolicyLabel(inherited)})" : "Inherited (no target set)";
+    private string GroupPolicyLabel(GroupRow group) => DmarcTargetText.GroupSummary(group.Target, group.BaselineTarget, _systemTarget);
 
-    private static string PolicyLabel(DmarcTarget target) => target.EffectiveSubdomainPolicy == target.Policy
-        ? target.Policy.ToString() : $"{target.Policy}; subdomains: {target.EffectiveSubdomainPolicy}";
 
     private int ActiveGroupFilterCount => (_groupMinDomainsFilter is null ? 0 : 1) + _hasCompanyFilters.Count(filter => filter.Value is not null)
         + (_groupHasTicketOverridesFilter is null ? 0 : 1);
@@ -384,12 +402,21 @@
         _showBaselines = (await AuthorizationService.AuthorizeAsync(user, nameof(Permission.BaselinesManage))).Succeeded
             || (await AuthorizationService.AuthorizeAsync(user, nameof(Permission.SenderReview))).Succeeded;
         await using var db = await DbFactory.CreateDbContextAsync();
-        _groups = await db.Groups
+        var groups = await db.Groups
             .AsNoTracking()
+            .Include(g => g.DomainBaseline)
             .OrderBy(g => g.Name)
-            .Select(g => new GroupRow(g.Id, g.Name, g.Domains.Count, g.PsaCompanyLinks.ToList(), g.DmarcTarget))
+            .Select(g => new { Group = g, DomainCount = g.Domains.Count, Links = g.PsaCompanyLinks.ToList() })
             .ToListAsync();
+        _groups = groups.Select(g => new GroupRow(g.Group.Id, g.Group.Name, g.DomainCount, g.Links,
+            g.Group.DmarcTarget, g.Group.IntentProfile, g.Group.DomainBaseline?.DmarcTarget)).ToList();
         _systemTarget = (await DnsRecordSettingsService.GetAsync(db)).DmarcTarget;
+        var owner = DashboardPreferencesStore.UserKeyOf(await AuditActorAccessor.GetAsync());
+        var batches = owner is null ? [] : await db.DnsPushBatches.AsNoTracking()
+            .Where(batch => batch.StartedBy == owner && batch.ScopeGroupId != null)
+            .OrderByDescending(batch => batch.CreatedUtc).ToListAsync();
+        _groupDnsBatches = batches.GroupBy(batch => batch.ScopeGroupId!.Value)
+            .ToDictionary(group => group.Key, group => group.ToList());
         _ticketRuleOverrideCounts = await AlertTicketRuleService.CountOverridesByGroupAsync(db);
         _brandedGroupIds = (await db.GroupBrandings.Select(branding => branding.GroupId).ToListAsync()).ToHashSet();
         await LoadReportChipsAsync(db);
@@ -403,6 +430,106 @@
         }
 
         RefreshCompaniesWithoutGroup();
+    }
+
+        private async Task ReviewGroupDmarcAsync(GroupRow row)
+        {
+            if (_reviewingGroupId is not null || !await MayChangeBaselineAsync(row.Id)) return;
+            _reviewingGroupId = row.Id;
+            try
+            {
+                var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+                if (!(await AuthorizationService.AuthorizeAsync(user, nameof(Permission.DomainsEdit))).Succeeded)
+                    throw new UnauthorizedAccessException();
+                await using var reviewDb = await DbFactory.CreateDbContextAsync();
+                var group = await reviewDb.Groups.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == row.Id)
+                    ?? throw new StaleBaselinePreviewException();
+                var parameters = new DialogParameters<DmarcTargetDialog>
+                {
+                    { dialog => dialog.Heading, $"Review DMARC target for {row.Name}" },
+                    { dialog => dialog.Current, row.Target },
+                    { dialog => dialog.CurrentOverridesJson, group.DmarcRecordOverridesJson },
+                    { dialog => dialog.UnsetLabel, "Inherit group baseline or system target" },
+                    { dialog => dialog.ReviewPush, true }
+                };
+                var choiceDialog = await DialogService.ShowAsync<DmarcTargetDialog>("Review group DMARC", parameters,
+                    new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+                var choice = await choiceDialog.Result;
+                if (choice is null || choice.Canceled) return;
+                var target = (DmarcTargetDialog.DmarcTargetDialogResult)choice.Data!;
+                var review = await ManagedGroupDmarc.ReviewAsync(reviewDb, user, AuthorizationService, row.Id, target.Target, overridesJson: target.OverridesJson);
+                var reviewDialog = await DialogService.ShowAsync<GroupDmarcReviewDialog>("Review group DMARC",
+                    new DialogParameters<GroupDmarcReviewDialog> { { dialog => dialog.Review, review } },
+                    new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+                var confirmation = await reviewDialog.Result;
+                if (confirmation is null || confirmation.Canceled) return;
+                user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+                await using var saveDb = await DbFactory.CreateDbContextAsync();
+                var batches = await ManagedGroupDmarc.ConfirmAsync(saveDb, user, AuthorizationService, await AuditActorAccessor.GetAsync(), review);
+                Snackbar.Add(batches.Count == 0
+                    ? "Group target saved. No domains need provider batches."
+                    : "Group target saved. Open the group DNS reviews to authorize each provider and check manual cases.", Severity.Info);
+                await LoadAsync();
+            }
+            catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or DnsPushBatchException
+                or ArgumentException or InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException or HttpRequestException)
+            {
+                Logger.LogWarning(exception, "Reviewing DMARC target for group {GroupId} failed", row.Id);
+                Snackbar.Add(exception switch
+                {
+                    StaleBaselinePreviewException => StaleBaselinePreviewException.MessageText,
+                    UnauthorizedAccessException => "You no longer have permission for this group.",
+                    DnsPushBatchException => exception.Message,
+                    ArgumentException => exception.Message,
+                    _ => "Could not review or save the group target. No DNS push was started."
+                }, Severity.Warning);
+            }
+            finally { _reviewingGroupId = null; }
+        }
+
+    private async Task ReviewGroupDkimAsync(GroupRow row)
+    {
+        if (_reviewingGroupId is not null || !await MayChangeBaselineAsync(row.Id)) return;
+        _reviewingGroupId = row.Id;
+        try
+        {
+            var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            if (!(await AuthorizationService.AuthorizeAsync(user, nameof(Permission.DomainsEdit))).Succeeded)
+                throw new UnauthorizedAccessException();
+            await using var reviewDb = await DbFactory.CreateDbContextAsync();
+            var group = await reviewDb.Groups.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.Id == row.Id)
+                ?? throw new StaleBaselinePreviewException();
+            var choiceDialog = await DialogService.ShowAsync<GroupDkimSelectorsDialog>("Group DKIM selectors",
+                new DialogParameters<GroupDkimSelectorsDialog> { { dialog => dialog.Current, group.DkimSelectors } },
+                new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+            var choice = await choiceDialog.Result;
+            if (choice is not { Canceled: false, Data: List<string> selectors }) return;
+            var review = await ManagedGroupDkim.ReviewAsync(reviewDb, user, AuthorizationService, row.Id, selectors);
+            var reviewDialog = await DialogService.ShowAsync<GroupDkimReviewDialog>("Review group DKIM",
+                new DialogParameters<GroupDkimReviewDialog> { { dialog => dialog.Review, review } },
+                new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
+            if (await reviewDialog.Result is not { Canceled: false, Data: GroupDkimReview confirmed }) return;
+            user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+            await using var saveDb = await DbFactory.CreateDbContextAsync();
+            var batches = await ManagedGroupDkim.ConfirmAsync(saveDb, user, AuthorizationService, await AuditActorAccessor.GetAsync(), confirmed);
+            Snackbar.Add(batches.Count == 0
+                ? "Group selectors saved. No domains need provider batches."
+                : "Group selectors saved. Open the group DNS reviews to authorize each provider and check manual cases.", Severity.Info);
+            await LoadAsync();
+        }
+        catch (Exception exception) when (exception is StaleBaselinePreviewException or UnauthorizedAccessException or DnsPushBatchException
+            or ArgumentException or InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException or HttpRequestException)
+        {
+            Logger.LogWarning(exception, "Reviewing DKIM selectors for group {GroupId} failed", row.Id);
+            Snackbar.Add(exception switch
+            {
+                StaleBaselinePreviewException => StaleBaselinePreviewException.MessageText,
+                UnauthorizedAccessException => "You no longer have permission for this group.",
+                DnsPushBatchException or ArgumentException => exception.Message,
+                _ => "Could not review or save the group selectors. No DNS push was started."
+            }, Severity.Warning);
+        }
+        finally { _reviewingGroupId = null; }
     }
 
     private void RefreshCompaniesWithoutGroup()
@@ -779,5 +906,5 @@
         }
     }
 
-    private sealed record GroupRow(int Id, string Name, int DomainCount, List<PsaCompanyLink> Links, DmarcTarget? Target);
+    private sealed record GroupRow(int Id, string Name, int DomainCount, List<PsaCompanyLink> Links, DmarcTarget? Target, DomainIntentProfile? IntentProfile, DmarcTarget? BaselineTarget);
 }

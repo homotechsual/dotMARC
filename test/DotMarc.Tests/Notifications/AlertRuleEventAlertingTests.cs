@@ -27,7 +27,7 @@ public sealed class AlertRuleEventAlertingTests : IAsyncLifetime
         await context.Database.MigrateAsync();
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
-            Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook", CooldownMinutes = 180
+            Enabled = true, CooldownMinutes = 180
         });
         await AlertRuleSeeder.EnsureDefaultPackAsync(context, CancellationToken.None);
     }
@@ -134,6 +134,11 @@ public sealed class AlertRuleEventAlertingTests : IAsyncLifetime
     [Fact]
     public async Task ANullRoutedActivityRule_UsesItsOwnSeverity()
     {
+        await using (var context = CreateContext())
+        {
+            context.Domains.Add(new Domain { Name = "null.test", SendingProhibited = true, IsMonitored = false });
+            await context.SaveChangesAsync();
+        }
         await AddRuleAsync(AlertTypes.UnexpectedActivityOnNullRoutedDomain, severity: "Info");
 
         await CreateService().FlagUnexpectedActivityForNullRoutedDomainAsync("null.test", new ReasonBreakdown(0, 0, 0, 0));

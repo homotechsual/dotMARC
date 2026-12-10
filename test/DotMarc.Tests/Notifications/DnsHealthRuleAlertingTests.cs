@@ -42,8 +42,12 @@ public sealed class DnsHealthRuleAlertingTests : IAsyncLifetime
         await using var context = CreateContext();
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
         {
-            Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook", AcknowledgeableAutoCloseDays = autoCloseDays
+            Enabled = true
         });
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.DmarcPolicyWeakened,
+            rule => rule.AutoCloseDays = autoCloseDays > 0 ? autoCloseDays : null);
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.NameserversChanged,
+            rule => rule.AutoCloseDays = autoCloseDays > 0 ? autoCloseDays : null);
     }
 
     private async Task RunCycleAsync()

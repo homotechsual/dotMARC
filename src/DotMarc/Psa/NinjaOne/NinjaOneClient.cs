@@ -48,13 +48,13 @@ public sealed class NinjaOneClient(HttpClient httpClient, NinjaOneTokenCache tok
     {
         var body = new CreateTicketBody(
             int.Parse(request.CompanyId, CultureInfo.InvariantCulture),
-            settings.TicketFormId!.Value,
+            (request.Overrides?.NinjaOne?.TicketFormId ?? settings.TicketFormId)!.Value,
             Truncate(request.Title, 200),
             new CommentBody(request.Body, false),
-            settings.NewStatusId!.Value.ToString(CultureInfo.InvariantCulture),
-            settings.TicketType,
-            settings.Priority,
-            settings.Severity);
+            (request.Overrides?.NinjaOne?.NewStatusId ?? settings.NewStatusId)!.Value.ToString(CultureInfo.InvariantCulture),
+            request.Overrides?.NinjaOne?.TicketType ?? settings.TicketType,
+            request.Overrides?.NinjaOne?.Priority ?? settings.Priority,
+            request.Overrides?.NinjaOne?.Severity ?? settings.Severity);
         using var response = await SendAsync(settings, () => new HttpRequestMessage(HttpMethod.Post, Url(settings, "ticketing/ticket")) { Content = JsonContent.Create(body, options: JsonOptions) }, cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response, "POST ticketing/ticket", cancellationToken).ConfigureAwait(false);
         var created = await response.Content.ReadFromJsonAsync<IdOnly>(JsonOptions, cancellationToken).ConfigureAwait(false)

@@ -34,11 +34,22 @@ public static class DnsHealthAlertEvaluator
     /// and each applicable rule's mode decides whether it alerts.</summary>
     public static IReadOnlyList<DnsHealthAlertAction> Evaluate(Domain domain, List<DomainAlertState> states, AlertRuleSet rules, DateTimeOffset nowUtc, EffectiveDmarcTarget? dmarcTarget = null)
     {
-        var facts = new DomainFacts(domain.Id, domain.Groups.Select(group => group.Id).ToHashSet(), domain.Tags.Select(tag => tag.Id).ToHashSet());
+        var facts = DomainFacts.FromDomain(domain, nowUtc);
         var actions = new List<DnsHealthAlertAction>();
+        var mailChecks = BaselineDrift.MailChecks(domain, nowUtc);
         foreach (var check in DnsHealthChecks.All)
         {
-            EvaluateCheck(check, domain, StateFor(states, domain, check.Item), rules.For(check.AlertType, facts), nowUtc, actions);
+            var baseline = check.Item switch
+            {
+                DnsHealthItems.Spf => mailChecks.FirstOrDefault(item => item.Item == "SPF"),
+                DnsHealthItems.Mx => mailChecks.FirstOrDefault(item => item.Item == "MX"),
+                DnsHealthItems.Dkim => mailChecks.FirstOrDefault(item => item.Item == "DKIM selectors"),
+                _ => null
+            };
+            var sendingConflict = check.Item == DnsHealthItems.Dkim
+                && mailChecks.Any(item => item.Item == "SPF" && item.State == BaselineDriftState.Conflict)
+                && domain.DkimCheckStatus is DkimCheckStatus.Ok or DkimCheckStatus.Missing or DkimCheckStatus.NoSendingKeys or DkimCheckStatus.UnexpectedSendingKey;
+            EvaluateCheck(check, domain, StateFor(states, domain, check.Item), rules.For(check.AlertType, facts), nowUtc, actions, baseline, sendingConflict);
         }
 
         EvaluatePolicy(domain, StateFor(states, domain, DnsHealthItems.DmarcPolicy), rules.For(AlertTypes.DmarcPolicyWeakened, facts), nowUtc, actions);
@@ -60,9 +71,32 @@ public static class DnsHealthAlertEvaluator
         return names.Count == 0 ? null : string.Join(';', names);
     }
 
-    private static void EvaluateCheck(DnsHealthCheck check, Domain domain, DomainAlertState state, IReadOnlyList<ResolvedAlertRule> applicable, DateTimeOffset nowUtc, List<DnsHealthAlertAction> actions)
+    private static void EvaluateCheck(DnsHealthCheck check, Domain domain, DomainAlertState state, IReadOnlyList<ResolvedAlertRule> applicable, DateTimeOffset nowUtc, List<DnsHealthAlertAction> actions, BaselineDriftCheck? baseline, bool sendingConflict)
     {
-        switch (check.Health(domain))
+        var conflictingIntent = baseline?.State == BaselineDriftState.Conflict &&
+            (check.Item == DnsHealthItems.Spf && domain.SpfCheckStatus == SpfCheckStatus.Ok
+                || check.Item == DnsHealthItems.Mx && domain.MxCheckStatus == MxCheckStatus.Ok);
+        var unverified = baseline?.State is BaselineDriftState.Unknown or BaselineDriftState.Stale or BaselineDriftState.LookupFailed;
+        if (check.Item == DnsHealthItems.Dkim && domain.DkimCheckStatus == DkimCheckStatus.NotConfigured
+            && baseline?.State == BaselineDriftState.Unknown)
+            unverified = false;
+        if (sendingConflict || conflictingIntent || unverified)
+        {
+            if (applicable.Count == 0 || applicable.All(rule => rule.Mode() == DnsHealthAlertMode.Off))
+            {
+                ClearPending(state);
+                actions.Add(DnsHealthAlertAction.Resolve(check.AlertType));
+            }
+            return;
+        }
+
+        var health = baseline?.State switch
+        {
+            BaselineDriftState.Meets => DnsCheckHealth.Passing,
+            BaselineDriftState.Differs or BaselineDriftState.Missing or BaselineDriftState.Invalid => DnsCheckHealth.Failing,
+            _ => check.Health(domain)
+        };
+        switch (health)
         {
             case DnsCheckHealth.Passing:
                 state.HasPassed = true;
@@ -146,16 +180,28 @@ public static class DnsHealthAlertEvaluator
 
     private static void EvaluateTarget(Domain domain, DomainAlertState state, IReadOnlyList<ResolvedAlertRule> applicable, EffectiveDmarcTarget? target, DateTimeOffset nowUtc, List<DnsHealthAlertAction> actions)
     {
-        var outcome = applicable.Count == 0 ? DmarcTargetOutcome.NoTarget : DmarcTargetCheck.Outcome(domain, target);
-        switch (outcome)
+        if (applicable.Count == 0 || target is null)
         {
-            case DmarcTargetOutcome.NoTarget:
-            case DmarcTargetOutcome.Meets:
+            ClearPending(state);
+            actions.Add(DnsHealthAlertAction.Resolve(AlertTypes.DmarcPolicyBelowTarget));
+            return;
+        }
+
+        var assessment = BaselineDrift.DmarcPolicy(domain, target, nowUtc);
+        switch (assessment.State)
+        {
+            case BaselineDriftState.Meets:
                 ClearPending(state);
                 actions.Add(DnsHealthAlertAction.Resolve(AlertTypes.DmarcPolicyBelowTarget));
                 return;
-            case DmarcTargetOutcome.NeedsChecking:
+            case BaselineDriftState.Unknown:
+            case BaselineDriftState.Missing:
                 ClearPending(state);
+                return;
+            case BaselineDriftState.Stale:
+            case BaselineDriftState.LookupFailed:
+            case BaselineDriftState.Conflict:
+            case BaselineDriftState.Invalid:
                 return;
         }
 
@@ -168,7 +214,9 @@ public static class DnsHealthAlertEvaluator
 
         if (IsConfirmed(state, domain.DmarcCheckedUtc, nowUtc))
         {
-            var message = $"The DMARC policy for {domain.Name} is {DmarcTargetText.Observed(observed)}; its target is {DmarcTargetText.Policy(target!)} ({DmarcTargetText.Source(target!)}). Reasons: {string.Join("; ", DmarcTargetCheck.Reasons(domain, target).Select(reason => reason.TrimEnd('.')))}.";
+            var reasons = (assessment.Detail ?? throw new InvalidOperationException("A differing DMARC target assessment must include reasons."))
+                .Split("; ").Select(reason => reason.TrimEnd('.'));
+            var message = $"The DMARC policy for {domain.Name} is {DmarcTargetText.Observed(observed)}; its target is {DmarcTargetText.Policy(target)} ({DmarcTargetText.Source(target)}). Reasons: {string.Join("; ", reasons)}.";
             actions.AddRange(applicable.Select(rule => Raise(AlertTypes.DmarcPolicyBelowTarget, rule, message)));
         }
     }

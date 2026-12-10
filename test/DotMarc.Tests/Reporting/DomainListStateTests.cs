@@ -73,6 +73,18 @@ public sealed class DomainListStateTests
     }
 
     [Fact]
+    public void BaselineFilterMatchesDirectOrAccessibleGroupAssignments()
+    {
+        var domain = new Domain { Name = "example.com", DomainBaselineId = 4,
+            Groups = [new Group { Id = 1, Name = "visible", DomainBaselineId = 5 },
+                      new Group { Id = 2, Name = "hidden", DomainBaselineId = 6 }] };
+        Assert.True(new DomainListState { BaselineId = 4 }.MatchesBaseline(domain, [1]));
+        Assert.True(new DomainListState { BaselineId = 5 }.MatchesBaseline(domain, [1]));
+        Assert.False(new DomainListState { BaselineId = 6 }.MatchesBaseline(domain, [1]));
+        Assert.True(new DomainListState { BaselineId = 6 }.MatchesBaseline(domain, []));
+    }
+
+    [Fact]
     public void DefaultsExcludeFreeText_ButRetainTargetScopeAndSort()
     {
         var state = new DomainListState { Search = "alpha", LastReport = "never", AllMyGroups = true, Target = DmarcTargetOutcome.Below, Sort = "pass", Descending = true };
@@ -88,7 +100,7 @@ public sealed class DomainListStateTests
     [Fact]
     public void QueryRoundTrip_IsExplicitAndRejectsBadValues()
     {
-        var state = new DomainListState { TagId = 2, Target = DmarcTargetOutcome.Below, GroupedView = true, AllMyGroups = true, Search = "a & b" };
+        var state = new DomainListState { TagId = 2, BaselineId = 7, Target = DmarcTargetOutcome.Below, GroupedView = true, AllMyGroups = true, Search = "a & b" };
         Assert.Equal(state, DomainListState.FromQuery(new Uri("https://example.test" + state.ToUrl("/domains"))));
         Assert.Throws<FormatException>(() => DomainListState.FromQuery(new Uri("https://example.test/domains?minPass=101")));
         Assert.Throws<FormatException>(() => DomainListState.FromQuery(new Uri("https://example.test/domains?target=bad")));
@@ -110,6 +122,7 @@ public sealed class DomainListStateTests
     [InlineData("?dkim=arbitrary")]
     [InlineData("?mta=arbitrary")]
     [InlineData("?tag=1&tag=2")]
+    [InlineData("?baseline=0")]
     [InlineData("?unrecognised=1")]
     public void InvalidQueryCriteriaAreRejected(string query) =>
         Assert.Throws<FormatException>(() => DomainListState.FromQuery(new Uri("https://example.test/domains" + query)));

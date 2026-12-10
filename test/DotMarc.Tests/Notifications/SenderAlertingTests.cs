@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DotMarc.Audit;
 using DotMarc.Data;
 using DotMarc.IpEnrichment;
@@ -5,6 +6,7 @@ using DotMarc.Notifications;
 using DotMarc.Reporting;
 using DotMarc.Tests.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -51,7 +53,7 @@ public sealed class SenderAlertingTests : IAsyncLifetime
         {
             await NotificationSettingsService.SaveAsync(context, TestActors.Admin, new NotificationSettings
             {
-                Enabled = true, TeamsEnabled = true, TeamsWebhookUrl = "https://example.test/webhook",
+                Enabled = true,
             });
         }
 
@@ -157,6 +159,122 @@ public sealed class SenderAlertingTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(40)]
+    public async Task SenderHistory_IsBatched_WithoutChangingDomainScopedClassification(int newSourceCount)
+    {
+        var domainId = await SeedDomainAsync();
+        await AddReportAsync(domainId, 60, Mail(MailchimpIp, 500, "bounce.mcsv.net"));
+        await AddReportAsync(domainId, 1, Mail(MailchimpIp, 500, "bounce.mcsv.net"));
+        var otherDomainId = await SeedDomainAsync("other.example");
+        await AddReportAsync(otherDomainId, 60, Mail(SendGridIp, 500, "bounce.sendgrid.net"));
+        if (newSourceCount > 0)
+        {
+            await AddReportAsync(domainId, 1, Enumerable.Range(0, newSourceCount)
+                .Select(index => Mail($"198.51.100.{20 + index}", 50, "bounce.sendgrid.net")).ToArray());
+        }
+
+        var counter = new SenderHistoryCounter();
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString, counter),
+            new FakeAlertWebhookClient(), PsaTestSupport.ForHalo(new NoOpHaloPsaClient()), NullLogger<AlertingService>.Instance);
+        await service.CheckPinnedDomainsAsync();
+
+        Assert.Equal(1, counter.Queries);
+        var alerts = await AlertsAsync(AlertTypes.NewUnreviewedSender);
+        if (newSourceCount == 0)
+        {
+            Assert.Empty(alerts);
+        }
+        else
+        {
+            Assert.Equal(SenderAlertMessages.NewSenders(DomainName, [new("SendGrid", 50L * newSourceCount)]),
+                Assert.Single(alerts).Message);
+        }
+
+        await AddReportAsync(domainId, 20, Mail(MailchimpIp, 500, "bounce.mcsv.net"));
+        if (newSourceCount > 0)
+        {
+            await AddReportAsync(domainId, 20, Enumerable.Range(0, newSourceCount)
+                .Select(index => Mail($"198.51.100.{20 + index}", 50, "bounce.sendgrid.net")).ToArray());
+        }
+        counter.Queries = 0;
+        await service.CheckPinnedDomainsAsync();
+        Assert.Equal(0, counter.Queries);
+        Assert.All(await AlertsAsync(AlertTypes.NewUnreviewedSender), alert => Assert.True(alert.IsResolved));
+    }
+
+    private sealed class SenderHistoryCounter : DbCommandInterceptor
+    {
+        public int Queries { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM \"ReportRecords\"", StringComparison.Ordinal)
+                && command.Parameters.Cast<DbParameter>().Any(parameter => parameter.ParameterName.Contains("newSinceUtc", StringComparison.Ordinal)))
+            {
+                Queries++;
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    [Theory]
+    [InlineData(AlertTypes.MissedReport, false, false, false)]
+    [InlineData(AlertTypes.PassRateLow, true, false, false)]
+    [InlineData(AlertTypes.NewUnreviewedSender, true, true, false)]
+    [InlineData(AlertTypes.SuspiciousRejectActivity, true, true, true)]
+    public async Task AlertCycle_LoadsOnlyReportDataNeededByApplicableRules(
+        string kind, bool expectsReports, bool expectsAuth, bool expectsReasons)
+    {
+        var domainId = await SeedDomainAsync();
+        var excludedId = await SeedDomainAsync("excluded.example");
+        foreach (var id in new[] { domainId, excludedId })
+        {
+            var record = Mail(MailchimpIp, 50, "bounce.mcsv.net");
+            record.OverrideReasons.Add(new ReportRecordPolicyOverrideReason { Type = DmarcPolicyOverrideType.Forwarded });
+            await AddReportAsync(id, 1, record);
+            await AddReportAsync(id, 60, Mail(SendGridIp, 50, "bounce.sendgrid.net"));
+        }
+        await using (var context = CreateContext())
+        {
+            var rules = await context.AlertRules.ToListAsync();
+            foreach (var rule in rules)
+            {
+                rule.Enabled = rule.Kind == kind;
+                rule.Scope = [new AlertRuleScopeEntry { Target = AlertRuleScopeTarget.Domain, TargetId = domainId }];
+            }
+            await context.SaveChangesAsync();
+        }
+
+        var loaded = new LoadedReportData();
+        var service = new AlertingService(new FakeDbContextFactory(_connectionString, loaded),
+            new FakeAlertWebhookClient(), PsaTestSupport.ForHalo(new NoOpHaloPsaClient()), NullLogger<AlertingService>.Instance);
+        await service.CheckPinnedDomainsAsync();
+
+        Assert.Equal(expectsReports ? new[] { domainId } : [], loaded.Reports.Select(report => report.DomainId).ToArray());
+        var records = loaded.Reports.SelectMany(report => report.Records).ToList();
+        Assert.Equal(expectsReports ? 1 : 0, records.Count);
+        Assert.Equal(expectsAuth ? 1 : 0, records.Sum(record => record.AuthDetails.Count));
+        Assert.Equal(expectsReasons ? 1 : 0, records.Sum(record => record.OverrideReasons.Count));
+    }
+
+    private sealed class LoadedReportData : IMaterializationInterceptor
+    {
+        public List<Report> Reports { get; } = [];
+        public object InitializedInstance(MaterializationInterceptionData materializationData, object entity)
+        {
+            if (entity is Report report)
+            {
+                Reports.Add(report);
+            }
+            return entity;
+        }
+    }
+
+    [Theory]
     [InlineData("domain")]
     [InlineData("group")]
     [InlineData("baseline")]
@@ -231,6 +349,25 @@ public sealed class SenderAlertingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MarkingAForwarderResolvesItsDeliveredAlertButNotThePassRateAlert()
+    {
+        var domainId = await SeedDomainAsync();
+        await AddReportAsync(domainId, 1, Mail(MailchimpIp, 500, "bounce.mcsv.net", passing: false));
+        await MarkMailchimpUnauthorisedAsync(domainId);
+        await AlertRuleTestSupport.EditDefaultRuleAsync(_connectionString, AlertTypes.PassRateLow, rule => rule.Enabled = true);
+        await RunCycleAsync();
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.UnauthorisedSenderDelivered)).IsResolved);
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.PassRateLow)).IsResolved);
+
+        await using (var context = CreateContext())
+            await SenderDecisionService.SetAsync(context, TestActors.Admin, domainId, SenderDecisionKind.Ip, MailchimpIp, SenderDecisionStatus.Forwarder, null);
+        await RunCycleAsync();
+
+        Assert.True(Assert.Single(await AlertsAsync(AlertTypes.UnauthorisedSenderDelivered)).IsResolved);
+        Assert.False(Assert.Single(await AlertsAsync(AlertTypes.PassRateLow)).IsResolved);
+    }
+
+    [Fact]
     public async Task BlockedMailFromAnUnauthorisedSender_RaisesNoAlert()
     {
         var domainId = await SeedDomainAsync();
@@ -262,9 +399,14 @@ public sealed class SenderAlertingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ANullRoutedDomain_GetsNeitherAlert()
+    public async Task AnExplicitNoSendingDomain_GetsNeitherSenderAlert()
     {
         var domainId = await SeedDomainAsync(spf: SpfCheckStatus.NullSpf);
+        await using (var context = CreateContext())
+        {
+            (await context.Domains.FindAsync(domainId))!.SendingProhibited = true;
+            await context.SaveChangesAsync();
+        }
         await AddReportAsync(domainId, 1, Mail(MailchimpIp, 50, "bounce.mcsv.net", passing: false), Mail(SendGridIp, 60, "bounce.sendgrid.net"));
         await MarkMailchimpUnauthorisedAsync(domainId);
 

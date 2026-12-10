@@ -230,6 +230,45 @@ public sealed class DkimDnsCheckerTests
         Assert.Equal(DkimCheckStatus.Ok, result.Status);
     }
 
+    [Theory]
+    [InlineData("v=DKIM1; k=ed25519; p=KEY")]
+    [InlineData("v=DKIM1; k=rsa; p=KEY; t=y")]
+    [InlineData("v=DKIM1; k=rsa; p=KEY; p=KEY")]
+    public async Task TxtExpectationDoesNotPassWhenOtherTagsDifferOrAreAmbiguous(string published)
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = Answers((16, $"\"{published}\""));
+
+        var result = await checker.CheckAsync("contoso.io", ["google"], CancellationToken.None,
+            [new DkimExpectedRecord("google", DkimRecordType.Txt, "v=DKIM1; k=rsa; p=KEY")]);
+
+        Assert.Equal(DkimCheckStatus.Misconfigured, result.Status);
+    }
+
+    [Fact]
+    public async Task TxtExpectationDoesNotPassForADelegatedKeyOrMultipleRecords()
+    {
+        var (checker, handler) = CreateChecker();
+        var expected = new DkimExpectedRecord("google", DkimRecordType.Txt, "v=DKIM1; p=KEY");
+        handler.ResponseBody = Answers((5, "provider.example."), (16, "\"v=DKIM1; p=KEY\""));
+        Assert.Equal(DkimCheckStatus.Misconfigured, (await checker.CheckAsync("contoso.io", ["google"], CancellationToken.None, [expected])).Status);
+
+        handler.ResponseBody = Answers((16, "\"v=DKIM1; p=KEY\""), (16, "\"v=DKIM1; p=OTHER\""));
+        Assert.Equal(DkimCheckStatus.Misconfigured, (await checker.CheckAsync("contoso.io", ["google"], CancellationToken.None, [expected])).Status);
+    }
+
+    [Fact]
+    public async Task DelegatedSelectorWithMultipleKeysIsNotVerified()
+    {
+        var (checker, handler) = CreateChecker();
+        handler.ResponseBody = Answers((5, "selector1-contoso-io._domainkey.contoso.onmicrosoft.com."),
+            (16, "\"v=DKIM1; p=FIRST\""), (16, "\"v=DKIM1; p=SECOND\""));
+
+        var result = await checker.CheckAsync("contoso.io", ["selector1"], CancellationToken.None, [ExpectedCname]);
+
+        Assert.Equal(DkimCheckStatus.Misconfigured, result.Status);
+    }
+
     [Fact]
     public async Task LookupSelectorAsync_ReportsAPublishedCname()
     {

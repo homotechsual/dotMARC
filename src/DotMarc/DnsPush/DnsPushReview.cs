@@ -14,9 +14,10 @@ public sealed record DnsPushReview(
 {
     /// <summary>What the push repairs, in plain words; empty when it only adds or updates records.</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
+    public string? IntentSnapshot { get; init; }
 
-    /// <summary>True when DNS already holds everything the plan would write, so there is nothing to push.</summary>
-    public bool NothingToChange => Additions.Count == 0;
+    /// <summary>True when the plan has no records to add or remove.</summary>
+    public bool NothingToChange => Additions.Count == 0 && Removals.Count == 0;
 
     public static DnsPushReview From(DnsChangePlan plan)
     {
@@ -59,6 +60,13 @@ public sealed record DnsPushReview(
                         }
                     }
 
+                    break;
+
+                case DnsRecordChangeKind.ReplaceMxRecords:
+                    var desired = change.DesiredValues ?? [];
+                    var previous = change.ValuesToRemove ?? [];
+                    additions.AddRange(desired.Except(previous).Select(value => new DnsReviewRecord("MX", change.Name, value)));
+                    removals.AddRange(previous.Except(desired).Select(value => new DnsReviewRecord("MX", change.Name, value)));
                     break;
 
                 case DnsRecordChangeKind.ReplaceTxtValues:

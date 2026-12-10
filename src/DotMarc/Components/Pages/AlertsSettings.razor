@@ -123,9 +123,9 @@ else
     </MudAlert>
     <MudText Typo="Typo.h5" Class="mb-1">Which alerts create tickets</MudText>
     <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
-        These apply to every PSA. Turn off an alert type to stop it opening tickets. The alert is still recorded and any
-        notification to its destinations still goes out. A group can override this for its own domains from Manage
-        groups. A domain with its own company set in Domains uses these settings.
+        These shared defaults apply to every PSA when an alert rule inherits them. A rule can override them, and a group
+        can override them from Manage groups. A domain with its own PSA company bypasses group choices for that PSA.
+        Changing ticket decisions does not stop alerts or their notifications.
     </MudText>
     @foreach (var alertType in AlertTypes.All)
     {

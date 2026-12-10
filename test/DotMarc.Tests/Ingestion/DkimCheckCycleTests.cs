@@ -40,10 +40,10 @@ public sealed class DkimCheckCycleTests : IAsyncLifetime
         new(new FakeGraphMailboxClient(), context, NullLogger<PollingService>.Instance);
 
     [Fact]
-    public async Task NullSpfUsesNoSenderExpectationAndPersistsConfirmedAbsence()
+    public async Task ExplicitNoSendingUsesNoSenderExpectationAndPersistsConfirmedAbsence()
     {
         await using var context = CreateContext();
-        var domain = new Domain { Name = "parked.example", SpfCheckStatus = SpfCheckStatus.NullSpf, DkimSelectors = ["old"] };
+        var domain = new Domain { Name = "parked.example", SendingProhibited = true, SpfCheckStatus = SpfCheckStatus.NullSpf, DkimSelectors = ["old"] };
         context.Domains.Add(domain);
         await context.SaveChangesAsync();
         var checker = new FakeDkimDnsChecker { Result = new(DkimCheckStatus.NoSendingKeys, "Confirmed absence") };
@@ -56,11 +56,15 @@ public sealed class DkimCheckCycleTests : IAsyncLifetime
     [Theory]
     [InlineData(SpfCheckStatus.Ok, SpfCheckStatus.NullSpf)]
     [InlineData(SpfCheckStatus.NullSpf, SpfCheckStatus.Ok)]
-    public async Task ChangingNoSenderIntentMakesDkimDueForRecheck(SpfCheckStatus previous, SpfCheckStatus current)
+    public async Task ChangingSpfDoesNotChangeDkimExpectation(SpfCheckStatus previous, SpfCheckStatus current)
     {
         var domain = new Domain { Name = "changing.example", SpfCheckStatus = previous, DkimCheckedUtc = DateTimeOffset.UtcNow };
         await PollingService.RunSingleSpfCheckAsync(domain, new FakeSpfDnsChecker { Result = new(current, null) }, CancellationToken.None);
-        Assert.Null(domain.DkimCheckedUtc);
+        Assert.NotNull(domain.DkimCheckedUtc);
+        var checker = new FakeDkimDnsChecker();
+        domain.DkimSelectors = ["active"];
+        await PollingService.RunSingleDkimCheckAsync(domain, checker, default);
+        Assert.False(checker.ExpectsNoSenders);
     }
 
     [Fact]
@@ -77,6 +81,7 @@ public sealed class DkimCheckCycleTests : IAsyncLifetime
         var domain = await verify.Domains.SingleAsync();
         Assert.Equal(DkimCheckStatus.UnexpectedSendingKey, domain.DkimCheckStatus);
         Assert.Equal(lastCheck.ToUnixTimeMilliseconds(), domain.DkimCheckedUtc!.Value.ToUnixTimeMilliseconds());
+        Assert.NotNull(domain.DkimCheckFailedUtc);
     }
 
     [Fact]
@@ -117,6 +122,23 @@ public sealed class DkimCheckCycleTests : IAsyncLifetime
 
         Assert.Empty(checker.CheckedDomains);
         Assert.Equal(recentCheck, context.Domains.Single().DkimCheckedUtc);
+    }
+
+    [Fact]
+    public async Task RecentFailedRecheckIsRetriedAndCleared()
+    {
+        await using var context = CreateContext();
+        context.Domains.Add(new Domain
+        {
+            Name = "contoso.io", DkimSelectors = ["selector1"], DkimCheckStatus = DkimCheckStatus.Ok,
+            DkimCheckedUtc = DateTimeOffset.UtcNow.AddHours(-1), DkimCheckFailedUtc = DateTimeOffset.UtcNow.AddMinutes(-1)
+        });
+        await context.SaveChangesAsync();
+        var checker = new FakeDkimDnsChecker();
+        await CreateService(context).RunDkimCheckCycleAsync(context, checker, CancellationToken.None);
+        Assert.Contains("contoso.io", checker.CheckedDomains);
+        await using var verify = CreateContext();
+        Assert.Null((await verify.Domains.SingleAsync()).DkimCheckFailedUtc);
     }
 
     [Fact]

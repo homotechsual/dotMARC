@@ -122,6 +122,18 @@ public static class GroupManagementService
             return RemoveGroupResult.LastGroupOfClientPortal;
         }
 
+        var affected = await context.Domains.Include(d => d.DomainBaseline).Include(d => d.Groups).ThenInclude(g => g.DomainBaseline)
+            .Where(d => d.Groups.Any(g => g.Id == groupId)).AsSplitQuery().ToListAsync(cancellationToken).ConfigureAwait(false);
+        var before = affected.ToDictionary(d => d.Id, DotMarc.Baselines.DomainBaselineResolver.Resolve);
+        foreach (var domain in affected)
+        {
+            var previousSelectors = DotMarc.Baselines.DkimSelectorResolver.Resolve(domain).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            domain.Groups.Remove(group);
+            DotMarc.Baselines.DomainBaselineAssignmentService.Invalidate(domain, before[domain.Id],
+                DotMarc.Baselines.DomainBaselineResolver.Resolve(domain));
+            if (!previousSelectors.SetEquals(DotMarc.Baselines.DkimSelectorResolver.Resolve(domain)))
+                DotMarc.Baselines.ManagedDkimIntent.Invalidate(domain);
+        }
         // Its branding row goes with it by cascade; its logos are released for cleanup below.
         var branding = await context.GroupBrandings.AsNoTracking().SingleOrDefaultAsync(candidate => candidate.GroupId == groupId, cancellationToken).ConfigureAwait(false);
         AuditLog.Record(context, actor, AuditActions.GroupRemoved, AuditTarget.For(group), $"Removed group {group.Name}");
@@ -140,15 +152,21 @@ public static class GroupManagementService
     /// incremental add/remove.</summary>
     public static async Task SetDomainGroupsAsync(DotMarcDbContext context, AuditActor actor, int domainId, IReadOnlyList<int> groupIds, CancellationToken cancellationToken = default)
     {
-        var domain = await context.Domains.Include(d => d.Groups).SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
-        var groups = await context.Groups.Where(g => groupIds.Contains(g.Id)).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var domain = await context.Domains.Include(d => d.DomainBaseline).Include(d => d.Groups).ThenInclude(g => g.DomainBaseline)
+            .SingleAsync(d => d.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var groups = await context.Groups.Include(g => g.DomainBaseline).Where(g => groupIds.Contains(g.Id)).ToListAsync(cancellationToken).ConfigureAwait(false);
         var changes = new AuditChanges().Set("Groups", domain.Groups.Select(group => group.Name), groups.Select(group => group.Name));
         if (!changes.Any)
         {
             return;
         }
 
+        var before = DotMarc.Baselines.DomainBaselineResolver.Resolve(domain);
+        var previousSelectors = DotMarc.Baselines.DkimSelectorResolver.Resolve(domain).ToHashSet(StringComparer.OrdinalIgnoreCase);
         domain.Groups = groups;
+        DotMarc.Baselines.DomainBaselineAssignmentService.Invalidate(domain, before, DotMarc.Baselines.DomainBaselineResolver.Resolve(domain));
+        if (!previousSelectors.SetEquals(DotMarc.Baselines.DkimSelectorResolver.Resolve(domain)))
+            DotMarc.Baselines.ManagedDkimIntent.Invalidate(domain);
         AuditLog.Record(context, actor, AuditActions.DomainGroupsChanged, AuditTarget.For(domain), $"Changed the groups for {domain.Name}", changes);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -15,7 +15,7 @@ public sealed class DmarcTargetReader(IDbContextFactory<DotMarcDbContext> dbFact
     public async Task<EffectiveDmarcTarget?> GetAsync(int domainId, CancellationToken cancellationToken)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var domain = await db.Domains.Include(candidate => candidate.Groups).FirstOrDefaultAsync(candidate => candidate.Id == domainId, cancellationToken).ConfigureAwait(false);
+        var domain = await db.Domains.WithBaselineExpectations().FirstOrDefaultAsync(candidate => candidate.Id == domainId, cancellationToken).ConfigureAwait(false);
         if (domain is null)
         {
             return null;

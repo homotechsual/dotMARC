@@ -22,7 +22,7 @@
 }
 else
 {
-    <DomainListFilters State="_state" Changed="ChangeFiltersAsync" Groups="_groups" Tags="_tags" Rows="_allRows"
+    <DomainListFilters State="_state" Changed="ChangeFiltersAsync" Groups="_groups" Tags="_tags" Baselines="_baselines" Rows="_allRows"
                        ScopedGroupIds="_scope" Inventory="Inventory" Companies="_companyOptions">
         <Actions>
             <AuthorizeView Policy="DomainsAdd">
@@ -59,10 +59,12 @@ else
     <AddDomainForm GroupId="_state.GroupId" Added="@(_ => LoadAsync())" Collapsed="true" HideToggle="true" Open="_showAddDomain" />
     @if (Inventory)
     {
-        @if (_canBulkDns)
+        <BaselineDriftView Domains="@_rows.Select(row => _domainsById[row.Id]).ToList()" Settings="_settings"
+                           Now="_snapshotUtc" MailboxAddress="@Graph.Value.MailboxAddress" ScopedGroupIds="_scope" />
+        @if (_canSelectDomains)
         {
             <div class="domain-list-toolbar domain-dns-toolbar mb-3">
-                <MudText Typo="Typo.body2" role="status">@_selectedDnsDomains.Count selected for DNS review</MudText>
+                <MudText Typo="Typo.body2" role="status">@_selectedDnsDomains.Count selected domains</MudText>
                 @if (_state.ActiveFilters.Count == 0)
                 {
                     <MudButton OnClick="SelectAllDomains" Disabled="@(_checkingProviders || !RendererInfo.IsInteractive || _allRows.Count == 0)">Select all</MudButton>
@@ -84,8 +86,16 @@ else
                     <MudButton OnClick="RecheckSelectedProvidersAsync" StartIcon="@Icons.Material.Filled.Refresh"
                                Disabled="@(_checkingProviders || !RendererInfo.IsInteractive || _selectedDnsDomains.Count == 0)">Recheck selected providers</MudButton>
                 }
-                <MudButton OnClick="ReviewSelectedDnsAsync" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
+                @if (_canBulkActions)
+                {
+                    <MudButton OnClick="OpenBulkActionsAsync" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.PlaylistAddCheck"
+                               Disabled="@(_checkingProviders || !RendererInfo.IsInteractive || _selectedDnsDomains.Count == 0)">Bulk actions</MudButton>
+                }
+                @if (_canBulkDns)
+                {
+                    <MudButton OnClick="ReviewSelectedDnsAsync" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
                            Disabled="@(_checkingProviders || !RendererInfo.IsInteractive || _selectedDnsDomains.Count == 0)">Review selected DNS</MudButton>
+                }
                 @if (_checkingProviders) { <MudText role="status">Checking providers: @_providersChecked of @_providerCheckTotal</MudText> }
             </div>
             @if (!_checkingProviders && _providerCheckTotal > 0)
@@ -135,14 +145,16 @@ else
     }
     else if (_actionCentre is not null)
     {
-        <DashboardActionCentreView @key="_snapshotUtc" Data="_actionCentre" ParseFailures="_parseFailures" State="_state" Changed="ChangeFiltersAsync" />
+        <BaselineSecurityScoreView Score="@BaselineSecurityScore.Build(_rows.Select(row => _domainsById[row.Id]), _settings, _snapshotUtc, Graph.Value.MailboxAddress)" />
+        <DashboardActionCentreView @key="_snapshotUtc" Data="_actionCentre" ParseFailures="_parseFailures" State="_state" Changed="ChangeFiltersAsync"
+                                   CanViewAlerts="_canViewAlerts" RuleAlerts="@DashboardRuleAlerts.ForDomains(_dashboardAlerts, _rows.Select(row => row.Name).ToHashSet(StringComparer.OrdinalIgnoreCase))" />
     }
 }
 
 @code {
     private RenderFragment DomainTable(IReadOnlyList<DashboardDomainRow> rows) => @<MudTable Items="rows" T="DashboardDomainRow" Hover="true" Class="domain-inventory" aria-busy="@_loading.ToString().ToLowerInvariant()">
         <HeaderContent>
-            @if (_canBulkDns) { <MudTh>Select for DNS</MudTh> }
+            @if (_canSelectDomains) { <MudTh>Select</MudTh> }
             @if (_management) { <MudTh>Manage</MudTh> }
             @foreach (var column in Columns)
             {
@@ -156,10 +168,10 @@ else
             }
         </HeaderContent>
         <RowTemplate Context="row">
-            @if (_canBulkDns)
+            @if (_canSelectDomains)
             {
-                <MudTd DataLabel="Select for DNS"><MudCheckBox T="bool" Value="@_selectedDnsDomains.Contains(row.Id)" ValueChanged="@(selected => SelectDnsDomain(row.Id, selected))"
-                    Disabled="@(!RendererInfo.IsInteractive)" aria-label="@($"Select {row.Name} for DNS review")" /></MudTd>
+                <MudTd DataLabel="Select"><MudCheckBox T="bool" Value="@_selectedDnsDomains.Contains(row.Id)" ValueChanged="@(selected => SelectDnsDomain(row.Id, selected))"
+                    Disabled="@(!RendererInfo.IsInteractive || _checkingProviders)" aria-label="@($"Select {row.Name}")" /></MudTd>
             }
             @if (_management)
             {
@@ -176,7 +188,7 @@ else
             }
             <MudTd DataLabel="Domain">
                 <a href="@($"/domains/{Uri.EscapeDataString(row.Name)}")" data-domain-link>@row.Name</a>
-                @if (row.SpfCheckStatus == SpfCheckStatus.NullSpf) { <MudChip T="string" Size="Size.Small" Color="Color.Info">Null-routed</MudChip> }
+                @if (row.SendingProhibited) { <MudChip T="string" Size="Size.Small" Color="Color.Info">No sending</MudChip> }
             </MudTd>
             <MudTd DataLabel="Report status"><DomainStatusIcon Label="@($"Report status: {row.Status}")" Color="row.StatusColor" /></MudTd>
             <MudTd DataLabel="Pass rate (30d)" Class="domain-percentage">@(row.PassRate?.ToString("P1") ?? "—")</MudTd>
@@ -196,7 +208,7 @@ else
             @if (_management && _expandedManagement.Contains(row.Id))
             {
                 var domain = _domainsById[row.Id];
-                <MudTr><MudTd colspan="@(Columns.Length + 1 + (_canBulkDns ? 1 : 0))">
+                <MudTr><MudTd colspan="@(Columns.Length + 1 + (_canSelectDomains ? 1 : 0))">
                 <div class="domain-management-details" aria-label="@($"Management for {row.Name}")">
                 <div>
                     <AuthorizeView Policy="DomainsEdit" Context="groupEdit">
@@ -206,7 +218,10 @@ else
                 </div>
                 <div>
                     <AuthorizeView Policy="DomainsEdit" Context="tagEdit">
-                        <Authorized><SearchableMultiSelect TValue="int" Label="@($"Tags for {row.Name}")" Options="@(_tags.Select(tag => new SelectOption<int>(tag.Id, tag.Name)).ToList())" SelectedValues="@(domain.Tags.Select(tag => tag.Id).ToList())" SelectedValuesChanged="@(ids => SetTagsAsync(row.Id, ids))" /></Authorized>
+                        <Authorized>
+                            <SearchableMultiSelect TValue="int" Label="@($"Tags for {row.Name}")" Options="@(_tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => new SelectOption<int>(tag.Id, tag.Name)).ToList())" SelectedValues="@(domain.Tags.Where(tag => tag.SystemIntentProfile is null).Select(tag => tag.Id).ToList())" SelectedValuesChanged="@(ids => SetTagsAsync(row.Id, ids))" />
+                            @foreach (var tag in domain.Tags.Where(tag => tag.SystemIntentProfile is not null)) { <MudChip T="string" Color="tag.Color">@tag.Name (intent)</MudChip> }
+                        </Authorized>
                         <NotAuthorized>@string.Join(", ", domain.Tags.Select(tag => tag.Name))</NotAuthorized>
                     </AuthorizeView>
                 </div>

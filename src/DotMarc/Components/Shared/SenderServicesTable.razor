@@ -23,7 +23,7 @@ else
                 <MudSelectItem Value="@("volume")">Most messages</MudSelectItem>
             </MudSelect>
         </SortContent>
-        <FiltersContent><SenderDecisionFilter @bind-Value="_decisionFilter" /></FiltersContent>
+        <FiltersContent><SenderDecisionFilter @bind-Value="_decisionFilter" IncludeForwarder="true" /></FiltersContent>
     </ListToolbar>
     <MudSimpleTable Dense="true" Hover="true" Class="mb-6" Style="overflow-x:auto;">
         <thead>
@@ -107,6 +107,10 @@ else
                                     <span>@ip</span>
                                     @DecisionChip(IpResolved(ip), ip, ip, SenderDecisionKind.Ip)
                                 </div>
+                                @if (IpResolved(ip).Status == SenderDecisionStatus.Forwarder)
+                                {
+                                    <MudText Typo="Typo.caption" Class="mud-text-secondary">@SenderDecisionPresentation.ForwarderGuidance</MudText>
+                                }
                             }
                         </td>
                     </tr>
@@ -124,7 +128,8 @@ else
     {
         var rows = Rows().Where(row => (string.IsNullOrWhiteSpace(_search) || row.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
             || row.SourceIps.Any(ip => ip.Contains(_search, StringComparison.OrdinalIgnoreCase)))
-            && (_decisionFilter is null || SenderDecisionPresentation.StatusLabel(RowDecision(row).Status) == _decisionFilter));
+            && (_decisionFilter is null || SenderDecisionPresentation.StatusLabel(RowDecision(row).Status) == _decisionFilter
+                || (_decisionFilter == SenderDecisionStatus.Forwarder.Label() && row.SourceIps.Any(ip => IpResolved(ip).Status == SenderDecisionStatus.Forwarder))));
         return _sort switch
         {
             "name" => rows.OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase),
@@ -165,7 +170,7 @@ else
     private ResolvedSenderDecision IpResolved(string ip) => IpDecisionFor?.Invoke(ip) ?? Unreviewed;
 
     private string? FixText(SenderServiceRow row, ResolvedSenderDecision resolved) =>
-        row.IsUnrecognised ? row.Fix : SenderDecisionPresentation.FixFor(row, resolved, Policy);
+        SenderDecisionPresentation.FixForSources(row, resolved, Policy, IpResolved);
 
     /// <summary>The status as a read-only chip, with a "Decide" or "Change" button beside it for people who may review. Where the
     /// decision came from is in the chip's tooltip rather than a second line under every chip.</summary>
@@ -204,6 +209,7 @@ else
         SenderDecisionStatus.Authorised => Color.Success,
         SenderDecisionStatus.Unauthorised => Color.Error,
         SenderDecisionStatus.UnderReview => Color.Warning,
+        SenderDecisionStatus.Forwarder => Color.Info,
         _ => Color.Default,
     };
 

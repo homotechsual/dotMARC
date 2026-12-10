@@ -24,6 +24,8 @@ Up to 2,000 entries are kept, and up to the latest 500 matching entries are show
 
 Warnings and errors are always kept, along with informational messages from dotMARC itself and the app's start and stop messages. Framework chatter, such as every database command or every outbound HTTP request, is deliberately left out: at dotMARC's polling rate it would push the entries worth reading out of the buffer within minutes.
 
+Console logging also defaults to Warning for EF Core database commands and outbound HTTP clients, while retaining dotMARC's informational messages and framework warnings and errors. For temporary host-side diagnostics, override `Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command` or `Logging__LogLevel__System.Net.Http.HttpClient` to `Information`. Restore the defaults afterwards to avoid sustained SQL/request logging overhead. These overrides do not add framework informational entries to the in-app buffer.
+
 ## Things worth knowing
 
 * **It's a live view, not an archive.** Entries live in memory, so they reset whenever the app restarts or is redeployed, and only the instance you're connected to is shown (the page names it). For history, or for several instances, use your host's own log tooling. On Azure Container Apps the console output is in the environment's Log Analytics workspace.

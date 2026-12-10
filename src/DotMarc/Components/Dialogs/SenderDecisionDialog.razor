@@ -16,12 +16,20 @@
         }
         <MudRadioGroup T="SenderDecisionStatus?" @bind-Value="_status">
             <MudRadio T="SenderDecisionStatus?" Value="_authorised">Authorised: it should send as @Subject</MudRadio>
+            @if (AllowForwarder)
+            {
+                <MudRadio T="SenderDecisionStatus?" Value="_forwarder">Forwarder: this IP is authorised to forward mail for @Subject</MudRadio>
+            }
             <MudRadio T="SenderDecisionStatus?" Value="_unauthorised">Unauthorised: it should not send as @Subject</MudRadio>
             <MudRadio T="SenderDecisionStatus?" Value="_underReview">Under review: still finding out</MudRadio>
         </MudRadioGroup>
         <MudText Typo="Typo.caption" Class="d-block mt-2 mud-text-secondary">
             Until a sender is decided, dotMARC raises a new-sender alert for it and counts it as needing a decision. Authorised and Under review stop both.
             If mail from an Unauthorised sender is still being delivered, you get an alert. Decisions also appear in client reports and the API.
+            @if (AllowForwarder)
+            {
+                <span>Forwarder identifies this IP only; it doesn't decide on a recognised service, turn authentication failures into passes or authorise the IP as an original sender.</span>
+            }
         </MudText>
         <MudTextField T="string" @bind-Value="_note" Label="Note (optional)" Lines="3" MaxLength="@SenderDecision.MaxNoteLength" Counter="@SenderDecision.MaxNoteLength" Class="mt-2" />
     </DialogContent>
@@ -46,11 +54,13 @@
     [Parameter] public string? ScopeDescription { get; set; }
     [Parameter] public string ResetLabel { get; set; } = "Reset to inherited";
     [Parameter] public string Subject { get; set; } = "this domain";
+    [Parameter] public bool AllowForwarder { get; set; }
 
     /// <summary>What the sender inherits while this domain has no decision of its own, such as "Currently Authorised, from the baseline."</summary>
     [Parameter] public string? InheritedText { get; set; }
 
     private static readonly SenderDecisionStatus? _authorised = SenderDecisionStatus.Authorised;
+    private static readonly SenderDecisionStatus? _forwarder = SenderDecisionStatus.Forwarder;
     private static readonly SenderDecisionStatus? _unauthorised = SenderDecisionStatus.Unauthorised;
     private static readonly SenderDecisionStatus? _underReview = SenderDecisionStatus.UnderReview;
 

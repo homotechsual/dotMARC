@@ -6,12 +6,18 @@ namespace DotMarc.Baselines;
 /// <summary>Plain-language descriptions of an effective DMARC target.</summary>
 public static class DmarcTargetText
 {
+    public static string GroupSummary(DmarcTarget? explicitTarget, DmarcTarget? baselineTarget, DmarcTarget? systemTarget) =>
+        explicitTarget is not null ? $"{Stored(explicitTarget)} (group override)"
+        : baselineTarget is not null ? $"{Stored(baselineTarget)} (group baseline)"
+        : systemTarget is not null ? $"{Stored(systemTarget)} (system default)"
+        : "No target set";
     public static string FollowsPolicy(DmarcPolicyLevel? policy) =>
         policy is { } level ? $"Follows p (currently {level})" : "Follows p";
 
     public static string Source(EffectiveDmarcTarget target) => target.Source switch
     {
         DmarcTargetSource.Domain => "set on this domain",
+        DmarcTargetSource.DomainBaseline => "from domain baseline",
         DmarcTargetSource.System => "system-wide",
         _ when target.ContributingGroups.Count == 1 => $"from group {target.ContributingGroups[0]}",
         _ => $"strictest of {JoinNames(target.ContributingGroups)}"

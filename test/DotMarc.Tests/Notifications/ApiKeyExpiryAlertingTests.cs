@@ -23,7 +23,6 @@ public sealed class ApiKeyExpiryAlertingTests : IAsyncLifetime
         await context.Database.MigrateAsync();
         var settings = await context.NotificationSettings.AsNoTracking().SingleAsync();
         settings.Enabled = true;
-        settings.TeamsWebhookUrl = "https://example.test/webhook";
         await NotificationSettingsService.SaveAsync(context, TestActors.Admin, settings);
     }
 

@@ -1,5 +1,6 @@
 using DotMarc.Tests.Internal;
 using DotMarc.Data;
+using DotMarc.Baselines;
 using DotMarc.Portal;
 using DotMarc.Notifications;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -69,6 +70,74 @@ public sealed class StaticPagesTests : IAsyncLifetime
         var html = await client.GetStringAsync("/dashboard");
 
         Assert.Contains(InteractiveServerMarker, html);
+    }
+
+    [Fact]
+    public async Task BaselineUpgradeNoticeIsVisibleOnlyToUnrestrictedManagersWhileReviewIsPending()
+    {
+        using var admin = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await admin.PostAsync("/demo/sign-in/admin", content: null);
+        var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>();
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var baseline = await db.DomainBaselines.SingleAsync(b => b.SystemIntentProfile == DomainIntentProfile.Active);
+            baseline.NeedsRecommendationReview = true;
+            await db.SaveChangesAsync();
+        }
+
+        var dashboard = await admin.GetStringAsync("/dashboard");
+        Assert.Contains("Updated domain baseline recommendations are ready for review", dashboard);
+        var baselines = await admin.GetStringAsync("/baselines/domain");
+        Assert.Contains("Updated baseline recommendations are available", baselines);
+        Assert.Contains("Review", baselines);
+
+        using var viewer = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await viewer.PostAsync("/demo/sign-in/viewer", content: null);
+        Assert.DoesNotContain("Updated domain baseline recommendations are ready for review", await viewer.GetStringAsync("/dashboard"));
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var role = await db.Roles.SingleAsync(r => r.Name == "Viewer");
+            role.Permissions = [.. role.Permissions, Permission.BaselinesManage];
+            await db.SaveChangesAsync();
+        }
+        Assert.True((await viewer.GetAsync("/baselines/domain")).IsSuccessStatusCode);
+        Assert.DoesNotContain("Updated domain baseline recommendations are ready for review", await viewer.GetStringAsync("/dashboard"));
+
+        await using (var db = await dbFactory.CreateDbContextAsync())
+        {
+            var baseline = await db.DomainBaselines.SingleAsync(b => b.SystemIntentProfile == DomainIntentProfile.Active);
+            baseline.NeedsRecommendationReview = false;
+            await db.SaveChangesAsync();
+        }
+        Assert.DoesNotContain("Updated domain baseline recommendations are ready for review", await admin.GetStringAsync("/dashboard"));
+    }
+
+    [Theory]
+    [InlineData(DomainIntentProfile.Active, true, null, "enabled", "yes (Domain baseline)", true)]
+    [InlineData(DomainIntentProfile.Parked, true, null, "enabled", "no (Domain baseline)", false)]
+    [InlineData(DomainIntentProfile.Alias, true, true, "enabled", "yes (Domain override)", true)]
+    [InlineData(DomainIntentProfile.Active, false, true, "disabled", "yes (Domain override)", false)]
+    public async Task DomainOverview_DistinguishesMonitoringFromEffectiveReportExpectation(
+        DomainIntentProfile profile, bool monitored, bool? reportOverride, string monitoringLabel, string reportsLabel, bool reportsExpected)
+    {
+        using var client = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await client.PostAsync("/demo/sign-in/admin", content: null);
+        var dbFactory = _factory.Services.GetRequiredService<IDbContextFactory<DotMarcDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var domain = await db.Domains.WithBaselineExpectations().SingleAsync(candidate => candidate.Name == "aurora-retail.example");
+        domain.DomainBaseline = await db.DomainBaselines.SingleAsync(baseline => baseline.SystemIntentProfile == profile);
+        domain.IsMonitored = monitored;
+        domain.ExpectRegularReportsOverride = reportOverride;
+        await db.SaveChangesAsync();
+        Assert.Equal(reportsExpected, DomainBaselineResolver.OperationalExpectRegularReports(domain));
+
+        var html = await client.GetStringAsync("/domains/aurora-retail.example");
+
+        Assert.Contains($"monitoring: {monitoringLabel}; regular reports: {reportsLabel}", html);
+        Assert.Contains($"Assignment: {profile}", html);
+        Assert.Contains("Edit baseline", html);
+        if (!monitored)
+            Assert.Contains("regular reports are not expected while monitoring is off", html);
     }
 
     [Theory]

@@ -304,9 +304,12 @@ export default function FeatureRequests(): ReactNode {
             {!filtered.some(issue => !data.milestones.some(plan => plan.number === issue.milestone)) && <p>No matching unscheduled ideas.</p>}
             </div>
           </section>
-          {shipped.length > 0 && <details className={styles.history}>
-            <summary>Previously shipped releases ({shipped.length})</summary>
-            <div className={styles.releases}>{shipped.filter(matches).map(plan => <ReleaseCard key={plan.number} plan={plan} />)}</div>
+          {shipped[0] && matches(shipped[0]) && <div className={`${styles.releases} ${styles.history}`}>
+            <ReleaseCard key={shipped[0].number} plan={shipped[0]} />
+          </div>}
+          {shipped.length > 1 && <details className={styles.history}>
+            <summary>Previously shipped releases ({shipped.length - 1})</summary>
+            <div className={styles.releases}>{shipped.slice(1).filter(matches).map(plan => <ReleaseCard key={plan.number} plan={plan} />)}</div>
           </details>}
         </>}
       </>}
